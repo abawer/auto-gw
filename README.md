@@ -162,3 +162,13 @@ bridge also mounts the OpenCode database read-only at `/db`.
 ```sh
 python3 -m unittest discover -s tests -v
 ```
+
+## Third-party projects
+
+This stack uses or builds from these upstream projects:
+
+- [Gemini Web to OpenAI Proxy](https://github.com/Avasz/gemini-web-to-openai-proxy) —
+  `ghcr.io/avasz/gemini-web-to-openai-proxy:latest`.
+- [g4f](https://github.com/xtekky/gpt4free) — `hlohaus789/g4f:latest-slim`.
+- [Freebuff Proxy](https://github.com/HengXin666/freebuff-proxy) — built locally
+  from a pinned upstream revision with the documented SSE workaround applied.
