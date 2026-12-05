@@ -67,8 +67,8 @@ are retryable, so the gateway continues to the next candidate/provider.
 
 The examples in [`config/`](config/) point to `http://<server-host>:8790/v1`.
 Replace `<server-host>` with the server's reachable hostname or IP and replace
-the API-key placeholder with the same value as `FALLBACK_API_KEY` in the
-server's `gateway.env`. Keep the real key in local client config only.
+the API-key placeholder with the gateway client key printed on the server's
+first successful deployment. Keep the real key in local client config only.
 
 - **OpenCode:** merge [`opencode.json.example`](config/opencode.json.example)
   into `opencode.json`. It selects `fallback/auto`, backed by gateway model
@@ -97,11 +97,17 @@ containers:
 case-insensitive substring filter applied to OpenCode model IDs. The candidate
 list remains in `gateway.env` as `OPENCODE_MODELS`.
 
-Build the images on the server from this directory:
+Deploy or update the stack on the server from this directory:
 
 ```sh
-docker compose up -d --build
+python3 deploy.py
 ```
+
+On first deployment, `deploy.py` generates a random `FALLBACK_API_KEY`, stores
+it in the protected `gateway.env`, and prints it once after Compose starts
+successfully. It preserves any existing key and never rotates it on later
+deployments. If startup fails, it keeps the key pending and prints it after a
+later successful run.
 
 `compose.yaml` manages the gateway, auth bridge, Freebuff, g4f, and Gemini web
 proxy together. Freebuff is built automatically from a pinned
