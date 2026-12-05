@@ -1,6 +1,5 @@
 import contextlib
 import io
-import json
 import subprocess
 import tempfile
 import unittest
@@ -9,14 +8,84 @@ from unittest import mock
 
 import deploy
 from deploy import (
+    ensure_bridge_key,
     ensure_client_key,
-    migrate_legacy_config,
+    ensure_provider_api_keys,
     print_pending_client_key,
-    remove_legacy_bridge_env,
 )
 
 
 class DeployTests(unittest.TestCase):
+    def test_generates_and_persists_one_bridge_key_for_both_services(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_dir = Path(temporary_directory)
+
+            ensure_bridge_key(config_dir)
+
+            gateway_key = _read_named_key(
+                config_dir / "gateway.env", "OPENCODE_BRIDGE_API_KEY"
+            )
+            bridge_key = _read_named_key(
+                config_dir / "opencode-bridge.env", "OPENCODE_BRIDGE_API_KEY"
+            )
+            self.assertEqual(gateway_key, bridge_key)
+            self.assertGreaterEqual(len(gateway_key), 64)
+            self.assertEqual(
+                (config_dir / "opencode-bridge.env").stat().st_mode & 0o777,
+                0o600,
+            )
+
+            ensure_bridge_key(config_dir)
+            self.assertEqual(
+                _read_named_key(
+                    config_dir / "gateway.env", "OPENCODE_BRIDGE_API_KEY"
+                ),
+                gateway_key,
+            )
+
+    def test_rejects_conflicting_bridge_keys(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_dir = Path(temporary_directory)
+            (config_dir / "gateway.env").write_text(
+                "OPENCODE_BRIDGE_API_KEY=gateway-key\n"
+            )
+            (config_dir / "opencode-bridge.env").write_text(
+                "OPENCODE_BRIDGE_API_KEY=bridge-key\n"
+            )
+
+            with self.assertRaisesRegex(ValueError, "differs between"):
+                ensure_bridge_key(config_dir)
+
+    def test_prompts_for_missing_provider_api_keys_and_preserves_existing_values(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_dir = Path(temporary_directory)
+            env_path = config_dir / "gateway.env"
+            env_path.write_text(
+                "GEMINI_API_KEY=existing-gemini-key\n"
+                "FREEBUFF_API_KEY=replace-with-freebuff-key\n"
+                "OTHER_SETTING=value\n"
+            )
+            prompted = []
+
+            def prompt(message):
+                prompted.append(message)
+                return "new-freebuff-key"
+
+            ensure_provider_api_keys(config_dir, prompt)
+
+            self.assertEqual(prompted, ["Freebuff API key (FREEBUFF_API_KEY): "])
+            self.assertIn("GEMINI_API_KEY=existing-gemini-key", env_path.read_text())
+            self.assertIn("FREEBUFF_API_KEY=new-freebuff-key", env_path.read_text())
+            self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
+
+    def test_requires_provider_api_keys(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with self.assertRaisesRegex(ValueError, "GEMINI_API_KEY is required"):
+                ensure_provider_api_keys(
+                    temporary_directory,
+                    lambda _message: "",
+                )
+
     def test_generates_a_key_once_and_prints_after_success(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             config_dir = Path(temporary_directory)
@@ -81,11 +150,15 @@ class DeployTests(unittest.TestCase):
 
             with mock.patch("deploy.Path.home", return_value=home):
                 with mock.patch(
-                    "deploy.subprocess.run",
-                    return_value=subprocess.CompletedProcess([], 1),
-                ):
-                    with contextlib.redirect_stdout(output):
-                        self.assertEqual(deploy.main(), 1)
+                    "deploy.getpass.getpass",
+                    side_effect=["test-gemini-key", "test-freebuff-key"],
+                ) as prompt:
+                    with mock.patch(
+                        "deploy.subprocess.run",
+                        return_value=subprocess.CompletedProcess([], 1),
+                    ):
+                        with contextlib.redirect_stdout(output):
+                            self.assertEqual(deploy.main(), 1)
 
                 self.assertEqual(output.getvalue(), "")
                 self.assertTrue((config_dir / ".client-key-print-pending").exists())
@@ -97,55 +170,28 @@ class DeployTests(unittest.TestCase):
                     with contextlib.redirect_stdout(output):
                         self.assertEqual(deploy.main(), 0)
 
+                self.assertEqual(prompt.call_count, 2)
+
             self.assertIn("FALLBACK_API_KEY=", output.getvalue())
             self.assertFalse((config_dir / ".client-key-print-pending").exists())
-
-    def test_migrates_existing_bridge_configuration(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            config_dir = Path(temporary_directory)
-            (config_dir / "gateway.env").write_text(
-                "COPILOT_BRIDGE_API_KEY=shared-bridge-key\n"
-                "COPILOT_BRIDGE_URL=http://127.0.0.1:8791/v1\n"
-                "OPENCODE_BRIDGE_URL=http://127.0.0.1:8791/opencode/v1\n"
-                "FALLBACK_API_KEY=client-key\n"
-            )
-            legacy_bridge = config_dir / "copilot-bridge.env"
-            legacy_bridge.write_text(
-                "COPILOT_BRIDGE_API_KEY=shared-bridge-key\n"
-                "OPENCODE_DB_PATH=/db/opencode.db\nHOST=127.0.0.1\nPORT=8791\n"
-            )
-            (config_dir / "blacklist.json").write_text(
-                json.dumps({"providers": ["github-copilot"], "models": ["nemotron"]})
-            )
-
-            migrate_legacy_config(config_dir)
-
-            gateway_text = (config_dir / "gateway.env").read_text()
-            bridge_text = (config_dir / "opencode-bridge.env").read_text()
-            self.assertIn("OPENCODE_BRIDGE_API_KEY=shared-bridge-key", gateway_text)
-            self.assertNotIn("COPILOT_BRIDGE_API_KEY", gateway_text)
-            self.assertNotIn("COPILOT_BRIDGE_URL", gateway_text)
             self.assertIn(
-                "OPENCODE_AUTH_BRIDGE_URL=http://127.0.0.1:8791/opencode/v1",
-                gateway_text,
+                "GEMINI_API_KEY=test-gemini-key",
+                (config_dir / "gateway.env").read_text(),
             )
-            self.assertIn("OPENCODE_BRIDGE_API_KEY=shared-bridge-key", bridge_text)
-            self.assertIn("OPENCODE_DB_PATH=/db/opencode.db", bridge_text)
-            self.assertTrue(legacy_bridge.exists())
-            self.assertEqual(
-                json.loads((config_dir / "blacklist.json").read_text()),
-                {"models": ["nemotron"]},
-            )
-
-            remove_legacy_bridge_env(config_dir)
-            self.assertFalse(legacy_bridge.exists())
-
 
 def _read_key(env_path):
     return next(
         line.split("=", 1)[1]
         for line in env_path.read_text().splitlines()
         if line.startswith("FALLBACK_API_KEY=")
+    )
+
+
+def _read_named_key(env_path, name):
+    return next(
+        line.split("=", 1)[1]
+        for line in env_path.read_text().splitlines()
+        if line.startswith(f"{name}=")
     )
 
 

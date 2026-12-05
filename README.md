@@ -70,6 +70,9 @@ prints `FALLBACK_API_KEY=<value>` once. Copy the value after `=` into each
 client config; it is the gateway password, not a provider API key. If you miss
 the output, the value is stored in the server's protected
 `~/.config/model-fallback-gateway/gateway.env`.
+On first setup, the deploy script also securely prompts for the Gemini and
+Freebuff provider API keys and stores them in that same protected file. Existing
+provider keys are kept on subsequent runs.
 
 Use the server's reachable hostname or IP in place of `<server-host>` in the
 examples. Merge these settings into the existing files if they already exist:
@@ -105,8 +108,12 @@ containers:
 Each entry in `models` is a case-insensitive substring filter applied to
 OpenCode model IDs. The candidate list remains in `gateway.env` as
 `OPENCODE_MODELS`.
-Set `OPENCODE_BRIDGE_API_KEY` to the same value in `gateway.env` and
-`opencode-bridge.env`; `deploy.py` migrates that key from existing installations.
+`OPENCODE_BRIDGE_API_KEY` is a separate internal secret shared by
+`gateway.env` and `opencode-bridge.env`; it is not the client-facing
+`FALLBACK_API_KEY`. Deploy generates it on first setup and stores it in both
+protected files, so it does not need to be entered manually. It reuses a
+matching existing key and stops if the two files already contain conflicting
+keys.
 
 Deploy or update the stack on the server from this directory:
 
@@ -118,8 +125,7 @@ On first deployment, `deploy.py` generates a random `FALLBACK_API_KEY`, stores
 it in the protected `gateway.env`, and prints it once after Compose starts
 successfully. It preserves any existing key and never rotates it on later
 deployments. If startup fails, it keeps the key pending and prints it after a
-later successful run. On existing deployments, it also migrates the bridge
-credentials and model blacklist before replacing the old bridge service.
+later successful run.
 
 `compose.yaml` manages the gateway, auth bridge, Freebuff, g4f, and Gemini web
 proxy together. Freebuff is built automatically from a pinned

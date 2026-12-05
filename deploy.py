@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json
+import getpass
 import os
 import secrets
 import subprocess
@@ -9,129 +9,14 @@ from pathlib import Path
 
 
 KEY_NAME = "FALLBACK_API_KEY"
+BRIDGE_KEY_NAME = "OPENCODE_BRIDGE_API_KEY"
 PLACEHOLDER_PREFIX = "replace-with-"
 PENDING_NAME = ".client-key-print-pending"
-LEGACY_BRIDGE_ENV = "copilot-bridge.env"
-BRIDGE_ENV = "opencode-bridge.env"
-
-
-def _env_name(line):
-    stripped = line.strip()
-    if not stripped or stripped.startswith("#") or "=" not in stripped:
-        return None
-    return stripped.split("=", 1)[0].strip()
-
-
-def _write_private(path, content):
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", dir=path.parent, text=True
-    )
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as temporary_file:
-            temporary_file.write(content)
-        os.chmod(temporary_name, 0o600)
-        os.replace(temporary_name, path)
-    finally:
-        if os.path.exists(temporary_name):
-            os.unlink(temporary_name)
-
-
-def _rename_env_variable(path, old_name, new_name):
-    if not path.exists():
-        return
-    if path.is_symlink():
-        raise ValueError(f"{path} must not be a symlink")
-    lines = path.read_text(encoding="utf-8").splitlines()
-    if not any(_env_name(line) == old_name for line in lines):
-        return
-    has_new_name = any(_env_name(line) == new_name for line in lines)
-    updated = []
-    for line in lines:
-        name = _env_name(line)
-        if name == old_name:
-            if has_new_name:
-                continue
-            line = line.replace(old_name, new_name, 1)
-        updated.append(line)
-    _write_private(path, "\n".join(updated) + "\n")
-
-
-def _remove_env_variable(path, name):
-    if not path.exists():
-        return
-    if path.is_symlink():
-        raise ValueError(f"{path} must not be a symlink")
-    lines = path.read_text(encoding="utf-8").splitlines()
-    updated = [line for line in lines if _env_name(line) != name]
-    if updated != lines:
-        _write_private(path, "\n".join(updated) + "\n")
-
-
-def _migrate_bridge_env(config_dir):
-    legacy_path = config_dir / LEGACY_BRIDGE_ENV
-    current_path = config_dir / BRIDGE_ENV
-    if current_path.is_symlink() or legacy_path.is_symlink():
-        raise ValueError("Bridge env files must not be symlinks")
-
-    _rename_env_variable(current_path, "COPILOT_BRIDGE_API_KEY", "OPENCODE_BRIDGE_API_KEY")
-    current_lines = (
-        current_path.read_text(encoding="utf-8").splitlines()
-        if current_path.exists()
-        else []
-    )
-    if current_path.exists():
-        current_path.chmod(0o600)
-    if not legacy_path.exists():
-        return
-
-    current_names = {name for line in current_lines if (name := _env_name(line))}
-    merged_lines = list(current_lines)
-    for line in legacy_path.read_text(encoding="utf-8").splitlines():
-        name = _env_name(line)
-        if name == "COPILOT_BRIDGE_API_KEY":
-            name = "OPENCODE_BRIDGE_API_KEY"
-            line = line.replace("COPILOT_BRIDGE_API_KEY", name, 1)
-        if name and name in current_names:
-            continue
-        merged_lines.append(line)
-        if name:
-            current_names.add(name)
-    _write_private(current_path, "\n".join(merged_lines) + "\n")
-
-
-def migrate_legacy_config(config_dir):
-    config_dir = Path(config_dir)
-    gateway_env = config_dir / "gateway.env"
-    _rename_env_variable(
-        gateway_env,
-        "COPILOT_BRIDGE_API_KEY",
-        "OPENCODE_BRIDGE_API_KEY",
-    )
-    _rename_env_variable(
-        gateway_env,
-        "OPENCODE_BRIDGE_URL",
-        "OPENCODE_AUTH_BRIDGE_URL",
-    )
-    _remove_env_variable(gateway_env, "COPILOT_BRIDGE_URL")
-    _migrate_bridge_env(config_dir)
-
-    blacklist_path = config_dir / "blacklist.json"
-    if blacklist_path.exists():
-        blacklist = json.loads(blacklist_path.read_text(encoding="utf-8"))
-        if isinstance(blacklist, dict) and "providers" in blacklist:
-            blacklist.pop("providers")
-            _write_private(
-                blacklist_path,
-                json.dumps(blacklist, indent=2) + "\n",
-            )
-
-
-def remove_legacy_bridge_env(config_dir):
-    legacy_path = Path(config_dir) / LEGACY_BRIDGE_ENV
-    if legacy_path.is_symlink():
-        raise ValueError(f"{legacy_path} must not be a symlink")
-    if legacy_path.exists():
-        legacy_path.unlink()
+BRIDGE_ENV_NAME = "opencode-bridge.env"
+PROVIDER_API_KEYS = (
+    ("GEMINI_API_KEY", "Gemini API key"),
+    ("FREEBUFF_API_KEY", "Freebuff API key"),
+)
 
 
 def _key_value(line):
@@ -147,6 +32,52 @@ def _key_value(line):
     return value
 
 
+def _env_value(line, name):
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#") or "=" not in stripped:
+        return None
+    key, value = stripped.split("=", 1)
+    if key.strip() != name:
+        return None
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1]
+    return value
+
+
+def _configured_env_value(env_path, name):
+    value = None
+    if env_path.exists():
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            candidate = _env_value(line, name)
+            if candidate is not None:
+                value = candidate
+    if value and not value.startswith(PLACEHOLDER_PREFIX):
+        return value
+    return None
+
+
+def _set_env_value(lines, name, value):
+    updated = []
+    replaced = False
+    for line in lines:
+        stripped = line.strip()
+        is_assignment = (
+            stripped
+            and not stripped.startswith("#")
+            and stripped.split("=", 1)[0].strip() == name
+        )
+        if is_assignment:
+            if not replaced:
+                updated.append(f"{name}={value}")
+                replaced = True
+        else:
+            updated.append(line)
+    if not replaced:
+        updated.append(f"{name}={value}")
+    return updated
+
+
 def _configured_key(env_path):
     key = None
     if env_path.exists():
@@ -157,6 +88,100 @@ def _configured_key(env_path):
     if key and not key.startswith(PLACEHOLDER_PREFIX):
         return key
     return None
+
+
+def _write_env_file(env_path, config_dir, lines):
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{env_path.name}.", dir=config_dir, text=True
+    )
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as temporary_file:
+            temporary_file.write("\n".join(lines) + "\n")
+        os.chmod(temporary_name, 0o600)
+        os.replace(temporary_name, env_path)
+    finally:
+        if os.path.exists(temporary_name):
+            os.unlink(temporary_name)
+
+
+def ensure_bridge_key(config_dir):
+    config_dir = Path(config_dir)
+    config_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    config_dir.chmod(0o700)
+    gateway_env = config_dir / "gateway.env"
+    bridge_env = config_dir / BRIDGE_ENV_NAME
+    if gateway_env.is_symlink() or bridge_env.is_symlink():
+        raise ValueError("Gateway and bridge env files must not be symlinks")
+
+    gateway_key = _configured_env_value(gateway_env, BRIDGE_KEY_NAME)
+    bridge_key = _configured_env_value(bridge_env, BRIDGE_KEY_NAME)
+    if gateway_key and bridge_key and gateway_key != bridge_key:
+        raise ValueError(
+            "OPENCODE_BRIDGE_API_KEY differs between gateway.env and "
+            "opencode-bridge.env"
+        )
+    key = gateway_key or bridge_key or secrets.token_urlsafe(48)
+
+    for env_path in (gateway_env, bridge_env):
+        lines = (
+            env_path.read_text(encoding="utf-8").splitlines()
+            if env_path.exists()
+            else []
+        )
+        updated = _set_env_value(lines, BRIDGE_KEY_NAME, key)
+        if updated != lines:
+            _write_env_file(env_path, config_dir, updated)
+        elif env_path.exists():
+            env_path.chmod(0o600)
+
+
+def ensure_provider_api_keys(config_dir, prompt=None):
+    config_dir = Path(config_dir)
+    config_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    config_dir.chmod(0o700)
+    env_path = config_dir / "gateway.env"
+    if env_path.is_symlink():
+        raise ValueError(f"{env_path} must not be a symlink")
+
+    lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
+    if prompt is None:
+        prompt = getpass.getpass
+
+    changed = False
+    for name, label in PROVIDER_API_KEYS:
+        configured = next(
+            (value for line in lines if (value := _env_value(line, name)) is not None),
+            None,
+        )
+        if configured and not configured.startswith(PLACEHOLDER_PREFIX):
+            continue
+
+        value = prompt(f"{label} ({name}): ").strip()
+        if not value:
+            raise ValueError(f"{name} is required")
+        if "\n" in value or "\r" in value:
+            raise ValueError(f"{name} must be a single-line value")
+
+        replacement = f"{name}={value}"
+        updated_lines = []
+        replaced = False
+        for line in lines:
+            if _env_value(line, name) is not None or (
+                line.strip().split("=", 1)[0].strip() == name
+                and not line.strip().startswith("#")
+            ):
+                if not replaced:
+                    updated_lines.append(replacement)
+                    replaced = True
+            else:
+                updated_lines.append(line)
+        if not replaced:
+            updated_lines.append(replacement)
+        lines = updated_lines
+        changed = True
+
+    if changed:
+        _write_env_file(env_path, config_dir, lines)
 
 
 def ensure_client_key(config_dir):
@@ -185,17 +210,7 @@ def ensure_client_key(config_dir):
         ]
     lines.extend(["", f"{KEY_NAME}={key}"])
 
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=".gateway.env.", dir=config_dir, text=True
-    )
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as temporary_file:
-            temporary_file.write("\n".join(lines) + "\n")
-        os.chmod(temporary_name, 0o600)
-        os.replace(temporary_name, env_path)
-    finally:
-        if os.path.exists(temporary_name):
-            os.unlink(temporary_name)
+    _write_env_file(env_path, config_dir, lines)
 
     pending_path.touch(mode=0o600, exist_ok=True)
     pending_path.chmod(0o600)
@@ -222,7 +237,8 @@ def print_pending_client_key(config_dir, output=None):
 def main():
     project_dir = Path(__file__).resolve().parent
     config_dir = Path.home() / ".config" / "model-fallback-gateway"
-    migrate_legacy_config(config_dir)
+    ensure_provider_api_keys(config_dir)
+    ensure_bridge_key(config_dir)
     ensure_client_key(config_dir)
     result = subprocess.run(
         ["docker", "compose", "up", "-d", "--build", "--remove-orphans"],
@@ -232,7 +248,6 @@ def main():
     if result.returncode:
         return result.returncode
     print_pending_client_key(config_dir)
-    remove_legacy_bridge_env(config_dir)
     return 0
 
 
