@@ -5,7 +5,10 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 
 KEY_NAME = "FALLBACK_API_KEY"
@@ -22,6 +25,12 @@ DATA_VOLUMES = (
     "g4f_har_cookies",
     "g4f_generated_media",
 )
+GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+FREEBUFF_MODELS_URL = "http://127.0.0.1:8787/v1/models"
+
+
+class InvalidProviderAPIKey(ValueError):
+    pass
 
 
 def _key_value(line):
@@ -196,7 +205,7 @@ def ensure_bridge_key(config_dir):
             env_path.chmod(0o600)
 
 
-def ensure_provider_api_keys(config_dir, prompt=None):
+def ensure_provider_api_keys(config_dir, prompt=None, validator=None):
     config_dir = Path(config_dir)
     config_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     config_dir.chmod(0o700)
@@ -207,6 +216,8 @@ def ensure_provider_api_keys(config_dir, prompt=None):
     lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
     if prompt is None:
         prompt = getpass.getpass
+    if validator is None:
+        validator = validate_provider_api_key
 
     changed = False
     for name, label in PROVIDER_API_KEYS:
@@ -217,11 +228,21 @@ def ensure_provider_api_keys(config_dir, prompt=None):
         if configured and not configured.startswith(PLACEHOLDER_PREFIX):
             continue
 
-        value = prompt(f"{label} ({name}): ").strip()
-        if not value:
-            raise ValueError(f"{name} is required")
-        if "\n" in value or "\r" in value:
-            raise ValueError(f"{name} must be a single-line value")
+        while True:
+            value = prompt(f"{label} ({name}): ").strip()
+            if not value:
+                raise ValueError(f"{name} is required")
+            if "\n" in value or "\r" in value:
+                raise ValueError(f"{name} must be a single-line value")
+            try:
+                validator(name, value)
+            except InvalidProviderAPIKey:
+                print(
+                    f"{name} was rejected by the provider; please try again.",
+                    file=sys.stderr,
+                )
+                continue
+            break
 
         replacement = f"{name}={value}"
         updated_lines = []
@@ -243,6 +264,68 @@ def ensure_provider_api_keys(config_dir, prompt=None):
 
     if changed:
         _write_env_file(env_path, config_dir, lines)
+
+
+def validate_provider_api_key(name, value):
+    if name == "GEMINI_API_KEY":
+        request = Request(GEMINI_MODELS_URL, headers={"x-goog-api-key": value})
+    elif name == "FREEBUFF_API_KEY":
+        request = Request(
+            FREEBUFF_MODELS_URL,
+            headers={"Authorization": f"Bearer {value}"},
+        )
+    else:
+        raise ValueError(f"Unknown provider API key: {name}")
+
+    try:
+        with urlopen(request, timeout=10) as response:
+            status = response.status
+    except HTTPError as error:
+        if error.code in {400, 401, 403}:
+            raise InvalidProviderAPIKey from None
+        if error.code == 429:
+            return
+        raise RuntimeError(
+            f"Unable to validate {name}: provider returned HTTP {error.code}"
+        ) from None
+    except URLError as error:
+        raise RuntimeError(f"Unable to reach the provider to validate {name}") from error
+
+    if status not in {200, 429}:
+        raise RuntimeError(
+            f"Unable to validate {name}: provider returned HTTP {status}"
+        )
+
+
+def prepare_freebuff_for_key_setup(project_dir):
+    result = subprocess.run(
+        ["docker", "compose", "up", "-d", "freebuff-proxy"],
+        cwd=project_dir,
+        check=False,
+    )
+    if result.returncode:
+        raise RuntimeError("Unable to start Freebuff to validate its API key")
+
+    deadline = time.monotonic() + 60
+    last_error = "service did not become ready"
+    while time.monotonic() < deadline:
+        try:
+            with urlopen("http://127.0.0.1:8787/healthz", timeout=2) as response:
+                if response.status == 200:
+                    print(
+                        "Freebuff is ready. Create an API key in its dashboard at "
+                        "http://<server-host>:8787. The admin username is `admin`; "
+                        "get its generated password with `docker compose logs "
+                        "freebuff-proxy`."
+                    )
+                    return
+                last_error = f"HTTP {response.status}"
+        except HTTPError as error:
+            last_error = f"HTTP {error.code}"
+        except URLError as error:
+            last_error = str(error.reason)
+        time.sleep(2)
+    raise RuntimeError(f"Freebuff did not become ready: {last_error}")
 
 
 def ensure_client_key(config_dir):
@@ -322,10 +405,12 @@ def main():
     home_dir = Path.home()
     config_dir = home_dir / ".config" / "model-fallback-gateway"
     ensure_local_files(project_dir, config_dir, home_dir)
-    ensure_provider_api_keys(config_dir)
     ensure_bridge_key(config_dir)
     ensure_client_key(config_dir)
     ensure_docker_volumes()
+    if not _configured_env_value(config_dir / "gateway.env", "FREEBUFF_API_KEY"):
+        prepare_freebuff_for_key_setup(project_dir)
+    ensure_provider_api_keys(config_dir)
     result = subprocess.run(
         ["docker", "compose", "up", "-d", "--build", "--remove-orphans"],
         cwd=project_dir,

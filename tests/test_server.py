@@ -138,6 +138,19 @@ class GatewayTests(unittest.TestCase):
         )
         self.assertIn(400, providers[0]["retryStatuses"])
         self.assertIn(402, providers[0]["retryStatuses"])
+        provider_urls = {
+            provider["name"]: provider["baseUrl"]
+            for provider in providers
+            if provider["name"] in {"gemini-proxy", "g4f", "freebuff"}
+        }
+        self.assertEqual(
+            provider_urls,
+            {
+                "gemini-proxy": "http://127.0.0.1:8085/v1",
+                "g4f": "http://127.0.0.1:1337/v1",
+                "freebuff": "http://127.0.0.1:8787/v1",
+            },
+        )
         self.assertEqual(configured_models("auto"), ["auto"])
 
     def test_falls_through_provider_order_and_streams_sse(self):
