@@ -63,6 +63,21 @@ are retryable, so the gateway continues to the next candidate/provider.
 - The bridge reads the server's OpenCode SQLite database read-only. Its OpenCode Go
   route is used by the gateway; Copilot is currently blacklisted at the gateway.
 
+## Client configuration
+
+The examples in [`config/`](config/) point to `http://<server-host>:8790/v1`.
+Replace `<server-host>` with the server's reachable hostname or IP and replace
+the API-key placeholder with the same value as `FALLBACK_API_KEY` in the
+server's `gateway.env`. Keep the real key in local client config only.
+
+- **OpenCode:** merge [`opencode.json.example`](config/opencode.json.example)
+  into `opencode.json`. It selects `fallback/auto`, backed by gateway model
+  `auto`.
+- **Pi:** merge [`pi-models.json.example`](config/pi-models.json.example) into
+  `~/.pi/agent/models.json`, and merge
+  [`pi-settings.json.example`](config/pi-settings.json.example) into
+  `~/.pi/agent/settings.json` to select the fallback model by default.
+
 ## Server configuration
 
 Keep actual secrets in protected files under

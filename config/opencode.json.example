@@ -1,0 +1,21 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "fallback/auto",
+  "providers": {
+    "fallback": {
+      "name": "Auto Fallback",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://<server-host>:8790/v1"
+      },
+      "headers": {
+        "Authorization": "Bearer replace-with-FALLBACK_API_KEY"
+      },
+      "models": {
+        "auto": {
+          "name": "Automatic model fallback"
+        }
+      }
+    }
+  }
+}

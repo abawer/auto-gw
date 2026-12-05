@@ -1,0 +1,16 @@
+{
+  "providers": {
+    "fallback": {
+      "name": "Auto Fallback",
+      "api": "openai-completions",
+      "baseUrl": "http://<server-host>:8790/v1",
+      "apiKey": "replace-with-FALLBACK_API_KEY",
+      "models": [
+        {
+          "id": "auto",
+          "name": "Automatic model fallback"
+        }
+      ]
+    }
+  }
+}
