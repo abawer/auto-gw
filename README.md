@@ -163,6 +163,12 @@ bridge also mounts the OpenCode database read-only at `/db`.
 python3 -m unittest discover -s tests -v
 ```
 
+## License
+
+This project's original code is provided under the
+[PolyForm Noncommercial License 1.0.0](LICENSE). Third-party projects retain
+their respective licenses.
+
 ## Third-party projects
 
 This stack uses or builds from these upstream projects:
