@@ -136,6 +136,7 @@ class GatewayTests(unittest.TestCase):
                 "freebuff",
             ],
         )
+        self.assertTrue(providers[1]["addMissingGoogleThoughtSignatures"])
         self.assertIn(400, providers[0]["retryStatuses"])
         self.assertIn(402, providers[0]["retryStatuses"])
         provider_urls = {
@@ -264,6 +265,105 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body, b"ok")
         self.assertEqual(len(backup.calls), 1)
+
+    def test_adds_google_validator_signature_for_tool_call_history(self):
+        first_url, first = self.start_upstream(
+            lambda payload: {"status": 429, "body": b"limited"}
+        )
+        native_url, native = self.start_upstream(
+            lambda payload: {"status": 200, "body": b"native"}
+        )
+        _, gateway_url = self.start_gateway([
+            {
+                "name": "first",
+                "baseUrl": first_url + "/v1",
+                "model": "first-model",
+                "retryStatuses": [429],
+            },
+            {
+                "name": "google-native",
+                "baseUrl": native_url + "/v1",
+                "model": "gemini",
+                "addMissingGoogleThoughtSignatures": True,
+            },
+        ])
+
+        status, _, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {
+                "model": "auto",
+                "messages": [
+                    {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "bash", "arguments": "{}"},
+                            }
+                        ],
+                    },
+                    {"role": "tool", "tool_call_id": "call_1", "content": "done"},
+                ],
+            },
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"native")
+        first_tool_call = first.calls[0][1]["messages"][0]["tool_calls"][0]
+        self.assertNotIn("extra_content", first_tool_call)
+        google_tool_call = native.calls[0][1]["messages"][0]["tool_calls"][0]
+        self.assertEqual(
+            google_tool_call["extra_content"]["google"]["thought_signature"],
+            "skip_thought_signature_validator",
+        )
+
+    def test_preserves_existing_google_thought_signature(self):
+        native_url, native = self.start_upstream(
+            lambda payload: {"status": 200, "body": b"native"}
+        )
+        _, gateway_url = self.start_gateway([
+            {
+                "name": "google-native",
+                "baseUrl": native_url + "/v1",
+                "model": "gemini",
+                "addMissingGoogleThoughtSignatures": True,
+            },
+        ])
+
+        status, _, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {
+                "model": "auto",
+                "messages": [
+                    {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "bash", "arguments": "{}"},
+                                "extra_content": {
+                                    "google": {"thought_signature": "signature"}
+                                },
+                            }
+                        ],
+                    }
+                ],
+            },
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"native")
+        self.assertEqual(len(native.calls), 1)
+        self.assertEqual(
+            native.calls[0][1]["messages"][0]["tool_calls"][0]["extra_content"][
+                "google"
+            ]["thought_signature"],
+            "signature",
+        )
 
     def test_does_not_retry_non_retryable_status(self):
         first_url, _ = self.start_upstream(

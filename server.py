@@ -121,6 +121,7 @@ def configured_providers(blacklist=None, environ=None):
             "model": "gemini-3.5-flash-lite",
             "apiKey": gemini_api_key,
             "omitBodyFields": ["store"],
+            "addMissingGoogleThoughtSignatures": True,
             "retryStatuses": [404, 429, 502, 503],
             "retryOnNetworkError": True,
         },
@@ -189,6 +190,51 @@ def relay_headers(headers):
     }
 
 
+def add_missing_google_thought_signatures(payload):
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return
+
+    copied_messages = list(messages)
+    for message_index, message in enumerate(messages):
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        tool_calls = message.get("tool_calls")
+        if not isinstance(tool_calls, list) or not tool_calls:
+            continue
+
+        first_call = tool_calls[0]
+        if not isinstance(first_call, dict):
+            continue
+        metadata = first_call.get("extra_content")
+        google = metadata.get("google") if isinstance(metadata, dict) else None
+        signature = (
+            google.get("thought_signature")
+            if isinstance(google, dict)
+            else None
+        )
+        if not signature:
+            signature = first_call.get("thought_signature")
+        if not signature:
+            signature = "skip_thought_signature_validator"
+        elif isinstance(google, dict) and google.get("thought_signature"):
+            continue
+
+        updated_call = dict(first_call)
+        updated_metadata = dict(metadata) if isinstance(metadata, dict) else {}
+        updated_google = dict(google) if isinstance(google, dict) else {}
+        updated_google["thought_signature"] = signature
+        updated_metadata["google"] = updated_google
+        updated_call["extra_content"] = updated_metadata
+        copied_calls = list(tool_calls)
+        copied_calls[0] = updated_call
+        updated_message = dict(message)
+        updated_message["tool_calls"] = copied_calls
+        copied_messages[message_index] = updated_message
+
+    payload["messages"] = copied_messages
+
+
 def send_json(handler, status, value):
     body = json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     handler.send_response(status)
@@ -215,6 +261,8 @@ def forward(handler, providers, payload):
         body = dict(payload)
         body.update(provider.get("extraBody", {}))
         body["model"] = provider["model"]
+        if provider.get("addMissingGoogleThoughtSignatures"):
+            add_missing_google_thought_signatures(body)
         for field in provider.get("omitBodyFields", []):
             body.pop(field, None)
 
