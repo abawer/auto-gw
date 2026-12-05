@@ -10,12 +10,91 @@ import deploy
 from deploy import (
     ensure_bridge_key,
     ensure_client_key,
+    ensure_freebuff_admin_username,
+    ensure_docker_volumes,
+    ensure_local_files,
     ensure_provider_api_keys,
     print_pending_client_key,
 )
 
 
 class DeployTests(unittest.TestCase):
+    def test_creates_only_missing_persistent_docker_volumes(self):
+        calls = []
+
+        def run(args, **_kwargs):
+            calls.append(args)
+            if args[2] == "inspect":
+                return subprocess.CompletedProcess(args, 0 if args[3] == "freebuff-proxy-data" else 1)
+            return subprocess.CompletedProcess(args, 0)
+
+        ensure_docker_volumes(run)
+
+        self.assertEqual(
+            calls,
+            [
+                ["docker", "volume", "inspect", "freebuff-proxy-data"],
+                ["docker", "volume", "inspect", "g4f_har_cookies"],
+                ["docker", "volume", "create", "g4f_har_cookies"],
+                ["docker", "volume", "inspect", "g4f_generated_media"],
+                ["docker", "volume", "create", "g4f_generated_media"],
+            ],
+        )
+
+    def test_bootstraps_missing_compose_files_without_overwriting_existing_ones(self):
+        project_dir = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            config_dir = root / ".config" / "model-fallback-gateway"
+            home_dir = root / "home"
+
+            ensure_local_files(project_dir, config_dir, home_dir)
+
+            for name in (
+                "gateway.env",
+                "opencode-bridge.env",
+                "freebuff.env",
+                "blacklist.json",
+            ):
+                path = config_dir / name
+                self.assertTrue(path.is_file())
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+            self.assertTrue(
+                (home_dir / "gemini-web-to-openai-proxy/deploy/config").is_dir()
+            )
+            self.assertTrue((home_dir / "gemini-web-to-openai-proxy/gwop-data").is_dir())
+            self.assertTrue((home_dir / ".local/share/opencode").is_dir())
+            self.assertEqual(
+                (home_dir / "gemini-web-to-openai-proxy/gwop-data").stat().st_mode
+                & 0o777,
+                0o700,
+            )
+
+            (config_dir / "freebuff.env").write_text("CUSTOM=value\n")
+            ensure_local_files(project_dir, config_dir, home_dir)
+            self.assertEqual(
+                (config_dir / "freebuff.env").read_text(),
+                "CUSTOM=value\n",
+            )
+
+    def test_prompts_for_freebuff_admin_username_from_example(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_dir = Path(temporary_directory)
+            (config_dir / "freebuff.env").write_text(
+                "ADMIN_USERNAME=replace-with-admin-username\nTZ=UTC\n"
+            )
+            prompted = []
+
+            def prompt(message):
+                prompted.append(message)
+                return "gateway-admin"
+
+            ensure_freebuff_admin_username(config_dir, prompt)
+
+            self.assertEqual(prompted, ["Freebuff admin username (ADMIN_USERNAME): "])
+            self.assertIn("ADMIN_USERNAME=gateway-admin", (config_dir / "freebuff.env").read_text())
+
     def test_generates_and_persists_one_bridge_key_for_both_services(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             config_dir = Path(temporary_directory)
@@ -149,28 +228,33 @@ class DeployTests(unittest.TestCase):
             output = io.StringIO()
 
             with mock.patch("deploy.Path.home", return_value=home):
-                with mock.patch(
-                    "deploy.getpass.getpass",
-                    side_effect=["test-gemini-key", "test-freebuff-key"],
-                ) as prompt:
+                with mock.patch("deploy.ensure_docker_volumes"):
+                    with mock.patch(
+                        "deploy.getpass.getpass",
+                        side_effect=["test-gemini-key", "test-freebuff-key"],
+                    ) as prompt:
+                        with mock.patch(
+                            "builtins.input",
+                            return_value="gateway-admin",
+                        ):
+                            with mock.patch(
+                                "deploy.subprocess.run",
+                                return_value=subprocess.CompletedProcess([], 1),
+                            ):
+                                with contextlib.redirect_stdout(output):
+                                    self.assertEqual(deploy.main(), 1)
+
+                    self.assertEqual(output.getvalue(), "")
+                    self.assertTrue((config_dir / ".client-key-print-pending").exists())
+
                     with mock.patch(
                         "deploy.subprocess.run",
-                        return_value=subprocess.CompletedProcess([], 1),
+                        return_value=subprocess.CompletedProcess([], 0),
                     ):
                         with contextlib.redirect_stdout(output):
-                            self.assertEqual(deploy.main(), 1)
+                            self.assertEqual(deploy.main(), 0)
 
-                self.assertEqual(output.getvalue(), "")
-                self.assertTrue((config_dir / ".client-key-print-pending").exists())
-
-                with mock.patch(
-                    "deploy.subprocess.run",
-                    return_value=subprocess.CompletedProcess([], 0),
-                ):
-                    with contextlib.redirect_stdout(output):
-                        self.assertEqual(deploy.main(), 0)
-
-                self.assertEqual(prompt.call_count, 2)
+                    self.assertEqual(prompt.call_count, 2)
 
             self.assertIn("FALLBACK_API_KEY=", output.getvalue())
             self.assertFalse((config_dir / ".client-key-print-pending").exists())

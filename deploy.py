@@ -17,6 +17,11 @@ PROVIDER_API_KEYS = (
     ("GEMINI_API_KEY", "Gemini API key"),
     ("FREEBUFF_API_KEY", "Freebuff API key"),
 )
+DATA_VOLUMES = (
+    "freebuff-proxy-data",
+    "g4f_har_cookies",
+    "g4f_generated_media",
+)
 
 
 def _key_value(line):
@@ -90,18 +95,74 @@ def _configured_key(env_path):
     return None
 
 
-def _write_env_file(env_path, config_dir, lines):
+def _write_private_file(path, parent_dir, content):
     descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{env_path.name}.", dir=config_dir, text=True
+        prefix=f".{path.name}.", dir=parent_dir, text=True
     )
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as temporary_file:
-            temporary_file.write("\n".join(lines) + "\n")
+            temporary_file.write(content)
         os.chmod(temporary_name, 0o600)
-        os.replace(temporary_name, env_path)
+        os.replace(temporary_name, path)
     finally:
         if os.path.exists(temporary_name):
             os.unlink(temporary_name)
+
+
+def _write_env_file(env_path, config_dir, lines):
+    _write_private_file(env_path, config_dir, "\n".join(lines) + "\n")
+
+
+def _ensure_directory(path, mode=0o700):
+    path = Path(path)
+    if path.is_symlink():
+        raise ValueError(f"{path} must not be a symlink")
+    if path.exists():
+        if not path.is_dir():
+            raise ValueError(f"{path} must be a directory")
+        return
+    path.mkdir(parents=True, mode=mode)
+    path.chmod(mode)
+
+
+def ensure_local_files(project_dir, config_dir, home_dir):
+    project_dir = Path(project_dir)
+    config_dir = Path(config_dir)
+    home_dir = Path(home_dir)
+    config_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    config_dir.chmod(0o700)
+
+    examples = (
+        ("gateway.env.example", "gateway.env"),
+        ("opencode-bridge.env.example", BRIDGE_ENV_NAME),
+        ("freebuff.env.example", "freebuff.env"),
+        ("blacklist.json.example", "blacklist.json"),
+    )
+    for example_name, target_name in examples:
+        target = config_dir / target_name
+        if target.is_symlink():
+            raise ValueError(f"{target} must not be a symlink")
+        if target.exists():
+            if not target.is_file():
+                raise ValueError(f"{target} must be a regular file")
+            target.chmod(0o600)
+            continue
+        example = project_dir / "config" / example_name
+        if not example.is_file():
+            raise FileNotFoundError(f"Required configuration template is missing: {example}")
+        _write_private_file(
+            target,
+            config_dir,
+            example.read_text(encoding="utf-8"),
+        )
+
+    _ensure_directory(
+        home_dir / "gemini-web-to-openai-proxy" / "deploy" / "config"
+    )
+    _ensure_directory(
+        home_dir / "gemini-web-to-openai-proxy" / "gwop-data"
+    )
+    _ensure_directory(home_dir / ".local" / "share" / "opencode")
 
 
 def ensure_bridge_key(config_dir):
@@ -184,6 +245,31 @@ def ensure_provider_api_keys(config_dir, prompt=None):
         _write_env_file(env_path, config_dir, lines)
 
 
+def ensure_freebuff_admin_username(config_dir, prompt=None):
+    config_dir = Path(config_dir)
+    env_path = config_dir / "freebuff.env"
+    if env_path.is_symlink():
+        raise ValueError(f"{env_path} must not be a symlink")
+    if prompt is None:
+        prompt = input
+
+    lines = env_path.read_text(encoding="utf-8").splitlines()
+    configured = _configured_env_value(env_path, "ADMIN_USERNAME")
+    if configured:
+        return
+
+    username = prompt("Freebuff admin username (ADMIN_USERNAME): ").strip()
+    if not username:
+        raise ValueError("ADMIN_USERNAME is required")
+    if "\n" in username or "\r" in username:
+        raise ValueError("ADMIN_USERNAME must be a single-line value")
+    _write_env_file(
+        env_path,
+        config_dir,
+        _set_env_value(lines, "ADMIN_USERNAME", username),
+    )
+
+
 def ensure_client_key(config_dir):
     config_dir = Path(config_dir)
     config_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -216,6 +302,28 @@ def ensure_client_key(config_dir):
     pending_path.chmod(0o600)
 
 
+def ensure_docker_volumes(run=None):
+    if run is None:
+        run = subprocess.run
+    for volume_name in DATA_VOLUMES:
+        inspected = run(
+            ["docker", "volume", "inspect", volume_name],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if inspected.returncode == 0:
+            continue
+        created = run(
+            ["docker", "volume", "create", volume_name],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if created.returncode != 0:
+            raise RuntimeError(f"Unable to create Docker volume {volume_name}")
+
+
 def print_pending_client_key(config_dir, output=None):
     config_dir = Path(config_dir)
     pending_path = config_dir / PENDING_NAME
@@ -236,10 +344,14 @@ def print_pending_client_key(config_dir, output=None):
 
 def main():
     project_dir = Path(__file__).resolve().parent
-    config_dir = Path.home() / ".config" / "model-fallback-gateway"
+    home_dir = Path.home()
+    config_dir = home_dir / ".config" / "model-fallback-gateway"
+    ensure_local_files(project_dir, config_dir, home_dir)
     ensure_provider_api_keys(config_dir)
+    ensure_freebuff_admin_username(config_dir)
     ensure_bridge_key(config_dir)
     ensure_client_key(config_dir)
+    ensure_docker_volumes()
     result = subprocess.run(
         ["docker", "compose", "up", "-d", "--build", "--remove-orphans"],
         cwd=project_dir,

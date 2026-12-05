@@ -127,14 +127,22 @@ successfully. It preserves any existing key and never rotates it on later
 deployments. If startup fails, it keeps the key pending and prints it after a
 later successful run.
 
+On first run, `deploy.py` creates any missing protected configuration files from
+the checked-in examples, asks for the Gemini/Freebuff API keys and Freebuff
+admin username, and generates the bridge and client keys. It also creates the
+server-side Gemini proxy and OpenCode data directories. Existing configuration
+files are preserved; client configuration examples are not copied or modified.
+Deploy creates missing persistent Docker volumes while keeping them external to
+Compose so `docker compose down -v` cannot remove their data.
+
 `compose.yaml` manages the gateway, auth bridge, Freebuff, g4f, and Gemini web
 proxy together. Freebuff is built automatically from a pinned
 [upstream revision](https://github.com/HengXin666/freebuff-proxy) with the SSE
 empty-line fix applied; the initial build needs network access to GitHub and to
-download Bun. It expects protected `gateway.env`, `opencode-bridge.env`,
-`freebuff.env`, and `blacklist.json` files under
-`~/.config/model-fallback-gateway/`, plus the existing Gemini proxy config/data
-directories and named data volumes.
+download Bun. Sign in to OpenCode on the server to create its auth database at
+`~/.local/share/opencode/opencode.db`; deploy creates the directory but cannot
+fabricate OpenCode credentials. Gemini proxy can start in guest mode; add
+account cookies later through its admin UI.
 
 The gateway and OpenCode auth bridge mount the same blacklist read-only. The
 bridge also mounts the OpenCode database read-only at `/db`.
