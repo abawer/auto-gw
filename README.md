@@ -104,11 +104,13 @@ docker compose up -d --build
 ```
 
 `compose.yaml` manages the gateway, auth bridge, Freebuff, g4f, and Gemini web
-proxy together. It expects protected `gateway.env`, `copilot-bridge.env`,
+proxy together. Freebuff is built automatically from a pinned
+[upstream revision](https://github.com/HengXin666/freebuff-proxy) with the SSE
+empty-line fix applied; the initial build needs network access to GitHub and to
+download Bun. It expects protected `gateway.env`, `copilot-bridge.env`,
 `freebuff.env`, and `blacklist.json` files under
 `~/.config/model-fallback-gateway/`, plus the existing Gemini proxy config/data
-directories and named data volumes. The Freebuff image is a local
-`freebuff-proxy:sse-fix` build and must exist on the server before Compose starts.
+directories and named data volumes.
 
 The gateway and bridge mount the same blacklist read-only. The bridge also
 mounts the OpenCode database read-only at `/db`.

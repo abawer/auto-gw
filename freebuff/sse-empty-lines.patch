@@ -1,0 +1,26 @@
+diff --git a/cli-bridge/bridge.ts b/cli-bridge/bridge.ts
+index 4a81f46..106c17d 100644
+--- a/cli-bridge/bridge.ts
++++ b/cli-bridge/bridge.ts
+@@ -145,7 +145,7 @@ export function callBunStream(input: any, opts: any) {
+       }
+       return;
+     }
+-    if (line) onLine(line);
++    onLine(line);
+   };
+ 
+   child.stdout.on('data', (d: any) => {
+diff --git a/src/proxy/transport/official/stream.ts b/src/proxy/transport/official/stream.ts
+index 95bd0be..758d71a 100644
+--- a/src/proxy/transport/official/stream.ts
++++ b/src/proxy/transport/official/stream.ts
+@@ -75,7 +75,7 @@ export async function runStreamingRpc(
+     ...rpcArgs,
+     onStatus: (s: number) => signalOnce({ kind: 'status', status: s }),
+     onLine: (line: string) => {
+-      if (pipeBroken || !line) return
++      if (pipeBroken) return
+       void writer.write(encoder.encode(line + '\n')).catch(() => { pipeBroken = true })
+     },
+   }).then(

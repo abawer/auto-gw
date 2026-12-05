@@ -59,7 +59,10 @@ services:
 
   freebuff-proxy:
     image: freebuff-proxy:sse-fix
-    pull_policy: never
+    pull_policy: build
+    build:
+      context: ./freebuff
+      dockerfile: Dockerfile
     container_name: freebuff-proxy
     network_mode: host
     env_file:
