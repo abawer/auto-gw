@@ -128,10 +128,12 @@ deployments. If startup fails, it keeps the key pending and prints it after a
 later successful run.
 
 On first run, `deploy.py` creates any missing protected configuration files from
-the checked-in examples, asks for the Gemini/Freebuff API keys and Freebuff
-admin username, and generates the bridge and client keys. It also creates the
-server-side Gemini proxy and OpenCode data directories. Existing configuration
-files are preserved; client configuration examples are not copied or modified.
+the checked-in examples, asks for the Gemini/Freebuff API keys, and generates
+the bridge and client keys. Freebuff uses its default admin username (`admin`)
+and generates an admin password on first start; retrieve it with
+`docker compose logs freebuff-proxy`. Deploy also creates the server-side Gemini
+proxy and OpenCode data directories. Existing configuration files are
+preserved; client configuration examples are not copied or modified.
 Deploy creates missing persistent Docker volumes while keeping them external to
 Compose so `docker compose down -v` cannot remove their data.
 

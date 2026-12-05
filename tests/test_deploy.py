@@ -10,7 +10,6 @@ import deploy
 from deploy import (
     ensure_bridge_key,
     ensure_client_key,
-    ensure_freebuff_admin_username,
     ensure_docker_volumes,
     ensure_local_files,
     ensure_provider_api_keys,
@@ -60,6 +59,9 @@ class DeployTests(unittest.TestCase):
                 self.assertTrue(path.is_file())
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
+            freebuff_env = (config_dir / "freebuff.env").read_text()
+            self.assertIn("ADMIN_USERNAME=admin", freebuff_env)
+            self.assertIn("ADMIN_PASSWORD=", freebuff_env)
             self.assertTrue(
                 (home_dir / "gemini-web-to-openai-proxy/deploy/config").is_dir()
             )
@@ -77,23 +79,6 @@ class DeployTests(unittest.TestCase):
                 (config_dir / "freebuff.env").read_text(),
                 "CUSTOM=value\n",
             )
-
-    def test_prompts_for_freebuff_admin_username_from_example(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            config_dir = Path(temporary_directory)
-            (config_dir / "freebuff.env").write_text(
-                "ADMIN_USERNAME=replace-with-admin-username\nTZ=UTC\n"
-            )
-            prompted = []
-
-            def prompt(message):
-                prompted.append(message)
-                return "gateway-admin"
-
-            ensure_freebuff_admin_username(config_dir, prompt)
-
-            self.assertEqual(prompted, ["Freebuff admin username (ADMIN_USERNAME): "])
-            self.assertIn("ADMIN_USERNAME=gateway-admin", (config_dir / "freebuff.env").read_text())
 
     def test_generates_and_persists_one_bridge_key_for_both_services(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -234,15 +219,11 @@ class DeployTests(unittest.TestCase):
                         side_effect=["test-gemini-key", "test-freebuff-key"],
                     ) as prompt:
                         with mock.patch(
-                            "builtins.input",
-                            return_value="gateway-admin",
+                            "deploy.subprocess.run",
+                            return_value=subprocess.CompletedProcess([], 1),
                         ):
-                            with mock.patch(
-                                "deploy.subprocess.run",
-                                return_value=subprocess.CompletedProcess([], 1),
-                            ):
-                                with contextlib.redirect_stdout(output):
-                                    self.assertEqual(deploy.main(), 1)
+                            with contextlib.redirect_stdout(output):
+                                self.assertEqual(deploy.main(), 1)
 
                     self.assertEqual(output.getvalue(), "")
                     self.assertTrue((config_dir / ".client-key-print-pending").exists())

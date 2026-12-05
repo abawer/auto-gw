@@ -245,31 +245,6 @@ def ensure_provider_api_keys(config_dir, prompt=None):
         _write_env_file(env_path, config_dir, lines)
 
 
-def ensure_freebuff_admin_username(config_dir, prompt=None):
-    config_dir = Path(config_dir)
-    env_path = config_dir / "freebuff.env"
-    if env_path.is_symlink():
-        raise ValueError(f"{env_path} must not be a symlink")
-    if prompt is None:
-        prompt = input
-
-    lines = env_path.read_text(encoding="utf-8").splitlines()
-    configured = _configured_env_value(env_path, "ADMIN_USERNAME")
-    if configured:
-        return
-
-    username = prompt("Freebuff admin username (ADMIN_USERNAME): ").strip()
-    if not username:
-        raise ValueError("ADMIN_USERNAME is required")
-    if "\n" in username or "\r" in username:
-        raise ValueError("ADMIN_USERNAME must be a single-line value")
-    _write_env_file(
-        env_path,
-        config_dir,
-        _set_env_value(lines, "ADMIN_USERNAME", username),
-    )
-
-
 def ensure_client_key(config_dir):
     config_dir = Path(config_dir)
     config_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -348,7 +323,6 @@ def main():
     config_dir = home_dir / ".config" / "model-fallback-gateway"
     ensure_local_files(project_dir, config_dir, home_dir)
     ensure_provider_api_keys(config_dir)
-    ensure_freebuff_admin_username(config_dir)
     ensure_bridge_key(config_dir)
     ensure_client_key(config_dir)
     ensure_docker_volumes()
