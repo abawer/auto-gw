@@ -147,10 +147,12 @@ Compose so `docker compose down -v` cannot remove their data.
 proxy together. Freebuff is built automatically from a pinned
 [upstream revision](https://github.com/HengXin666/freebuff-proxy) with the SSE
 empty-line fix applied; the initial build needs network access to GitHub and to
-download Bun. Sign in to OpenCode on the server to create its auth database at
-`~/.local/share/opencode/opencode.db`; deploy creates the directory but cannot
-fabricate OpenCode credentials. Gemini proxy can start in guest mode; add
-account cookies later through its admin UI.
+download Bun. OpenCode fallback is optional: to enable it, install and sign in
+to OpenCode on the Docker host so its auth database exists at
+`~/.local/share/opencode/opencode.db`. A client's database is not shared with
+the gateway. Without server-side credentials, OpenCode candidates are
+unavailable, but the gateway can still fall back to other providers. Gemini
+proxy can start in guest mode; add account cookies later through its admin UI.
 
 The gateway and OpenCode auth bridge mount the same blacklist read-only. The
 bridge also mounts the OpenCode database read-only at `/db`.
