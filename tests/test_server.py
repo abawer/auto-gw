@@ -1,16 +1,19 @@
 import json
+import time
 from http.client import HTTPConnection
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from server import (
     FallbackServer,
+    ThoughtSignatureCache,
     configured_models,
     configured_open_code_models,
     configured_providers,
@@ -81,8 +84,8 @@ class GatewayTests(unittest.TestCase):
         base_url = self.start_server(server)
         return server, base_url
 
-    def request(self, base_url, path, payload=None):
-        headers = {}
+    def request(self, base_url, path, payload=None, extra_headers=None):
+        headers = dict(extra_headers or {})
         data = None
         if payload is not None:
             data = json.dumps(payload).encode()
@@ -453,6 +456,265 @@ class GatewayTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(first.calls[-1][1]["reasoning_effort"], expected)
             self.assertEqual(second.calls[-1][1]["reasoning_effort"], expected)
+
+    def test_caches_and_restores_google_thought_signatures_for_json_and_sse(self):
+        sse_payloads = [
+            b'data: {"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_sse_1","type":"function","function":{"name":"bash"}}]}}]}\n\n',
+            b'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"extra_content":{"google":{"thought_signature":"sig_sse_real"}}}]}}]}\n\ndata: [DONE]\n\n',
+        ]
+        # Split chunks mid-line to verify incremental SSE parsing across TCP boundaries.
+        split_point = len(sse_payloads[0]) // 2
+        sse_chunks = [sse_payloads[0][:split_point], sse_payloads[0][split_point:], sse_payloads[1]]
+
+        call_index = {"value": 0}
+
+        def respond(payload):
+            call_index["value"] += 1
+            if call_index["value"] == 1:
+                return {
+                    "status": 200,
+                    "headers": {"Content-Type": "application/json"},
+                    "body": json.dumps({
+                        "choices": [{
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "tool_calls": [{
+                                    "id": "call_json_1",
+                                    "type": "function",
+                                    "function": {"name": "bash", "arguments": "{}"},
+                                    "extra_content": {"google": {"thought_signature": "sig_json_real"}},
+                                }],
+                            },
+                        }],
+                    }),
+                }
+            if call_index["value"] == 2:
+                return {
+                    "status": 200,
+                    "headers": {"Content-Type": "text/event-stream"},
+                    "chunks": sse_chunks,
+                }
+            return {"status": 200, "headers": {"Content-Type": "application/json"}, "body": b'{"ok":true}'}
+
+        native_url, native = self.start_upstream(respond)
+        _, gateway_url = self.start_gateway([
+            {
+                "name": "google-native",
+                "baseUrl": native_url + "/v1",
+                "model": "gemini-3.5-flash-lite",
+                "addMissingGoogleThoughtSignatures": True,
+            },
+        ])
+
+        # Turn 1 (non-streaming JSON) without explicit session header
+        status, _, _ = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "list files"}]},
+        )
+        self.assertEqual(status, 200)
+
+        # Turn 2 (streaming SSE): client omitted extra_content -> gateway restores sig_json_real
+        status, _, _ = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {
+                "model": "auto",
+                "stream": True,
+                "messages": [
+                    {"role": "user", "content": "list files"},
+                    {
+                        "role": "assistant",
+                        "tool_calls": [{"id": "call_json_1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}],
+                    },
+                    {"role": "tool", "tool_call_id": "call_json_1", "content": "a.py"},
+                ],
+            },
+        )
+        self.assertEqual(status, 200)
+        restored_json_sig = native.calls[1][1]["messages"][1]["tool_calls"][0]["extra_content"]["google"]["thought_signature"]
+        self.assertEqual(restored_json_sig, "sig_json_real")
+
+        # Turn 3: client omitted extra_content for call_sse_1 -> gateway restores sig_sse_real
+        status, _, _ = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {
+                "model": "auto",
+                "messages": [
+                    {"role": "user", "content": "list files"},
+                    {
+                        "role": "assistant",
+                        "tool_calls": [{"id": "call_sse_1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}],
+                    },
+                    {"role": "tool", "tool_call_id": "call_sse_1", "content": "done"},
+                ],
+            },
+        )
+        self.assertEqual(status, 200)
+        restored_sse_sig = native.calls[2][1]["messages"][1]["tool_calls"][0]["extra_content"]["google"]["thought_signature"]
+        self.assertEqual(restored_sse_sig, "sig_sse_real")
+
+    def test_flushes_thought_signature_cache_on_new_session_and_mid_session_fallback(self):
+        native_mode = {"status": 200}
+
+        def native_respond(payload):
+            if native_mode["status"] != 200:
+                return {"status": native_mode["status"], "body": b'{"error":"limited"}'}
+            return {
+                "status": 200,
+                "headers": {"Content-Type": "application/json"},
+                "body": json.dumps({
+                    "choices": [{
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "tool_calls": [{
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "bash", "arguments": "{}"},
+                                "extra_content": {"google": {"thought_signature": "sig_turn_1"}},
+                            }],
+                        },
+                    }],
+                }),
+            }
+
+        native_url, native = self.start_upstream(native_respond)
+        backup_url, backup = self.start_upstream(
+            lambda payload: {"status": 200, "body": b'{"choices":[{"message":{"role":"assistant","content":"backup"}}]}'}
+        )
+        _, gateway_url = self.start_gateway([
+            {
+                "name": "google-native",
+                "baseUrl": native_url + "/v1",
+                "model": "gemini-3.5-flash-lite",
+                "addMissingGoogleThoughtSignatures": True,
+                "retryStatuses": [429],
+            },
+            {
+                "name": "freebuff",
+                "baseUrl": backup_url + "/v1",
+                "model": "Solar-Mini-4.5",
+            },
+        ])
+
+        session_headers = {"X-OpenCode-Session": "session-alpha"}
+        other_session_headers = {"X-OpenCode-Session": "session-beta"}
+
+        # 1. Start session-alpha -> caches call_1 -> sig_turn_1
+        status, _, _ = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "start"}]},
+            extra_headers=session_headers,
+        )
+        self.assertEqual(status, 200)
+
+        # Isolated session-beta must not see session-alpha's cached signature
+        status, _, _ = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {
+                "model": "auto",
+                "messages": [
+                    {"role": "user", "content": "start"},
+                    {"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}]},
+                    {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+                ],
+            },
+            extra_headers=other_session_headers,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            native.calls[-1][1]["messages"][1]["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+            "skip_thought_signature_validator",
+        )
+
+        # 2. Mid-session fallback on session-alpha (google-native returns 429 -> freebuff serves 200)
+        native_mode["status"] = 429
+        status, headers, _ = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {
+                "model": "auto",
+                "messages": [
+                    {"role": "user", "content": "start"},
+                    {"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}]},
+                    {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+                ],
+            },
+            extra_headers=session_headers,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("X-Fallback-Provider"), "freebuff")
+        self.assertEqual(len(backup.calls), 1)
+        # Note: google-native still received the cached sig_turn_1 before failing with 429,
+        # and then freebuff succeeding flushed session-alpha's cache.
+        self.assertEqual(
+            native.calls[-1][1]["messages"][1]["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+            "sig_turn_1",
+        )
+
+        # 3. Subsequent turn on session-alpha back to google-native finds flushed cache -> validator marker
+        native_mode["status"] = 200
+        status, _, _ = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {
+                "model": "auto",
+                "messages": [
+                    {"role": "user", "content": "start"},
+                    {"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}]},
+                    {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+                ],
+            },
+            extra_headers=session_headers,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            native.calls[-1][1]["messages"][1]["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+            "skip_thought_signature_validator",
+        )
+
+        # 4. Starting a new session on session-alpha (no assistant history) flushes sig_turn_1 cached in step 3
+        status, _, _ = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "brand new task"}]},
+            extra_headers=session_headers,
+        )
+        self.assertEqual(status, 200)
+        # Verify by querying another call_id or flushing directly: step 4 overwrote/flushed old session before call
+        # Ensure an older call_2 cached before step 4 is gone:
+        gateway_server = self.servers[-1]
+        gateway_server.signature_cache.put("hdr:session-alpha", {"call_old": "sig_old"})
+        status, _, _ = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "fresh session"}]},
+            extra_headers=session_headers,
+        )
+        self.assertEqual(status, 200)
+        self.assertNotIn("call_old", gateway_server.signature_cache.get_session_signatures("hdr:session-alpha"))
+
+    def test_thought_signature_cache_enforces_bounds_and_ttl(self):
+        clock = {"now": 100.0}
+        with mock.patch("server.time.monotonic", side_effect=lambda: clock["now"]):
+            cache = ThoughtSignatureCache(max_sessions=2, max_signatures_per_session=2, ttl_seconds=10)
+            cache.put("s1", {"c1": "sig1", "c2": "sig2", "c3": "sig3"})
+            self.assertEqual(cache.get_session_signatures("s1"), {"c2": "sig2", "c3": "sig3"})
+
+            cache.put("s2", {"c4": "sig4"})
+            cache.put("s3", {"c5": "sig5"})
+            self.assertEqual(cache.get_session_signatures("s1"), {})
+            self.assertEqual(cache.get_session_signatures("s2"), {"c4": "sig4"})
+            self.assertEqual(cache.get_session_signatures("s3"), {"c5": "sig5"})
+
+            clock["now"] += 11.0
+            self.assertEqual(cache.get_session_signatures("s2"), {})
+            self.assertEqual(cache.get_session_signatures("s3"), {})
 
 
 if __name__ == "__main__":

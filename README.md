@@ -53,10 +53,12 @@ The server blacklist excludes model IDs containing `nemotron`. OpenCode quota,
 unavailable-model, and payment errors are retryable, so the gateway continues
 to the next candidate/provider. The gateway sets `reasoning_effort` to at least
 `medium` on forwarded requests (preserving higher client values such as `high`).
-For Google-native requests, the gateway adds
-Google's documented `skip_thought_signature_validator` marker to the first
-tool call in assistant messages when Pi's OpenAI-compatible client has omitted
-the signature. Existing signatures are preserved.
+For Google-native requests, the gateway caches returned tool-call
+`thought_signature` values per session (flushing on new sessions or mid-session
+provider fallbacks) and restores them when Pi/OpenCode omit signatures on
+follow-up turns, falling back to Google's documented
+`skip_thought_signature_validator` marker when no cached signature exists.
+Existing signatures are preserved.
 
 ## Deployment layout
 

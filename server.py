@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
+import hashlib
 import json
 import os
+import threading
 import time
 import uuid
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 MAX_BODY_BYTES = 20 * 1024 * 1024
+MAX_SIGNATURE_CAPTURE_BYTES = 4 * 1024 * 1024
 BLACKLIST_PATH = "/config/blacklist.json"
 RESPONSE_HEADERS = ("Content-Type", "Cache-Control", "Retry-After", "X-Request-Id")
 REASONING_EFFORT_RANKS = {
@@ -220,11 +224,242 @@ def ensure_minimum_reasoning_effort(payload, minimum=DEFAULT_MINIMUM_REASONING_E
         payload["reasoning_effort"] = minimum
 
 
-def add_missing_google_thought_signatures(payload):
+def _extract_google_thought_signature(call):
+    if not isinstance(call, dict):
+        return None
+    metadata = call.get("extra_content")
+    google = metadata.get("google") if isinstance(metadata, dict) else None
+    signature = (
+        google.get("thought_signature")
+        if isinstance(google, dict)
+        else None
+    )
+    if isinstance(signature, str) and signature:
+        return signature
+    direct = call.get("thought_signature")
+    return direct if isinstance(direct, str) and direct else None
+
+
+def _extract_signatures_from_message(message):
+    if not isinstance(message, dict):
+        return {}
+    extracted = {}
+    tool_calls = message.get("tool_calls")
+    if not isinstance(tool_calls, list):
+        return extracted
+    for call in tool_calls:
+        if not isinstance(call, dict):
+            continue
+        call_id = call.get("id")
+        signature = _extract_google_thought_signature(call)
+        if isinstance(call_id, str) and call_id and signature:
+            extracted[call_id] = signature
+    return extracted
+
+
+class ThoughtSignatureCache:
+    """Thread-safe, bounded, session-scoped cache of Google thought signatures."""
+
+    def __init__(self, max_sessions=64, max_signatures_per_session=256, ttl_seconds=3600):
+        self.max_sessions = max_sessions
+        self.max_signatures_per_session = max_signatures_per_session
+        self.ttl_seconds = ttl_seconds
+        self._lock = threading.Lock()
+        self._sessions = OrderedDict()
+
+    def _prune_expired(self, now):
+        expired = [
+            key
+            for key, entry in self._sessions.items()
+            if now - entry["last_used"] > self.ttl_seconds
+        ]
+        for key in expired:
+            del self._sessions[key]
+
+    def flush_session(self, session_key):
+        with self._lock:
+            self._sessions.pop(session_key, None)
+
+    def flush_all(self):
+        with self._lock:
+            self._sessions.clear()
+
+    def get_session_signatures(self, session_key):
+        now = time.monotonic()
+        with self._lock:
+            self._prune_expired(now)
+            entry = self._sessions.get(session_key)
+            if entry is None:
+                return {}
+            entry["last_used"] = now
+            self._sessions.move_to_end(session_key)
+            return dict(entry["signatures"])
+
+    def put(self, session_key, signatures):
+        if not session_key or not signatures:
+            return
+        now = time.monotonic()
+        with self._lock:
+            self._prune_expired(now)
+            entry = self._sessions.get(session_key)
+            if entry is None:
+                entry = {"last_used": now, "signatures": OrderedDict()}
+                self._sessions[session_key] = entry
+            else:
+                entry["last_used"] = now
+                self._sessions.move_to_end(session_key)
+
+            session_sigs = entry["signatures"]
+            for call_id, signature in signatures.items():
+                if not isinstance(call_id, str) or not call_id or not isinstance(signature, str) or not signature:
+                    continue
+                session_sigs[call_id] = signature
+                session_sigs.move_to_end(call_id)
+                while len(session_sigs) > self.max_signatures_per_session:
+                    session_sigs.popitem(last=False)
+
+            while len(self._sessions) > self.max_sessions:
+                self._sessions.popitem(last=False)
+
+
+class GoogleSignatureCapture:
+    """Incrementally extract tool-call thought signatures from JSON or SSE payloads."""
+
+    def __init__(self, headers):
+        content_type = (headers.get("Content-Type") or "").lower()
+        encoding = (headers.get("Content-Encoding") or "").strip().lower()
+        self.is_sse = "text/event-stream" in content_type
+        self.disabled = bool(encoding and encoding != "identity")
+        self._captured_bytes = 0
+        self._line_buffer = bytearray()
+        self._body_buffer = bytearray()
+        self._pending = {}
+
+    def feed(self, chunk):
+        if self.disabled or not chunk:
+            return
+        self._captured_bytes += len(chunk)
+        if self._captured_bytes > MAX_SIGNATURE_CAPTURE_BYTES:
+            self.disabled = True
+            self._line_buffer.clear()
+            self._body_buffer.clear()
+            self._pending.clear()
+            return
+        if not self.is_sse:
+            self._body_buffer.extend(chunk)
+            return
+        self._line_buffer.extend(chunk)
+        while True:
+            newline = self._line_buffer.find(b"\n")
+            if newline < 0:
+                break
+            raw_line = bytes(self._line_buffer[:newline])
+            del self._line_buffer[: newline + 1]
+            self._process_sse_line(raw_line)
+
+    def _process_sse_line(self, raw_line):
+        line = raw_line.decode("utf-8", errors="replace").strip()
+        if not line.startswith("data:"):
+            return
+        payload = line[5:].strip()
+        if not payload or payload == "[DONE]":
+            return
+        try:
+            event = json.loads(payload)
+        except json.JSONDecodeError:
+            return
+        if not isinstance(event, dict):
+            return
+        choices = event.get("choices")
+        if not isinstance(choices, list):
+            return
+        for choice_pos, choice in enumerate(choices):
+            if not isinstance(choice, dict):
+                continue
+            choice_idx = choice.get("index", choice_pos)
+            container = choice.get("delta")
+            if not isinstance(container, dict):
+                container = choice.get("message")
+            if not isinstance(container, dict):
+                continue
+            tool_calls = container.get("tool_calls")
+            if not isinstance(tool_calls, list):
+                continue
+            for tc_pos, call in enumerate(tool_calls):
+                if not isinstance(call, dict):
+                    continue
+                tc_idx = call.get("index", tc_pos)
+                slot = self._pending.setdefault((choice_idx, tc_idx), {})
+                call_id = call.get("id")
+                if isinstance(call_id, str) and call_id:
+                    slot["id"] = call_id
+                signature = _extract_google_thought_signature(call)
+                if signature:
+                    slot["sig"] = signature
+
+    def finalize(self):
+        if self.disabled:
+            return {}
+        if self.is_sse:
+            if self._line_buffer:
+                self._process_sse_line(bytes(self._line_buffer))
+                self._line_buffer.clear()
+            return {
+                slot["id"]: slot["sig"]
+                for slot in self._pending.values()
+                if slot.get("id") and slot.get("sig")
+            }
+        try:
+            parsed = json.loads(bytes(self._body_buffer).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return {}
+        if not isinstance(parsed, dict):
+            return {}
+        extracted = {}
+        choices = parsed.get("choices")
+        if not isinstance(choices, list):
+            return extracted
+        for choice in choices:
+            if isinstance(choice, dict):
+                extracted.update(_extract_signatures_from_message(choice.get("message")))
+        return extracted
+
+
+def has_assistant_history(payload):
     messages = payload.get("messages")
     if not isinstance(messages, list):
-        return
+        return False
+    return any(isinstance(msg, dict) and msg.get("role") == "assistant" for msg in messages)
 
+
+def request_session_key(handler, payload):
+    for header_name in ("X-OpenCode-Session", "X-Session-Id"):
+        value = handler.headers.get(header_name)
+        if isinstance(value, str) and value.strip():
+            return f"hdr:{value.strip()}"
+    messages = payload.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return "conv:empty"
+    prefix = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        if role in {"assistant", "tool"}:
+            break
+        prefix.append(message)
+        if role == "user":
+            break
+    encoded = json.dumps(prefix, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return "conv:" + hashlib.sha256(encoded).hexdigest()[:24]
+
+
+def add_missing_google_thought_signatures(payload, cached_signatures=None):
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return False
+
+    used_cached = False
     copied_messages = list(messages)
     for message_index, message in enumerate(messages):
         if not isinstance(message, dict) or message.get("role") != "assistant":
@@ -233,36 +468,43 @@ def add_missing_google_thought_signatures(payload):
         if not isinstance(tool_calls, list) or not tool_calls:
             continue
 
-        first_call = tool_calls[0]
-        if not isinstance(first_call, dict):
-            continue
-        metadata = first_call.get("extra_content")
-        google = metadata.get("google") if isinstance(metadata, dict) else None
-        signature = (
-            google.get("thought_signature")
-            if isinstance(google, dict)
-            else None
-        )
-        if not signature:
-            signature = first_call.get("thought_signature")
-        if not signature:
-            signature = "skip_thought_signature_validator"
-        elif isinstance(google, dict) and google.get("thought_signature"):
-            continue
-
-        updated_call = dict(first_call)
-        updated_metadata = dict(metadata) if isinstance(metadata, dict) else {}
-        updated_google = dict(google) if isinstance(google, dict) else {}
-        updated_google["thought_signature"] = signature
-        updated_metadata["google"] = updated_google
-        updated_call["extra_content"] = updated_metadata
         copied_calls = list(tool_calls)
-        copied_calls[0] = updated_call
-        updated_message = dict(message)
-        updated_message["tool_calls"] = copied_calls
-        copied_messages[message_index] = updated_message
+        message_changed = False
+        for call_index, call in enumerate(tool_calls):
+            if not isinstance(call, dict):
+                continue
+            metadata = call.get("extra_content")
+            google = metadata.get("google") if isinstance(metadata, dict) else None
+            if isinstance(google, dict) and google.get("thought_signature"):
+                continue
+
+            signature = call.get("thought_signature")
+            if not signature and cached_signatures:
+                call_id = call.get("id")
+                if isinstance(call_id, str) and call_id in cached_signatures:
+                    signature = cached_signatures[call_id]
+                    used_cached = True
+            if not signature and call_index == 0:
+                signature = "skip_thought_signature_validator"
+            if not signature:
+                continue
+
+            updated_call = dict(call)
+            updated_metadata = dict(metadata) if isinstance(metadata, dict) else {}
+            updated_google = dict(google) if isinstance(google, dict) else {}
+            updated_google["thought_signature"] = signature
+            updated_metadata["google"] = updated_google
+            updated_call["extra_content"] = updated_metadata
+            copied_calls[call_index] = updated_call
+            message_changed = True
+
+        if message_changed:
+            updated_message = dict(message)
+            updated_message["tool_calls"] = copied_calls
+            copied_messages[message_index] = updated_message
 
     payload["messages"] = copied_messages
+    return used_cached
 
 
 def send_json(handler, status, value):
@@ -281,9 +523,12 @@ def write_chunk(handler, data):
     handler.wfile.flush()
 
 
-def forward(handler, providers, payload):
+def forward(handler, providers, payload, signature_cache=None):
     requested_session = handler.headers.get("X-OpenCode-Session")
     open_code_session = requested_session or str(uuid.uuid4())
+    session_key = request_session_key(handler, payload)
+    if signature_cache is not None and not has_assistant_history(payload):
+        signature_cache.flush_session(session_key)
     deadline = time.monotonic() + 180
     last_retryable = None
 
@@ -292,8 +537,15 @@ def forward(handler, providers, payload):
         body.update(provider.get("extraBody", {}))
         body["model"] = provider["model"]
         ensure_minimum_reasoning_effort(body)
-        if provider.get("addMissingGoogleThoughtSignatures"):
-            add_missing_google_thought_signatures(body)
+        uses_google_signatures = bool(provider.get("addMissingGoogleThoughtSignatures"))
+        used_cached_signatures = False
+        if uses_google_signatures:
+            cached_signatures = (
+                signature_cache.get_session_signatures(session_key)
+                if signature_cache is not None
+                else None
+            )
+            used_cached_signatures = add_missing_google_thought_signatures(body, cached_signatures)
         for field in provider.get("omitBodyFields", []):
             body.pop(field, None)
 
@@ -344,6 +596,19 @@ def forward(handler, providers, payload):
             upstream.close()
             continue
 
+        if signature_cache is not None:
+            if not uses_google_signatures:
+                # Mid-session fallback or non-Google turn invalidates Google thought continuity.
+                signature_cache.flush_session(session_key)
+            elif status >= 400 and used_cached_signatures:
+                signature_cache.flush_session(session_key)
+
+        capture = (
+            GoogleSignatureCapture(upstream.headers)
+            if (signature_cache is not None and uses_google_signatures and 200 <= status < 300)
+            else None
+        )
+
         handler.send_response(status)
         for header, value in relay_headers(upstream.headers).items():
             handler.send_header(header, value)
@@ -359,6 +624,8 @@ def forward(handler, providers, payload):
                     chunk = upstream.read(64 * 1024)
                     if not chunk:
                         break
+                    if capture is not None:
+                        capture.feed(chunk)
                     write_chunk(handler, chunk)
                 handler.wfile.write(b"0\r\n\r\n")
                 handler.wfile.flush()
@@ -366,6 +633,10 @@ def forward(handler, providers, payload):
             pass
         finally:
             upstream.close()
+            if capture is not None:
+                captured = capture.finalize()
+                if captured:
+                    signature_cache.put(session_key, captured)
         return
 
     handler.send_response(last_retryable["status"])
@@ -420,7 +691,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             send_json(self, 400, {"error": {"message": "Model is not enabled on this gateway"}})
             return
         try:
-            forward(self, self.server.providers, payload)
+            forward(self, self.server.providers, payload, self.server.signature_cache)
         except (BrokenPipeError, ConnectionResetError):
             return
         except Exception as error:
@@ -444,6 +715,7 @@ class FallbackServer(ThreadingHTTPServer):
             raise ValueError("At least one valid gateway model is required")
         self.providers = providers
         self.models = models
+        self.signature_cache = ThoughtSignatureCache()
         super().__init__(address, GatewayHandler)
 
 
