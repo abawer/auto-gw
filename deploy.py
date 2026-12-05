@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import getpass
+import json
 import os
 import secrets
 import subprocess
@@ -11,10 +12,8 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
-KEY_NAME = "FALLBACK_API_KEY"
 BRIDGE_KEY_NAME = "OPENCODE_BRIDGE_API_KEY"
 PLACEHOLDER_PREFIX = "replace-with-"
-PENDING_NAME = ".client-key-print-pending"
 BRIDGE_ENV_NAME = "opencode-bridge.env"
 PROVIDER_API_KEYS = (
     ("GEMINI_API_KEY", "Gemini API key"),
@@ -27,23 +26,12 @@ DATA_VOLUMES = (
 )
 GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 FREEBUFF_MODELS_URL = "http://127.0.0.1:8787/v1/models"
+FREEBUFF_BASE_URL = "http://127.0.0.1:8787"
+FREEBUFF_GATEWAY_USERNAME = "fallback-gateway"
 
 
 class InvalidProviderAPIKey(ValueError):
     pass
-
-
-def _key_value(line):
-    stripped = line.strip()
-    if not stripped or stripped.startswith("#") or "=" not in stripped:
-        return None
-    name, value = stripped.split("=", 1)
-    if name.strip() != KEY_NAME:
-        return None
-    value = value.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-        value = value[1:-1]
-    return value
 
 
 def _env_value(line, name):
@@ -90,18 +78,6 @@ def _set_env_value(lines, name, value):
     if not replaced:
         updated.append(f"{name}={value}")
     return updated
-
-
-def _configured_key(env_path):
-    key = None
-    if env_path.exists():
-        for line in env_path.read_text(encoding="utf-8").splitlines():
-            value = _key_value(line)
-            if value is not None:
-                key = value
-    if key and not key.startswith(PLACEHOLDER_PREFIX):
-        return key
-    return None
 
 
 def _write_private_file(path, parent_dir, content):
@@ -266,6 +242,117 @@ def ensure_provider_api_keys(config_dir, prompt=None, validator=None):
         _write_env_file(env_path, config_dir, lines)
 
 
+def ensure_freebuff_admin_credentials(config_dir):
+    config_dir = Path(config_dir)
+    env_path = config_dir / "freebuff.env"
+    if env_path.is_symlink():
+        raise ValueError(f"{env_path} must not be a symlink")
+    lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
+
+    username = None
+    password = None
+    for line in lines:
+        candidate = _env_value(line, "ADMIN_USERNAME")
+        if candidate is not None:
+            username = candidate
+        candidate = _env_value(line, "ADMIN_PASSWORD")
+        if candidate is not None:
+            password = candidate
+    if not username or username.startswith(PLACEHOLDER_PREFIX):
+        username = "admin"
+    if not password or password.startswith(PLACEHOLDER_PREFIX):
+        password = secrets.token_urlsafe(32)
+
+    updated = _set_env_value(lines, "ADMIN_USERNAME", username)
+    updated = _set_env_value(updated, "ADMIN_PASSWORD", password)
+    if updated != lines:
+        _write_env_file(env_path, config_dir, updated)
+    elif env_path.exists():
+        env_path.chmod(0o600)
+    else:
+        _write_env_file(env_path, config_dir, updated)
+    return username, password
+
+
+def _freebuff_json_request(path, method="GET", body=None, cookie=None):
+    headers = {}
+    data = None
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    if cookie:
+        headers["Cookie"] = cookie
+    request = Request(
+        FREEBUFF_BASE_URL + path,
+        data=data,
+        headers=headers,
+        method=method,
+    )
+    try:
+        with urlopen(request, timeout=10) as response:
+            result = json.loads(response.read().decode("utf-8"))
+            return result, response.headers
+    except HTTPError as error:
+        raise RuntimeError(
+            f"Freebuff {method} {path} returned HTTP {error.code}"
+        ) from None
+
+
+def ensure_freebuff_gateway_api_key(config_dir, username, password):
+    login, headers = _freebuff_json_request(
+        "/api/auth/login",
+        method="POST",
+        body={"username": username, "password": password},
+    )
+    if login.get("ok") is not True or login.get("user", {}).get("role") != "admin":
+        raise RuntimeError("Unable to authenticate to Freebuff as its admin user")
+    set_cookie = headers.get("Set-Cookie")
+    if not set_cookie:
+        raise RuntimeError("Freebuff admin login did not return a session cookie")
+    cookie = set_cookie.split(";", 1)[0]
+
+    users_response, _ = _freebuff_json_request("/api/users", cookie=cookie)
+    users = users_response.get("data")
+    if not isinstance(users, list):
+        raise RuntimeError("Freebuff returned an invalid user list")
+    gateway_user = next(
+        (
+            user for user in users
+            if isinstance(user, dict)
+            and user.get("username") == FREEBUFF_GATEWAY_USERNAME
+        ),
+        None,
+    )
+    if gateway_user is None:
+        created, _ = _freebuff_json_request(
+            "/api/users",
+            method="POST",
+            body={
+                "username": FREEBUFF_GATEWAY_USERNAME,
+                "password": secrets.token_urlsafe(32),
+                "role": "user",
+            },
+            cookie=cookie,
+        )
+        gateway_user = created.get("user")
+    if not isinstance(gateway_user, dict) or gateway_user.get("role") != "user":
+        raise RuntimeError("Freebuff gateway user is missing or is not a regular user")
+
+    api_key = gateway_user.get("apiKey")
+    if not isinstance(api_key, str) or not api_key:
+        raise RuntimeError("Freebuff did not return an API key for the gateway user")
+
+    env_path = Path(config_dir) / "gateway.env"
+    if env_path.is_symlink():
+        raise ValueError(f"{env_path} must not be a symlink")
+    lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
+    _write_env_file(
+        env_path,
+        config_dir,
+        _set_env_value(lines, "FREEBUFF_API_KEY", api_key),
+    )
+
+
 def validate_provider_api_key(name, value):
     if name == "GEMINI_API_KEY":
         request = Request(GEMINI_MODELS_URL, headers={"x-goog-api-key": value})
@@ -306,18 +393,12 @@ def prepare_freebuff_for_key_setup(project_dir):
     if result.returncode:
         raise RuntimeError("Unable to start Freebuff to validate its API key")
 
-    deadline = time.monotonic() + 60
+    deadline = time.monotonic() + 180
     last_error = "service did not become ready"
     while time.monotonic() < deadline:
         try:
             with urlopen("http://127.0.0.1:8787/healthz", timeout=2) as response:
                 if response.status == 200:
-                    print(
-                        "Freebuff is ready. Create an API key in its dashboard at "
-                        "http://<server-host>:8787. The admin username is `admin`; "
-                        "get its generated password with `docker compose logs "
-                        "freebuff-proxy`."
-                    )
                     return
                 last_error = f"HTTP {response.status}"
         except HTTPError as error:
@@ -328,36 +409,25 @@ def prepare_freebuff_for_key_setup(project_dir):
     raise RuntimeError(f"Freebuff did not become ready: {last_error}")
 
 
-def ensure_client_key(config_dir):
+def remove_client_key(config_dir):
     config_dir = Path(config_dir)
-    config_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    config_dir.chmod(0o700)
     env_path = config_dir / "gateway.env"
-    pending_path = config_dir / PENDING_NAME
-
     if env_path.is_symlink():
         raise ValueError(f"{env_path} must not be a symlink")
-
-    existing_key = _configured_key(env_path)
-    if existing_key:
-        if env_path.exists():
-            env_path.chmod(0o600)
+    pending_path = config_dir / ".client-key-print-pending"
+    if pending_path.is_symlink():
+        raise ValueError(f"{pending_path} must not be a symlink")
+    if pending_path.exists():
+        pending_path.unlink()
+    if not env_path.exists():
         return
-
-    key = secrets.token_urlsafe(48)
-    lines = []
-    if env_path.exists():
-        lines = [
-            line
-            for line in env_path.read_text(encoding="utf-8").splitlines()
-            if _key_value(line) is None
-        ]
-    lines.extend(["", f"{KEY_NAME}={key}"])
-
-    _write_env_file(env_path, config_dir, lines)
-
-    pending_path.touch(mode=0o600, exist_ok=True)
-    pending_path.chmod(0o600)
+    lines = env_path.read_text(encoding="utf-8").splitlines()
+    updated = [
+        line for line in lines
+        if _env_value(line, "FALLBACK_API_KEY") is None
+    ]
+    if updated != lines:
+        _write_env_file(env_path, config_dir, updated)
 
 
 def ensure_docker_volumes(run=None):
@@ -382,34 +452,22 @@ def ensure_docker_volumes(run=None):
             raise RuntimeError(f"Unable to create Docker volume {volume_name}")
 
 
-def print_pending_client_key(config_dir, output=None):
-    config_dir = Path(config_dir)
-    pending_path = config_dir / PENDING_NAME
-    if not pending_path.exists():
-        return False
-
-    if output is None:
-        output = sys.stdout
-    key = _configured_key(config_dir / "gateway.env")
-    if not key:
-        raise RuntimeError("The pending gateway client key is missing")
-
-    print("Save this gateway client key; it is shown only once:", file=output)
-    print(f"{KEY_NAME}={key}", file=output)
-    pending_path.unlink()
-    return True
-
-
 def main():
     project_dir = Path(__file__).resolve().parent
     home_dir = Path.home()
     config_dir = home_dir / ".config" / "model-fallback-gateway"
     ensure_local_files(project_dir, config_dir, home_dir)
     ensure_bridge_key(config_dir)
-    ensure_client_key(config_dir)
+    remove_client_key(config_dir)
     ensure_docker_volumes()
     if not _configured_env_value(config_dir / "gateway.env", "FREEBUFF_API_KEY"):
+        admin_username, admin_password = ensure_freebuff_admin_credentials(config_dir)
         prepare_freebuff_for_key_setup(project_dir)
+        ensure_freebuff_gateway_api_key(
+            config_dir,
+            admin_username,
+            admin_password,
+        )
     ensure_provider_api_keys(config_dir)
     result = subprocess.run(
         ["docker", "compose", "up", "-d", "--build", "--remove-orphans"],
@@ -418,7 +476,6 @@ def main():
     )
     if result.returncode:
         return result.returncode
-    print_pending_client_key(config_dir)
     return 0
 
 

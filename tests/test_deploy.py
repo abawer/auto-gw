@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import subprocess
 import tempfile
 import unittest
@@ -12,12 +13,28 @@ import deploy
 from deploy import (
     InvalidProviderAPIKey,
     ensure_bridge_key,
-    ensure_client_key,
     ensure_docker_volumes,
+    ensure_freebuff_admin_credentials,
+    ensure_freebuff_gateway_api_key,
     ensure_local_files,
     ensure_provider_api_keys,
-    print_pending_client_key,
+    remove_client_key,
 )
+
+
+class JSONResponse:
+    def __init__(self, value, headers=None):
+        self.payload = value
+        self.headers = headers or {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def read(self):
+        return json.dumps(self.payload).encode()
 
 
 class DeployTests(unittest.TestCase):
@@ -108,6 +125,105 @@ class DeployTests(unittest.TestCase):
                     config_dir / "gateway.env", "OPENCODE_BRIDGE_API_KEY"
                 ),
                 gateway_key,
+            )
+
+    def test_persists_freebuff_admin_credentials_and_reuses_them(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_dir = Path(temporary_directory)
+            env_path = config_dir / "freebuff.env"
+            env_path.write_text("ADMIN_USERNAME=admin\nADMIN_PASSWORD=\n")
+
+            username, password = ensure_freebuff_admin_credentials(config_dir)
+
+            self.assertEqual(username, "admin")
+            self.assertTrue(password)
+            self.assertIn(f"ADMIN_PASSWORD={password}", env_path.read_text())
+            self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(
+                ensure_freebuff_admin_credentials(config_dir),
+                (username, password),
+            )
+
+    def test_creates_dedicated_freebuff_user_and_stores_its_api_key(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_dir = Path(temporary_directory)
+            (config_dir / "gateway.env").write_text("OTHER_SETTING=value\n")
+            responses = [
+                JSONResponse(
+                    {"ok": True, "user": {"username": "admin", "role": "admin"}},
+                    {"Set-Cookie": "fb_session=session-token; Path=/"},
+                ),
+                JSONResponse({"data": []}),
+                JSONResponse({
+                    "ok": True,
+                    "user": {
+                        "username": "fallback-gateway",
+                        "role": "user",
+                        "apiKey": "sk-fb-test-key",
+                    },
+                }),
+            ]
+            requests = []
+
+            def open_url(request, timeout):
+                requests.append(request)
+                self.assertEqual(timeout, 10)
+                return responses.pop(0)
+
+            with mock.patch("deploy.urlopen", side_effect=open_url):
+                ensure_freebuff_gateway_api_key(config_dir, "admin", "admin-secret")
+
+            self.assertEqual(
+                [request.full_url for request in requests],
+                [
+                    "http://127.0.0.1:8787/api/auth/login",
+                    "http://127.0.0.1:8787/api/users",
+                    "http://127.0.0.1:8787/api/users",
+                ],
+            )
+            login_body = json.loads(requests[0].data)
+            self.assertEqual(
+                login_body,
+                {"username": "admin", "password": "admin-secret"},
+            )
+            self.assertEqual(requests[1].get_header("Cookie"), "fb_session=session-token")
+            self.assertEqual(requests[2].get_header("Cookie"), "fb_session=session-token")
+            created_user = json.loads(requests[2].data)
+            self.assertEqual(created_user["username"], "fallback-gateway")
+            self.assertEqual(created_user["role"], "user")
+            env_path = config_dir / "gateway.env"
+            self.assertIn("FREEBUFF_API_KEY=sk-fb-test-key", env_path.read_text())
+            self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
+
+    def test_reuses_existing_freebuff_gateway_user_key(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_dir = Path(temporary_directory)
+            responses = [
+                JSONResponse(
+                    {"ok": True, "user": {"username": "admin", "role": "admin"}},
+                    {"Set-Cookie": "fb_session=session-token; Path=/"},
+                ),
+                JSONResponse({
+                    "data": [{
+                        "username": "fallback-gateway",
+                        "role": "user",
+                        "apiKey": "sk-fb-existing-key",
+                    }],
+                }),
+            ]
+            requests = []
+
+            def open_url(request, timeout):
+                requests.append(request)
+                return responses.pop(0)
+
+            with mock.patch("deploy.urlopen", side_effect=open_url):
+                ensure_freebuff_gateway_api_key(config_dir, "admin", "admin-secret")
+
+            self.assertEqual(len(requests), 2)
+            self.assertIn(
+                "FREEBUFF_API_KEY=sk-fb-existing-key",
+                (config_dir / "gateway.env").read_text(),
             )
 
     def test_rejects_conflicting_bridge_keys(self):
@@ -220,113 +336,89 @@ class DeployTests(unittest.TestCase):
                     lambda _message: "",
                 )
 
-    def test_generates_a_key_once_and_prints_after_success(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            config_dir = Path(temporary_directory)
-            env_path = config_dir / "gateway.env"
-
-            ensure_client_key(config_dir)
-            first_key = next(
-                line.split("=", 1)[1]
-                for line in env_path.read_text().splitlines()
-                if line.startswith("FALLBACK_API_KEY=")
-            )
-            self.assertGreaterEqual(len(first_key), 64)
-            self.assertTrue((config_dir / ".client-key-print-pending").exists())
-
-            output = io.StringIO()
-            self.assertTrue(print_pending_client_key(config_dir, output))
-            self.assertIn(f"FALLBACK_API_KEY={first_key}", output.getvalue())
-            self.assertFalse((config_dir / ".client-key-print-pending").exists())
-            self.assertFalse(print_pending_client_key(config_dir, io.StringIO()))
-
-            ensure_client_key(config_dir)
-            self.assertEqual(
-                _read_key(env_path),
-                first_key,
-            )
-
-    def test_preserves_a_configured_key(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            config_dir = Path(temporary_directory)
-            env_path = config_dir / "gateway.env"
-            env_path.write_text("OTHER_SETTING=value\nFALLBACK_API_KEY=existing-key\n")
-
-            ensure_client_key(config_dir)
-
-            self.assertEqual(_read_key(env_path), "existing-key")
-            self.assertFalse((config_dir / ".client-key-print-pending").exists())
-
-    def test_replaces_the_example_placeholder(self):
+    def test_removes_existing_gateway_client_key(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             config_dir = Path(temporary_directory)
             env_path = config_dir / "gateway.env"
             env_path.write_text(
                 "OTHER_SETTING=value\n"
-                "FALLBACK_API_KEY=replace-with-client-key\n"
+                "FALLBACK_API_KEY=old-client-secret\n"
+                "GEMINI_API_KEY=provider-key\n"
             )
+            (config_dir / ".client-key-print-pending").touch()
 
-            ensure_client_key(config_dir)
+            remove_client_key(config_dir)
 
             lines = env_path.read_text().splitlines()
-            self.assertIn("OTHER_SETTING=value", lines)
-            self.assertEqual(
-                sum(line.startswith("FALLBACK_API_KEY=") for line in lines), 1
-            )
-            self.assertNotIn("replace-with-client-key", env_path.read_text())
-            self.assertTrue((config_dir / ".client-key-print-pending").exists())
+            self.assertEqual(lines, ["OTHER_SETTING=value", "GEMINI_API_KEY=provider-key"])
+            self.assertFalse((config_dir / ".client-key-print-pending").exists())
 
-    def test_main_prints_a_new_key_only_after_compose_succeeds(self):
+    def test_main_does_not_create_or_print_a_client_key(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             home = Path(temporary_directory)
             config_dir = home / ".config" / "model-fallback-gateway"
             output = io.StringIO()
 
+            def provision_freebuff_key(directory, *_args):
+                env_path = directory / "gateway.env"
+                lines = env_path.read_text().splitlines()
+                deploy._write_env_file(
+                    env_path,
+                    directory,
+                    deploy._set_env_value(
+                        lines,
+                        "FREEBUFF_API_KEY",
+                        "test-freebuff-key",
+                    ),
+                )
+
             with mock.patch("deploy.Path.home", return_value=home):
                 with mock.patch("deploy.ensure_docker_volumes"):
                     with mock.patch("deploy.prepare_freebuff_for_key_setup"):
                         with mock.patch(
-                            "deploy.validate_provider_api_key"
+                            "deploy.ensure_freebuff_gateway_api_key",
+                            side_effect=provision_freebuff_key,
                         ):
-                            with mock.patch(
-                                "deploy.getpass.getpass",
-                                side_effect=["test-gemini-key", "test-freebuff-key"],
-                            ) as prompt:
+                            with mock.patch("deploy.validate_provider_api_key"):
+                                with mock.patch(
+                                    "deploy.getpass.getpass",
+                                    side_effect=["test-gemini-key"],
+                                ) as prompt:
+                                    with mock.patch(
+                                        "deploy.subprocess.run",
+                                        return_value=subprocess.CompletedProcess([], 1),
+                                    ):
+                                        with contextlib.redirect_stdout(output):
+                                            self.assertEqual(deploy.main(), 1)
+
+                                self.assertEqual(output.getvalue(), "")
+                                self.assertNotIn(
+                                    "FALLBACK_API_KEY=",
+                                    (config_dir / "gateway.env").read_text(),
+                                )
+
                                 with mock.patch(
                                     "deploy.subprocess.run",
-                                    return_value=subprocess.CompletedProcess([], 1),
+                                    return_value=subprocess.CompletedProcess([], 0),
                                 ):
                                     with contextlib.redirect_stdout(output):
-                                        self.assertEqual(deploy.main(), 1)
+                                        self.assertEqual(deploy.main(), 0)
 
-                            self.assertEqual(output.getvalue(), "")
-                            self.assertTrue(
-                                (config_dir / ".client-key-print-pending").exists()
-                            )
+                                self.assertEqual(prompt.call_count, 1)
 
-                            with mock.patch(
-                                "deploy.subprocess.run",
-                                return_value=subprocess.CompletedProcess([], 0),
-                            ):
-                                with contextlib.redirect_stdout(output):
-                                    self.assertEqual(deploy.main(), 0)
-
-                            self.assertEqual(prompt.call_count, 2)
-
-            self.assertIn("FALLBACK_API_KEY=", output.getvalue())
-            self.assertFalse((config_dir / ".client-key-print-pending").exists())
+            self.assertEqual(output.getvalue(), "")
             self.assertIn(
                 "GEMINI_API_KEY=test-gemini-key",
                 (config_dir / "gateway.env").read_text(),
             )
-
-def _read_key(env_path):
-    return next(
-        line.split("=", 1)[1]
-        for line in env_path.read_text().splitlines()
-        if line.startswith("FALLBACK_API_KEY=")
-    )
-
+            self.assertNotIn(
+                "FALLBACK_API_KEY=",
+                (config_dir / "gateway.env").read_text(),
+            )
+            self.assertIn(
+                "FREEBUFF_API_KEY=test-freebuff-key",
+                (config_dir / "gateway.env").read_text(),
+            )
 
 def _read_named_key(env_path, name):
     return next(

@@ -71,11 +71,7 @@ the signature. Existing signatures are preserved.
 
 ## Client configuration
 
-On the server, run `python3 deploy.py`. On the first successful deployment it
-prints `FALLBACK_API_KEY=<value>` once. Copy the value after `=` into each
-client config; it is the gateway password, not a provider API key. If you miss
-the output, the value is stored in the server's protected
-`~/.config/model-fallback-gateway/gateway.env`.
+On the server, run `python3 deploy.py`.
 On first setup, the deploy script also securely prompts for the Gemini and
 Freebuff provider API keys and stores them in that same protected file. Existing
 provider keys are kept on subsequent runs.
@@ -84,18 +80,20 @@ Use the server's reachable hostname or IP in place of `<server-host>` in the
 examples. Merge these settings into the existing files if they already exist:
 
 - **OpenCode:** `~/.config/opencode/opencode.json`. Merge
-  [`opencode.json.example`](config/opencode.json.example), set its
-  `Authorization` header to `Bearer <printed-value>`, and its `baseURL` to
+  [`opencode.json.example`](config/opencode.json.example), keep its
+  placeholder `Authorization` header, and set its `baseURL` to
   `http://<server-host>:8790/v1`. OpenCode selects `fallback/auto`; the
   gateway model ID is `auto`.
 - **Pi:** merge [`pi-models.json.example`](config/pi-models.json.example) into
-  `~/.pi/agent/models.json`, replacing `apiKey` with the printed value. Merge
+  `~/.pi/agent/models.json`; Pi requires an `apiKey` value, but it is ignored by
+  the gateway. Merge
   [`pi-settings.json.example`](config/pi-settings.json.example) into
   `~/.pi/agent/settings.json` to select `fallback/auto` by default. Set
   `baseUrl` to `http://<server-host>:8790/v1`.
 
-Keep the real key only in the server's protected environment file and each
-client's local config; do not commit it.
+The gateway does not authenticate LAN clients. Restrict access to port 8790
+to trusted devices using the host firewall; any reachable client can use the
+configured providers and consume their quotas.
 
 ## Server configuration
 
@@ -114,9 +112,8 @@ containers:
 Each entry in `models` is a case-insensitive substring filter applied to
 OpenCode model IDs. The candidate list remains in `gateway.env` as
 `OPENCODE_MODELS`.
-`OPENCODE_BRIDGE_API_KEY` is a separate internal secret shared by
-`gateway.env` and `opencode-bridge.env`; it is not the client-facing
-`FALLBACK_API_KEY`. Deploy generates it on first setup and stores it in both
+`OPENCODE_BRIDGE_API_KEY` is an internal secret shared by `gateway.env` and
+`opencode-bridge.env`. Deploy generates it on first setup and stores it in both
 protected files, so it does not need to be entered manually. It reuses a
 matching existing key and stops if the two files already contain conflicting
 keys.
@@ -127,22 +124,16 @@ Deploy or update the stack on the server from this directory:
 python3 deploy.py
 ```
 
-On first deployment, `deploy.py` generates a random `FALLBACK_API_KEY`, stores
-it in the protected `gateway.env`, and prints it once after Compose starts
-successfully. It preserves any existing key and never rotates it on later
-deployments. If startup fails, it keeps the key pending and prints it after a
-later successful run.
-
 On first run, `deploy.py` creates any missing protected configuration files from
-the checked-in examples and generates the bridge and client keys. It validates
-new Gemini keys against Google and Freebuff keys against the local Freebuff
-service, prompting again if either rejects a key. If the Freebuff key is
-missing, deploy starts Freebuff first so you can create a key in its dashboard.
-Freebuff uses the default admin username (`admin`) and generates an admin
-password on first start; retrieve it with `docker compose logs freebuff-proxy`.
-Deploy also creates the server-side Gemini proxy and OpenCode data directories.
-Existing configuration files are preserved; client configuration examples are
-not copied or modified.
+the checked-in examples and generates the bridge key. It validates new Gemini
+keys against Google, prompting again if a key is rejected. If the
+Freebuff key is missing, deploy persists a random admin password in the
+protected `freebuff.env`, starts Freebuff, logs in as the configured admin, and
+creates a dedicated regular user for the gateway. Its API key is stored in
+`gateway.env`; neither password nor API key is printed. The admin password is
+rotated to the persisted value when Freebuff starts. Deploy also creates the
+server-side Gemini proxy and OpenCode data directories. Existing configuration
+files are preserved; client configuration examples are not copied or modified.
 Deploy creates missing persistent Docker volumes while keeping them external to
 Compose so `docker compose down -v` cannot remove their data.
 

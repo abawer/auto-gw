@@ -17,9 +17,6 @@ from server import (
     read_blacklist,
 )
 
-API_KEY = "test-client-key"
-
-
 class UpstreamHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -80,12 +77,12 @@ class GatewayTests(unittest.TestCase):
         return self.start_server(server), server
 
     def start_gateway(self, providers, models=None):
-        server = FallbackServer(("127.0.0.1", 0), API_KEY, providers, models)
+        server = FallbackServer(("127.0.0.1", 0), providers, models)
         base_url = self.start_server(server)
         return server, base_url
 
-    def request(self, base_url, path, payload=None, key=API_KEY):
-        headers = {"Authorization": "Bearer " + key}
+    def request(self, base_url, path, payload=None):
+        headers = {}
         data = None
         if payload is not None:
             data = json.dumps(payload).encode()
@@ -385,13 +382,11 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(body, b'{"error":"unavailable"}')
         self.assertEqual(backup.calls, [])
 
-    def test_requires_gateway_key_and_serves_only_enabled_models(self):
+    def test_serves_without_client_auth_and_only_enabled_models(self):
         _, gateway_url = self.start_gateway(
             [{"baseUrl": "http://127.0.0.1:1/v1", "model": "unused"}],
             ["auto", "google/gemini-3.5-flash-lite"],
         )
-        status, _, _ = self.request(gateway_url + "/v1", "/models", key="")
-        self.assertEqual(status, 401)
         status, _, body = self.request(gateway_url + "/v1", "/models")
         self.assertEqual(status, 200)
         result = json.loads(body)
@@ -411,7 +406,7 @@ class GatewayTests(unittest.TestCase):
         request = Request(
             gateway_url + "/v1/chat/completions",
             data=b"not-json",
-            headers={"Authorization": "Bearer " + API_KEY, "Content-Type": "application/json"},
+            headers={"Content-Type": "application/json"},
         )
         with self.assertRaises(HTTPError) as malformed:
             urlopen(request, timeout=5)
@@ -419,7 +414,6 @@ class GatewayTests(unittest.TestCase):
         host, port = urlsplit(gateway_url).hostname, urlsplit(gateway_url).port
         connection = HTTPConnection(host, port, timeout=5)
         connection.putrequest("POST", "/v1/chat/completions")
-        connection.putheader("Authorization", "Bearer " + API_KEY)
         connection.putheader("Content-Type", "application/json")
         connection.putheader("Content-Length", str(20 * 1024 * 1024 + 1))
         connection.endheaders()

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-import hmac
 import json
 import os
 import time
@@ -358,9 +357,6 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"ok")
             return
-        if not self.server.is_authorized(self):
-            send_json(self, 401, {"error": {"message": "Unauthorized"}})
-            return
         if path == "/v1/models":
             send_json(self, 200, {
                 "object": "list",
@@ -374,9 +370,6 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlsplit(self.path).path
-        if not self.server.is_authorized(self):
-            send_json(self, 401, {"error": {"message": "Unauthorized"}})
-            return
         if path != "/v1/chat/completions":
             send_json(self, 404, {"error": {"message": "Not found"}})
             return
@@ -411,21 +404,15 @@ class FallbackServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address, api_key, providers, models=None):
-        if not api_key or not isinstance(providers, list) or not providers:
-            raise ValueError("Fallback API key and provider list are required")
+    def __init__(self, address, providers, models=None):
+        if not isinstance(providers, list) or not providers:
+            raise ValueError("Provider list is required")
         models = ["auto"] if models is None else models
         if not isinstance(models, list) or not models or any(not isinstance(model, str) or not model for model in models):
             raise ValueError("At least one valid gateway model is required")
-        self.api_key = api_key
         self.providers = providers
         self.models = models
         super().__init__(address, GatewayHandler)
-
-    def is_authorized(self, handler):
-        value = handler.headers.get("Authorization", "")
-        token = value[7:] if value.startswith("Bearer ") else ""
-        return hmac.compare_digest(token.encode("utf-8"), self.api_key.encode("utf-8"))
 
 
 def main():
@@ -433,7 +420,6 @@ def main():
     port = int(os.environ.get("PORT", "8790"))
     server = FallbackServer(
         (host, port),
-        os.environ.get("FALLBACK_API_KEY"),
         configured_providers(),
         configured_models(),
     )

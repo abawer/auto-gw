@@ -9,7 +9,7 @@
         "baseURL": "http://<server-host>:8790/v1"
       },
       "headers": {
-        "Authorization": "Bearer replace-with-FALLBACK_API_KEY"
+        "Authorization": "Bearer unused"
       },
       "models": {
         "auto": {
