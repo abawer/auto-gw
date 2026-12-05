@@ -65,18 +65,28 @@ are retryable, so the gateway continues to the next candidate/provider.
 
 ## Client configuration
 
-The examples in [`config/`](config/) point to `http://<server-host>:8790/v1`.
-Replace `<server-host>` with the server's reachable hostname or IP and replace
-the API-key placeholder with the gateway client key printed on the server's
-first successful deployment. Keep the real key in local client config only.
+On the server, run `python3 deploy.py`. On the first successful deployment it
+prints `FALLBACK_API_KEY=<value>` once. Copy the value after `=` into each
+client config; it is the gateway password, not a provider API key. If you miss
+the output, the value is stored in the server's protected
+`~/.config/model-fallback-gateway/gateway.env`.
 
-- **OpenCode:** merge [`opencode.json.example`](config/opencode.json.example)
-  into `opencode.json`. It selects `fallback/auto`, backed by gateway model
-  `auto`.
+Use the server's reachable hostname or IP in place of `<server-host>` in the
+examples. Merge these settings into the existing files if they already exist:
+
+- **OpenCode:** `~/.config/opencode/opencode.json`. Merge
+  [`opencode.json.example`](config/opencode.json.example), set its
+  `Authorization` header to `Bearer <printed-value>`, and its `baseURL` to
+  `http://<server-host>:8790/v1`. OpenCode selects `fallback/auto`; the
+  gateway model ID is `auto`.
 - **Pi:** merge [`pi-models.json.example`](config/pi-models.json.example) into
-  `~/.pi/agent/models.json`, and merge
+  `~/.pi/agent/models.json`, replacing `apiKey` with the printed value. Merge
   [`pi-settings.json.example`](config/pi-settings.json.example) into
-  `~/.pi/agent/settings.json` to select the fallback model by default.
+  `~/.pi/agent/settings.json` to select `fallback/auto` by default. Set
+  `baseUrl` to `http://<server-host>:8790/v1`.
+
+Keep the real key only in the server's protected environment file and each
+client's local config; do not commit it.
 
 ## Server configuration
 
