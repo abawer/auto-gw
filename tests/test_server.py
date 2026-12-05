@@ -149,6 +149,10 @@ class GatewayTests(unittest.TestCase):
                 "freebuff": "http://127.0.0.1:8787/v1",
             },
         )
+        for provider in providers:
+            self.assertTrue(provider.get("retryOnNetworkError"))
+            self.assertIn(502, provider.get("retryStatuses", []))
+            self.assertIn(503, provider.get("retryStatuses", []))
         self.assertEqual(configured_models("auto"), ["auto"])
 
     def test_falls_through_provider_order_and_streams_sse(self):
@@ -420,6 +424,35 @@ class GatewayTests(unittest.TestCase):
         too_large = connection.getresponse()
         self.assertEqual(too_large.status, 413)
         connection.close()
+
+    def test_enforces_minimum_medium_reasoning_effort_for_all_providers(self):
+        first_url, first = self.start_upstream(
+            lambda payload: {"status": 429, "body": b"limited"}
+        )
+        second_url, second = self.start_upstream(
+            lambda payload: {"status": 200, "body": b"ok"}
+        )
+        _, gateway_url = self.start_gateway([
+            {"name": "first", "baseUrl": first_url + "/v1", "model": "m1", "retryStatuses": [429]},
+            {"name": "second", "baseUrl": second_url + "/v1", "model": "m2"},
+        ])
+
+        for requested, expected in [
+            (None, "medium"),
+            ("none", "medium"),
+            ("minimal", "medium"),
+            ("LOW", "medium"),
+            ("medium", "medium"),
+            ("high", "high"),
+            ("xhigh", "xhigh"),
+        ]:
+            payload = {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}
+            if requested is not None:
+                payload["reasoning_effort"] = requested
+            status, _, _ = self.request(gateway_url + "/v1", "/chat/completions", payload)
+            self.assertEqual(status, 200)
+            self.assertEqual(first.calls[-1][1]["reasoning_effort"], expected)
+            self.assertEqual(second.calls[-1][1]["reasoning_effort"], expected)
 
 
 if __name__ == "__main__":

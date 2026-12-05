@@ -9,6 +9,7 @@ import tempfile
 import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 
@@ -452,17 +453,98 @@ def ensure_docker_volumes(run=None):
             raise RuntimeError(f"Unable to create Docker volume {volume_name}")
 
 
+def remote_docker_target(environ=None):
+    """Return (ssh_destination, port) when DOCKER_HOST targets a remote SSH host."""
+    environ = os.environ if environ is None else environ
+    docker_host = environ.get("DOCKER_HOST", "").strip()
+    if not docker_host or docker_host.startswith("unix://"):
+        return None
+    parsed = urlsplit(docker_host)
+    hostname = parsed.hostname or ""
+    if hostname in {"", "127.0.0.1", "localhost", "::1"}:
+        return None
+    if parsed.scheme != "ssh":
+        raise RuntimeError(
+            "Remote non-SSH DOCKER_HOST is not supported; run deploy.py on the Docker host"
+        )
+    destination = f"{parsed.username}@{hostname}" if parsed.username else hostname
+    port = str(parsed.port) if parsed.port else None
+    return destination, port
+
+
+def deploy_over_ssh(project_dir, destination, port=None):
+    """Sync the project directory and run deploy.py directly on the remote Docker host."""
+    ssh_base = ["ssh"]
+    if port:
+        ssh_base.extend(["-p", port])
+    tar_process = subprocess.Popen(
+        [
+            "tar",
+            "-cf",
+            "-",
+            "--exclude=.git",
+            "--exclude=__pycache__",
+            "--exclude=.pytest_cache",
+            "-C",
+            str(project_dir),
+            ".",
+        ],
+        stdout=subprocess.PIPE,
+    )
+    try:
+        sync_result = subprocess.run(
+            [*ssh_base, destination, "mkdir -p ~/model-fallback-gateway && tar -xf - -C ~/model-fallback-gateway"],
+            stdin=tar_process.stdout,
+            check=False,
+        )
+        if tar_process.stdout:
+            tar_process.stdout.close()
+        tar_returncode = tar_process.wait()
+    except Exception:
+        tar_process.kill()
+        tar_process.wait()
+        raise
+    if tar_returncode or sync_result.returncode:
+        raise RuntimeError(f"Unable to sync project files to {destination}")
+
+    ssh_run = ["ssh"]
+    if sys.stdin.isatty():
+        ssh_run.append("-t")
+    if port:
+        ssh_run.extend(["-p", port])
+    ssh_run.extend([
+        destination,
+        "cd ~/model-fallback-gateway && env -u DOCKER_HOST python3 deploy.py",
+    ])
+    return subprocess.run(ssh_run, check=False).returncode
+
+
+def _freebuff_key_is_valid(api_key):
+    if not api_key:
+        return False
+    try:
+        validate_provider_api_key("FREEBUFF_API_KEY", api_key)
+    except InvalidProviderAPIKey:
+        return False
+    return True
+
+
 def main():
     project_dir = Path(__file__).resolve().parent
+    remote_target = remote_docker_target()
+    if remote_target is not None:
+        return deploy_over_ssh(project_dir, *remote_target)
+
     home_dir = Path.home()
     config_dir = home_dir / ".config" / "model-fallback-gateway"
     ensure_local_files(project_dir, config_dir, home_dir)
     ensure_bridge_key(config_dir)
     remove_client_key(config_dir)
     ensure_docker_volumes()
-    if not _configured_env_value(config_dir / "gateway.env", "FREEBUFF_API_KEY"):
-        admin_username, admin_password = ensure_freebuff_admin_credentials(config_dir)
-        prepare_freebuff_for_key_setup(project_dir)
+    admin_username, admin_password = ensure_freebuff_admin_credentials(config_dir)
+    prepare_freebuff_for_key_setup(project_dir)
+    freebuff_key = _configured_env_value(config_dir / "gateway.env", "FREEBUFF_API_KEY")
+    if not _freebuff_key_is_valid(freebuff_key):
         ensure_freebuff_gateway_api_key(
             config_dir,
             admin_username,

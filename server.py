@@ -11,6 +11,16 @@ from urllib.request import Request, urlopen
 MAX_BODY_BYTES = 20 * 1024 * 1024
 BLACKLIST_PATH = "/config/blacklist.json"
 RESPONSE_HEADERS = ("Content-Type", "Cache-Control", "Retry-After", "X-Request-Id")
+REASONING_EFFORT_RANKS = {
+    "none": 0,
+    "minimal": 1,
+    "low": 2,
+    "medium": 3,
+    "high": 4,
+    "xhigh": 5,
+    "max": 6,
+}
+DEFAULT_MINIMUM_REASONING_EFFORT = "medium"
 
 
 class GatewayRequestError(Exception):
@@ -124,18 +134,28 @@ def configured_providers(blacklist=None, environ=None):
             "retryStatuses": [404, 429, 502, 503],
             "retryOnNetworkError": True,
         },
-        {"name": "gemini-proxy", "baseUrl": "http://127.0.0.1:8085/v1", "model": "gemini-auto"},
+        {
+            "name": "gemini-proxy",
+            "baseUrl": "http://127.0.0.1:8085/v1",
+            "model": "gemini-auto",
+            "retryStatuses": [404, 429, 502, 503],
+            "retryOnNetworkError": True,
+        },
         {
             "name": "g4f",
             "baseUrl": "http://127.0.0.1:1337/v1",
             "model": "gemini-3.8-flash",
             "extraBody": {"provider": "Gemini"},
+            "retryStatuses": [404, 429, 502, 503],
+            "retryOnNetworkError": True,
         },
         {
             "name": "freebuff",
             "baseUrl": "http://127.0.0.1:8787/v1",
             "model": "Solar-Mini-4.5",
             "apiKey": freebuff_api_key,
+            "retryStatuses": [404, 429, 502, 503],
+            "retryOnNetworkError": True,
         },
     ])
     return providers
@@ -187,6 +207,17 @@ def relay_headers(headers):
         for name in RESPONSE_HEADERS
         if headers.get(name) is not None
     }
+
+
+def ensure_minimum_reasoning_effort(payload, minimum=DEFAULT_MINIMUM_REASONING_EFFORT):
+    """Ensure reasoning_effort is present and at least the configured minimum."""
+    effort = payload.get("reasoning_effort")
+    if not isinstance(effort, str):
+        payload["reasoning_effort"] = minimum
+        return
+    rank = REASONING_EFFORT_RANKS.get(effort.strip().lower())
+    if rank is None or rank < REASONING_EFFORT_RANKS[minimum]:
+        payload["reasoning_effort"] = minimum
 
 
 def add_missing_google_thought_signatures(payload):
@@ -260,6 +291,7 @@ def forward(handler, providers, payload):
         body = dict(payload)
         body.update(provider.get("extraBody", {}))
         body["model"] = provider["model"]
+        ensure_minimum_reasoning_effort(body)
         if provider.get("addMissingGoogleThoughtSignatures"):
             add_missing_google_thought_signatures(body)
         for field in provider.get("omitBodyFields", []):

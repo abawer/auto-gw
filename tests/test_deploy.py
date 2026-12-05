@@ -372,7 +372,8 @@ class DeployTests(unittest.TestCase):
                     ),
                 )
 
-            with mock.patch("deploy.Path.home", return_value=home):
+            with mock.patch.dict("deploy.os.environ", {"DOCKER_HOST": ""}, clear=False), \
+                    mock.patch("deploy.Path.home", return_value=home):
                 with mock.patch("deploy.ensure_docker_volumes"):
                     with mock.patch("deploy.prepare_freebuff_for_key_setup"):
                         with mock.patch(
@@ -419,6 +420,63 @@ class DeployTests(unittest.TestCase):
                 "FREEBUFF_API_KEY=test-freebuff-key",
                 (config_dir / "gateway.env").read_text(),
             )
+
+    def test_regenerates_rejected_freebuff_key_on_deploy(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            home = Path(temporary_directory)
+            config_dir = home / ".config" / "model-fallback-gateway"
+            config_dir.mkdir(parents=True)
+            (config_dir / "gateway.env").write_text(
+                "GEMINI_API_KEY=test-gemini-key\n"
+                "FREEBUFF_API_KEY=stale-freebuff-key\n"
+            )
+            reprovisioned = []
+
+            def validate(name, value):
+                if name == "FREEBUFF_API_KEY" and value == "stale-freebuff-key":
+                    raise InvalidProviderAPIKey
+
+            def reprovision(directory, *_args):
+                reprovisioned.append(directory)
+                env_path = directory / "gateway.env"
+                deploy._write_env_file(
+                    env_path,
+                    directory,
+                    deploy._set_env_value(
+                        env_path.read_text().splitlines(),
+                        "FREEBUFF_API_KEY",
+                        "fresh-freebuff-key",
+                    ),
+                )
+
+            with mock.patch.dict("deploy.os.environ", {"DOCKER_HOST": ""}, clear=False):
+                with mock.patch("deploy.Path.home", return_value=home):
+                    with mock.patch("deploy.ensure_docker_volumes"):
+                        with mock.patch("deploy.prepare_freebuff_for_key_setup"):
+                            with mock.patch("deploy.validate_provider_api_key", side_effect=validate):
+                                with mock.patch("deploy.ensure_freebuff_gateway_api_key", side_effect=reprovision):
+                                    with mock.patch("deploy.subprocess.run", return_value=subprocess.CompletedProcess([], 0)):
+                                        self.assertEqual(deploy.main(), 0)
+
+            self.assertEqual(reprovisioned, [config_dir])
+            self.assertIn("FREEBUFF_API_KEY=fresh-freebuff-key", (config_dir / "gateway.env").read_text())
+
+    def test_delegates_remote_ssh_docker_host_deployment_to_remote_server(self):
+        self.assertIsNone(deploy.remote_docker_target({"DOCKER_HOST": ""}))
+        self.assertIsNone(deploy.remote_docker_target({"DOCKER_HOST": "unix:///var/run/docker.sock"}))
+        self.assertIsNone(deploy.remote_docker_target({"DOCKER_HOST": "ssh://127.0.0.1"}))
+        self.assertEqual(
+            deploy.remote_docker_target({"DOCKER_HOST": "ssh://amit@192.168.1.241:2222"}),
+            ("amit@192.168.1.241", "2222"),
+        )
+        with self.assertRaisesRegex(RuntimeError, "Remote non-SSH DOCKER_HOST"):
+            deploy.remote_docker_target({"DOCKER_HOST": "tcp://192.168.1.241:2375"})
+
+        with mock.patch.dict("deploy.os.environ", {"DOCKER_HOST": "ssh://amit@192.168.1.241"}, clear=False):
+            with mock.patch("deploy.deploy_over_ssh", return_value=0) as remote_run:
+                self.assertEqual(deploy.main(), 0)
+        remote_run.assert_called_once()
+        self.assertEqual(remote_run.call_args.args[1:], ("amit@192.168.1.241", None))
 
 def _read_named_key(env_path, name):
     return next(
