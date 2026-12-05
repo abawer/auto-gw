@@ -1,7 +1,4 @@
 {
-  "providers": [
-    "github-copilot"
-  ],
   "models": [
     "nemotron"
   ]

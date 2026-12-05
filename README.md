@@ -2,7 +2,8 @@
 
 An OpenAI-compatible fallback gateway for Pi and OpenCode. Clients use one
 model, `auto`; the server owns provider routing, credentials, and the configurable
-OpenCode model list. Both the gateway and auth bridge are implemented in Python.
+OpenCode model list. The gateway and OpenCode auth bridge are implemented in
+Python.
 
 ## System diagram
 
@@ -15,8 +16,8 @@ flowchart LR
 
   subgraph Server
     GW["Fallback Gateway :8790<br/>model list and routing"]
-    BL["blacklist.json<br/>providers: github-copilot<br/>models: nemotron"]
-    BR["Auth Bridge 127.0.0.1:8791"]
+    BL["blacklist.json<br/>models: nemotron"]
+    BR["OpenCode Auth Bridge 127.0.0.1:8791"]
     DB[("OpenCode DB<br/>read-only")]
     GEM["Gemini native API"]
     GWEB["Gemini web proxy :8085"]
@@ -31,7 +32,6 @@ flowchart LR
   GW -->|"OpenCode model candidates"| BR
   BR --> DB
   BR -->|"OpenCode Go"| ZEN["OpenCode inference API"]
-  GW -. "GitHub Copilot skipped by blacklist" .-> COP["Copilot bridge route"]
   GW -->|"fallback"| GEM
   GW --> GWEB
   GW --> G4F
@@ -44,24 +44,24 @@ The gateway exposes `GET /v1/models` and `POST /v1/chat/completions` on
 `<server-host>:8790`. It advertises only `auto`, then tries providers in order:
 
 1. Each model in the server's `OPENCODE_MODELS`, after model-family blacklist filtering.
-2. GitHub Copilot, unless `github-copilot` is in the provider blacklist.
-3. Google Gemini native API.
-4. Gemini web proxy.
-5. g4f.
-6. Freebuff.
+2. Google Gemini native API.
+3. Gemini web proxy.
+4. g4f.
+5. Freebuff.
 
-The current server blacklist disables GitHub Copilot and excludes model IDs
-containing `nemotron`. OpenCode quota, unavailable-model, and payment errors
-are retryable, so the gateway continues to the next candidate/provider.
+The server blacklist excludes model IDs containing `nemotron`. OpenCode quota,
+unavailable-model, and payment errors are retryable, so the gateway continues
+to the next candidate/provider.
 
 ## Deployment layout
 
 - **Client:** Pi and OpenCode each have a thin provider config pointing to the
   server gateway and expose only `auto`.
-- **Server:** gateway on port `8790`; auth bridge on loopback `127.0.0.1:8791`;
+- **Server:** gateway on port `8790`; OpenCode auth bridge on loopback
+  `127.0.0.1:8791`;
   provider services and credentials stay on the server.
-- The bridge reads the server's OpenCode SQLite database read-only. Its OpenCode Go
-  route is used by the gateway; Copilot is currently blacklisted at the gateway.
+- The bridge reads the server's OpenCode SQLite database read-only and forwards
+  authenticated OpenCode models, including OpenCode Go.
 
 ## Client configuration
 
@@ -98,14 +98,15 @@ containers:
 
 ```json
 {
-  "providers": ["github-copilot"],
   "models": ["nemotron"]
 }
 ```
 
-`providers` contains provider IDs to skip. Each entry in `models` is a
-case-insensitive substring filter applied to OpenCode model IDs. The candidate
-list remains in `gateway.env` as `OPENCODE_MODELS`.
+Each entry in `models` is a case-insensitive substring filter applied to
+OpenCode model IDs. The candidate list remains in `gateway.env` as
+`OPENCODE_MODELS`.
+Set `OPENCODE_BRIDGE_API_KEY` to the same value in `gateway.env` and
+`opencode-bridge.env`; `deploy.py` migrates that key from existing installations.
 
 Deploy or update the stack on the server from this directory:
 
@@ -117,19 +118,20 @@ On first deployment, `deploy.py` generates a random `FALLBACK_API_KEY`, stores
 it in the protected `gateway.env`, and prints it once after Compose starts
 successfully. It preserves any existing key and never rotates it on later
 deployments. If startup fails, it keeps the key pending and prints it after a
-later successful run.
+later successful run. On existing deployments, it also migrates the bridge
+credentials and model blacklist before replacing the old bridge service.
 
 `compose.yaml` manages the gateway, auth bridge, Freebuff, g4f, and Gemini web
 proxy together. Freebuff is built automatically from a pinned
 [upstream revision](https://github.com/HengXin666/freebuff-proxy) with the SSE
 empty-line fix applied; the initial build needs network access to GitHub and to
-download Bun. It expects protected `gateway.env`, `copilot-bridge.env`,
+download Bun. It expects protected `gateway.env`, `opencode-bridge.env`,
 `freebuff.env`, and `blacklist.json` files under
 `~/.config/model-fallback-gateway/`, plus the existing Gemini proxy config/data
 directories and named data volumes.
 
-The gateway and bridge mount the same blacklist read-only. The bridge also
-mounts the OpenCode database read-only at `/db`.
+The gateway and OpenCode auth bridge mount the same blacklist read-only. The
+bridge also mounts the OpenCode database read-only at `/db`.
 
 ## Tests
 

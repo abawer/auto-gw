@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import subprocess
 import tempfile
 import unittest
@@ -7,7 +8,12 @@ from pathlib import Path
 from unittest import mock
 
 import deploy
-from deploy import ensure_client_key, print_pending_client_key
+from deploy import (
+    ensure_client_key,
+    migrate_legacy_config,
+    print_pending_client_key,
+    remove_legacy_bridge_env,
+)
 
 
 class DeployTests(unittest.TestCase):
@@ -93,6 +99,46 @@ class DeployTests(unittest.TestCase):
 
             self.assertIn("FALLBACK_API_KEY=", output.getvalue())
             self.assertFalse((config_dir / ".client-key-print-pending").exists())
+
+    def test_migrates_existing_bridge_configuration(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_dir = Path(temporary_directory)
+            (config_dir / "gateway.env").write_text(
+                "COPILOT_BRIDGE_API_KEY=shared-bridge-key\n"
+                "COPILOT_BRIDGE_URL=http://127.0.0.1:8791/v1\n"
+                "OPENCODE_BRIDGE_URL=http://127.0.0.1:8791/opencode/v1\n"
+                "FALLBACK_API_KEY=client-key\n"
+            )
+            legacy_bridge = config_dir / "copilot-bridge.env"
+            legacy_bridge.write_text(
+                "COPILOT_BRIDGE_API_KEY=shared-bridge-key\n"
+                "OPENCODE_DB_PATH=/db/opencode.db\nHOST=127.0.0.1\nPORT=8791\n"
+            )
+            (config_dir / "blacklist.json").write_text(
+                json.dumps({"providers": ["github-copilot"], "models": ["nemotron"]})
+            )
+
+            migrate_legacy_config(config_dir)
+
+            gateway_text = (config_dir / "gateway.env").read_text()
+            bridge_text = (config_dir / "opencode-bridge.env").read_text()
+            self.assertIn("OPENCODE_BRIDGE_API_KEY=shared-bridge-key", gateway_text)
+            self.assertNotIn("COPILOT_BRIDGE_API_KEY", gateway_text)
+            self.assertNotIn("COPILOT_BRIDGE_URL", gateway_text)
+            self.assertIn(
+                "OPENCODE_AUTH_BRIDGE_URL=http://127.0.0.1:8791/opencode/v1",
+                gateway_text,
+            )
+            self.assertIn("OPENCODE_BRIDGE_API_KEY=shared-bridge-key", bridge_text)
+            self.assertIn("OPENCODE_DB_PATH=/db/opencode.db", bridge_text)
+            self.assertTrue(legacy_bridge.exists())
+            self.assertEqual(
+                json.loads((config_dir / "blacklist.json").read_text()),
+                {"models": ["nemotron"]},
+            )
+
+            remove_legacy_bridge_env(config_dir)
+            self.assertFalse(legacy_bridge.exists())
 
 
 def _read_key(env_path):

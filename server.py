@@ -69,16 +69,12 @@ def configured_blacklist(value):
 
     if (
         not isinstance(value, dict)
-        or not isinstance(value.get("providers"), list)
         or not isinstance(value.get("models"), list)
-        or any(not valid_entry(entry) for entry in value["providers"])
         or any(not valid_entry(entry) for entry in value["models"])
-        or len({entry.lower() for entry in value["providers"]}) != len(value["providers"])
         or len({entry.lower() for entry in value["models"]}) != len(value["models"])
     ):
-        raise ValueError("blacklist.json must contain unique string arrays named providers and models")
+        raise ValueError("blacklist.json must contain a unique string array named models")
     return {
-        "providers": [entry.lower() for entry in value["providers"]],
         "models": [entry.lower() for entry in value["models"]],
     }
 
@@ -91,40 +87,32 @@ def read_blacklist(path=BLACKLIST_PATH):
 def configured_providers(blacklist=None, environ=None):
     environ = os.environ if environ is None else environ
     blacklist = read_blacklist() if blacklist is None else configured_blacklist(blacklist)
-    copilot_bridge_api_key = environ.get("COPILOT_BRIDGE_API_KEY")
+    opencode_bridge_api_key = environ.get("OPENCODE_BRIDGE_API_KEY")
     gemini_api_key = environ.get("GEMINI_API_KEY")
     freebuff_api_key = environ.get("FREEBUFF_API_KEY")
-    if not copilot_bridge_api_key:
-        raise ValueError("COPILOT_BRIDGE_API_KEY is required")
+    if not opencode_bridge_api_key:
+        raise ValueError("OPENCODE_BRIDGE_API_KEY is required")
     if not gemini_api_key:
         raise ValueError("GEMINI_API_KEY is required")
     if not freebuff_api_key:
         raise ValueError("FREEBUFF_API_KEY is required")
 
-    copilot_bridge_url = environ.get("COPILOT_BRIDGE_URL", "http://127.0.0.1:8791/v1")
-    opencode_bridge_url = environ.get("OPENCODE_BRIDGE_URL", "http://127.0.0.1:8791/opencode/v1")
+    opencode_bridge_url = environ.get(
+        "OPENCODE_AUTH_BRIDGE_URL",
+        "http://127.0.0.1:8791/opencode/v1",
+    )
     providers = [
         {
             "name": f"opencode-{model}",
             "baseUrl": opencode_bridge_url,
             "model": model,
-            "apiKey": copilot_bridge_api_key,
+            "apiKey": opencode_bridge_api_key,
             "retryStatuses": [400, 401, 402, 403, 404, 429, 502, 503],
             "retryOnNetworkError": True,
             "forwardOpenCodeSession": True,
         }
         for model in configured_open_code_models(environ.get("OPENCODE_MODELS", ""), blacklist["models"])
     ]
-
-    if "github-copilot" not in blacklist["providers"]:
-        providers.append({
-            "name": "opencode-github-copilot",
-            "baseUrl": copilot_bridge_url,
-            "model": "auto",
-            "apiKey": copilot_bridge_api_key,
-            "retryStatuses": [404, 429, 502, 503],
-            "retryOnNetworkError": True,
-        })
 
     providers.extend([
         {

@@ -16,7 +16,7 @@ services:
         target: /config/blacklist.json
         read_only: true
     depends_on:
-      - auth-bridge
+      - opencode-auth-bridge
       - freebuff-proxy
       - g4f
       - gemini-web
@@ -32,15 +32,15 @@ services:
       retries: 3
       start_period: 10s
 
-  auth-bridge:
+  opencode-auth-bridge:
     build:
       context: .
-      dockerfile: Dockerfile.bridge
-    image: copilot-auth-bridge:local
-    container_name: copilot-auth-bridge
+      dockerfile: Dockerfile.opencode-bridge
+    image: opencode-auth-bridge:local
+    container_name: opencode-auth-bridge
     network_mode: host
     env_file:
-      - ${HOME}/.config/model-fallback-gateway/copilot-bridge.env
+      - ${HOME}/.config/model-fallback-gateway/opencode-bridge.env
     volumes:
       - type: bind
         source: ${HOME}/.local/share/opencode

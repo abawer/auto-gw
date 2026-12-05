@@ -100,10 +100,10 @@ class GatewayTests(unittest.TestCase):
     def test_reads_blacklist_and_filters_open_code_model_families(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "blacklist.json"
-            path.write_text(json.dumps({"providers": ["GitHub-Copilot"], "models": ["Nemotron"]}))
+            path.write_text(json.dumps({"models": ["Nemotron"]}))
             self.assertEqual(
                 read_blacklist(path),
-                {"providers": ["github-copilot"], "models": ["nemotron"]},
+                {"models": ["nemotron"]},
             )
         self.assertEqual(
             configured_open_code_models(
@@ -115,22 +115,27 @@ class GatewayTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "valid model IDs"):
             configured_open_code_models("big-pickle,big-pickle", ["nemotron"])
 
-    def test_orders_open_code_candidates_and_blacklists_copilot(self):
+    def test_orders_open_code_candidates_before_native_and_proxy_providers(self):
         environ = {
-            "COPILOT_BRIDGE_API_KEY": "test-bridge-key",
+            "OPENCODE_BRIDGE_API_KEY": "test-bridge-key",
             "GEMINI_API_KEY": "test-gemini-key",
             "FREEBUFF_API_KEY": "test-freebuff-key",
             "OPENCODE_MODELS": "big-pickle,nemotron-test",
         }
         providers = configured_providers(
-            {"providers": ["github-copilot"], "models": ["nemotron"]},
+            {"models": ["nemotron"]},
             environ,
         )
         self.assertEqual(
-            [provider["name"] for provider in providers[:3]],
-            ["opencode-big-pickle", "google-native", "gemini-proxy"],
+            [provider["name"] for provider in providers],
+            [
+                "opencode-big-pickle",
+                "google-native",
+                "gemini-proxy",
+                "g4f",
+                "freebuff",
+            ],
         )
-        self.assertNotIn("opencode-github-copilot", [provider["name"] for provider in providers])
         self.assertIn(400, providers[0]["retryStatuses"])
         self.assertIn(402, providers[0]["retryStatuses"])
         self.assertEqual(configured_models("auto"), ["auto"])
