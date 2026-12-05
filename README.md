@@ -1,37 +1,69 @@
 # auto-gw
 
-An OpenAI-compatible fallback gateway for Pi and OpenCode. NUC clients use one
-model, `auto`; Chuwi owns provider routing, credentials, and the configurable
-OpenCode model list.
+An OpenAI-compatible fallback gateway for Pi and OpenCode. Clients use one
+model, `auto`; the server owns provider routing, credentials, and the configurable
+OpenCode model list. Both the gateway and auth bridge are implemented in Python.
 
-See [the system diagram](docs/system-diagram.md).
+## System diagram
+
+```mermaid
+flowchart LR
+  subgraph Client
+    PI["Pi agents<br/>model: auto"]
+    OC["OpenCode<br/>model: fallback/auto"]
+  end
+
+  subgraph Server
+    GW["Fallback Gateway :8790<br/>model list and routing"]
+    BL["blacklist.json<br/>providers: github-copilot<br/>models: nemotron"]
+    BR["Auth Bridge 127.0.0.1:8791"]
+    DB[("OpenCode DB<br/>read-only")]
+    GEM["Gemini native API"]
+    GWEB["Gemini web proxy :8085"]
+    G4F["g4f :1337"]
+    FREE["Freebuff :8787"]
+  end
+
+  PI -->|"auto"| GW
+  OC -->|"fallback/auto"| GW
+  BL -. read-only policy .-> GW
+  BL -. read-only policy .-> BR
+  GW -->|"OpenCode model candidates"| BR
+  BR --> DB
+  BR -->|"OpenCode Go"| ZEN["OpenCode inference API"]
+  GW -. "GitHub Copilot skipped by blacklist" .-> COP["Copilot bridge route"]
+  GW -->|"fallback"| GEM
+  GW --> GWEB
+  GW --> G4F
+  GW --> FREE
+```
 
 ## Request flow
 
 The gateway exposes `GET /v1/models` and `POST /v1/chat/completions` on
-`192.168.1.241:8790`. It advertises only `auto`, then tries providers in order:
+`<server-host>:8790`. It advertises only `auto`, then tries providers in order:
 
-1. Each model in Chuwi's `OPENCODE_MODELS`, after model-family blacklist filtering.
+1. Each model in the server's `OPENCODE_MODELS`, after model-family blacklist filtering.
 2. GitHub Copilot, unless `github-copilot` is in the provider blacklist.
 3. Google Gemini native API.
 4. Gemini web proxy.
 5. g4f.
 6. Freebuff.
 
-The current Chuwi blacklist disables GitHub Copilot and excludes model IDs
+The current server blacklist disables GitHub Copilot and excludes model IDs
 containing `nemotron`. OpenCode quota, unavailable-model, and payment errors
 are retryable, so the gateway continues to the next candidate/provider.
 
 ## Deployment layout
 
-- **NUC:** Pi and OpenCode each have a thin provider config pointing to the
-  Chuwi gateway and expose only `auto`.
-- **Chuwi:** gateway on `192.168.1.241:8790`; auth bridge on loopback
-  `127.0.0.1:8791`; provider services and credentials stay on Chuwi.
-- The bridge reads Chuwi's OpenCode SQLite database read-only. Its OpenCode Go
+- **Client:** Pi and OpenCode each have a thin provider config pointing to the
+  server gateway and expose only `auto`.
+- **Server:** gateway on port `8790`; auth bridge on loopback `127.0.0.1:8791`;
+  provider services and credentials stay on the server.
+- The bridge reads the server's OpenCode SQLite database read-only. Its OpenCode Go
   route is used by the gateway; Copilot is currently blacklisted at the gateway.
 
-## Chuwi configuration
+## Server configuration
 
 Keep actual secrets in protected files under
 `~/.config/model-fallback-gateway/`; do not commit them. Example templates are
@@ -50,21 +82,24 @@ containers:
 case-insensitive substring filter applied to OpenCode model IDs. The candidate
 list remains in `gateway.env` as `OPENCODE_MODELS`.
 
-Build the images on Chuwi from this directory:
+Build the images on the server from this directory:
 
 ```sh
-docker build -t model-fallback-gateway:local -f Dockerfile .
-docker build -t copilot-auth-bridge:local -f Dockerfile.bridge .
+docker compose up -d --build
 ```
 
-The gateway needs the `gateway.env` file and a read-only mount of the blacklist
-at `/config/blacklist.json`. The bridge additionally needs its protected
-`copilot-bridge.env` file and a read-only mount of the OpenCode database at
-`/db`.
+`compose.yaml` manages the gateway, auth bridge, Freebuff, g4f, and Gemini web
+proxy together. It expects protected `gateway.env`, `copilot-bridge.env`,
+`freebuff.env`, and `blacklist.json` files under
+`~/.config/model-fallback-gateway/`, plus the existing Gemini proxy config/data
+directories and named data volumes. The Freebuff image is a local
+`freebuff-proxy:sse-fix` build and must exist on the server before Compose starts.
+
+The gateway and bridge mount the same blacklist read-only. The bridge also
+mounts the OpenCode database read-only at `/db`.
 
 ## Tests
 
 ```sh
-node --test server.test.mjs
-python3 -m unittest copilot_bridge_test.py
+python3 -m unittest discover -s tests -v
 ```

@@ -1,6 +1,6 @@
-FROM node:22-alpine
+FROM python:3.12-alpine
 WORKDIR /app
-COPY server.mjs .
-USER node
-ENV NODE_ENV=production
-CMD ["node", "server.mjs"]
+COPY server.py .
+USER 1000:1000
+ENV PYTHONDONTWRITEBYTECODE=1
+CMD ["python3", "server.py"]

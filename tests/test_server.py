@@ -1,0 +1,314 @@
+import json
+from http.client import HTTPConnection
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
+
+from server import (
+    FallbackServer,
+    configured_models,
+    configured_open_code_models,
+    configured_providers,
+    read_blacklist,
+)
+
+API_KEY = "test-client-key"
+
+
+class UpstreamHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length)
+        body = json.loads(raw) if raw else {}
+        self.server.calls.append((self.path, body, dict(self.headers)))
+        result = self.server.responder(body)
+        self.send_response(result["status"])
+        for name, value in result.get("headers", {}).items():
+            self.send_header(name, value)
+        chunks = result.get("chunks")
+        if chunks is None:
+            data = result.get("body", b"")
+            if isinstance(data, str):
+                data = data.encode()
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        for chunk in chunks:
+            self.wfile.write(f"{len(chunk):X}\r\n".encode())
+            self.wfile.write(chunk)
+            self.wfile.write(b"\r\n")
+            self.wfile.flush()
+        self.wfile.write(b"0\r\n\r\n")
+
+    def log_message(self, fmt, *args):
+        pass
+
+
+class GatewayTests(unittest.TestCase):
+    def setUp(self):
+        self.servers = []
+        self.threads = []
+
+    def tearDown(self):
+        for server in self.servers:
+            server.shutdown()
+            server.server_close()
+        for thread in self.threads:
+            thread.join(timeout=2)
+
+    def start_server(self, server):
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.servers.append(server)
+        self.threads.append(thread)
+        return "http://127.0.0.1:{}".format(server.server_port)
+
+    def start_upstream(self, responder):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), UpstreamHandler)
+        server.responder = responder
+        server.calls = []
+        return self.start_server(server), server
+
+    def start_gateway(self, providers, models=None):
+        server = FallbackServer(("127.0.0.1", 0), API_KEY, providers, models)
+        base_url = self.start_server(server)
+        return server, base_url
+
+    def request(self, base_url, path, payload=None, key=API_KEY):
+        headers = {"Authorization": "Bearer " + key}
+        data = None
+        if payload is not None:
+            data = json.dumps(payload).encode()
+            headers["Content-Type"] = "application/json"
+        request = Request(base_url + path, data=data, headers=headers)
+        try:
+            response = urlopen(request, timeout=10)
+        except HTTPError as error:
+            response = error
+        return response.status, response.headers, response.read()
+
+    def test_reads_blacklist_and_filters_open_code_model_families(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "blacklist.json"
+            path.write_text(json.dumps({"providers": ["GitHub-Copilot"], "models": ["Nemotron"]}))
+            self.assertEqual(
+                read_blacklist(path),
+                {"providers": ["github-copilot"], "models": ["nemotron"]},
+            )
+        self.assertEqual(
+            configured_open_code_models(
+                "deepseek-v4.1-flash-free,nemotron-3.5-lightning-free,Big-Pickle",
+                "nemotron",
+            ),
+            ["deepseek-v4.1-flash-free", "Big-Pickle"],
+        )
+        with self.assertRaisesRegex(ValueError, "valid model IDs"):
+            configured_open_code_models("big-pickle,big-pickle", ["nemotron"])
+
+    def test_orders_open_code_candidates_and_blacklists_copilot(self):
+        environ = {
+            "COPILOT_BRIDGE_API_KEY": "test-bridge-key",
+            "GEMINI_API_KEY": "test-gemini-key",
+            "FREEBUFF_API_KEY": "test-freebuff-key",
+            "OPENCODE_MODELS": "big-pickle,nemotron-test",
+        }
+        providers = configured_providers(
+            {"providers": ["github-copilot"], "models": ["nemotron"]},
+            environ,
+        )
+        self.assertEqual(
+            [provider["name"] for provider in providers[:3]],
+            ["opencode-big-pickle", "google-native", "gemini-proxy"],
+        )
+        self.assertNotIn("opencode-github-copilot", [provider["name"] for provider in providers])
+        self.assertIn(400, providers[0]["retryStatuses"])
+        self.assertIn(402, providers[0]["retryStatuses"])
+        self.assertEqual(configured_models("auto"), ["auto"])
+
+    def test_falls_through_provider_order_and_streams_sse(self):
+        calls = []
+
+        def responder(name, status, body=b"", headers=None, chunks=None):
+            def respond(payload):
+                calls.append(name)
+                result = {"status": status, "body": body, "headers": headers or {}}
+                if chunks is not None:
+                    result["chunks"] = chunks
+                return result
+            return respond
+
+        opencode_url, opencode = self.start_upstream(
+            responder("opencode", 429, b'{"error":"limited"}')
+        )
+        native_url, native = self.start_upstream(
+            responder("google-native", 429, b'{"error":"limited"}')
+        )
+        gemini_url, _ = self.start_upstream(
+            responder("gemini-proxy", 404, b'{"error":"model retired"}')
+        )
+        g4f_url, _ = self.start_upstream(
+            responder("g4f", 429, b'{"error":"limited"}')
+        )
+        freebuff_url, _ = self.start_upstream(
+            responder(
+                "freebuff",
+                200,
+                headers={"Content-Type": "text/event-stream"},
+                chunks=[b"data: {\"choices\":[]}\n", b"\n"],
+            )
+        )
+        providers = [
+            {
+                "name": "opencode-model",
+                "baseUrl": opencode_url + "/v1",
+                "model": "big-pickle",
+                "apiKey": "opencode-test-key",
+                "retryStatuses": [400, 401, 402, 403, 404, 429],
+                "retryOnNetworkError": True,
+                "forwardOpenCodeSession": True,
+            },
+            {
+                "name": "google-native",
+                "baseUrl": native_url + "/v1",
+                "model": "gemini-3.5-flash-lite",
+                "apiKey": "native-test-key",
+                "omitBodyFields": ["store"],
+                "retryStatuses": [404, 429],
+            },
+            {"name": "gemini-proxy", "baseUrl": gemini_url + "/v1", "model": "gemini-auto"},
+            {
+                "name": "g4f",
+                "baseUrl": g4f_url + "/v1",
+                "model": "gemini-3.8-flash",
+                "extraBody": {"provider": "Gemini"},
+            },
+            {
+                "name": "freebuff",
+                "baseUrl": freebuff_url + "/v1",
+                "model": "Solar-Mini-4.5",
+                "apiKey": "freebuff-test-key",
+            },
+        ]
+        _, gateway_url = self.start_gateway(providers)
+        status, headers, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {
+                "model": "auto",
+                "stream": True,
+                "store": True,
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Type"), "text/event-stream")
+        self.assertEqual(body, b"data: {\"choices\":[]}\n\n")
+        self.assertEqual(calls, ["opencode", "google-native", "gemini-proxy", "g4f", "freebuff"])
+        self.assertEqual(opencode.calls[0][1]["model"], "big-pickle")
+        self.assertEqual(opencode.calls[0][2]["Authorization"], "Bearer opencode-test-key")
+        open_code_headers = {key.lower(): value for key, value in opencode.calls[0][2].items()}
+        self.assertIn("x-opencode-session", open_code_headers)
+        self.assertEqual(native.calls[0][1]["model"], "gemini-3.5-flash-lite")
+        self.assertNotIn("store", native.calls[0][1])
+        self.assertEqual(native.calls[0][2]["Authorization"], "Bearer native-test-key")
+
+    def test_falls_through_when_provider_is_unreachable(self):
+        unavailable = ThreadingHTTPServer(("127.0.0.1", 0), UpstreamHandler)
+        unavailable_url = "http://127.0.0.1:{}".format(unavailable.server_port)
+        unavailable.server_close()
+        backup_url, backup = self.start_upstream(
+            lambda payload: {"status": 200, "body": b"ok"}
+        )
+        _, gateway_url = self.start_gateway([
+            {
+                "name": "unavailable",
+                "baseUrl": unavailable_url + "/v1",
+                "model": "auto",
+                "retryOnNetworkError": True,
+            },
+            {"name": "backup", "baseUrl": backup_url + "/v1", "model": "backup"},
+        ])
+        status, _, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "auto", "messages": []},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"ok")
+        self.assertEqual(len(backup.calls), 1)
+
+    def test_does_not_retry_non_retryable_status(self):
+        first_url, _ = self.start_upstream(
+            lambda payload: {"status": 503, "body": b'{"error":"unavailable"}'}
+        )
+        backup_url, backup = self.start_upstream(
+            lambda payload: {"status": 200, "body": b"unexpected"}
+        )
+        _, gateway_url = self.start_gateway([
+            {"baseUrl": first_url + "/v1", "model": "primary"},
+            {"baseUrl": backup_url + "/v1", "model": "backup"},
+        ])
+        status, _, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "auto", "messages": []},
+        )
+        self.assertEqual(status, 503)
+        self.assertEqual(body, b'{"error":"unavailable"}')
+        self.assertEqual(backup.calls, [])
+
+    def test_requires_gateway_key_and_serves_only_enabled_models(self):
+        _, gateway_url = self.start_gateway(
+            [{"baseUrl": "http://127.0.0.1:1/v1", "model": "unused"}],
+            ["auto", "google/gemini-3.5-flash-lite"],
+        )
+        status, _, _ = self.request(gateway_url + "/v1", "/models", key="")
+        self.assertEqual(status, 401)
+        status, _, body = self.request(gateway_url + "/v1", "/models")
+        self.assertEqual(status, 200)
+        result = json.loads(body)
+        self.assertEqual([model["id"] for model in result["data"]], ["auto", "google/gemini-3.5-flash-lite"])
+        status, _, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "opencode/nemotron-free", "messages": []},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn(b"not enabled", body)
+
+    def test_rejects_malformed_and_oversized_requests(self):
+        _, gateway_url = self.start_gateway(
+            [{"baseUrl": "http://127.0.0.1:1/v1", "model": "unused"}]
+        )
+        request = Request(
+            gateway_url + "/v1/chat/completions",
+            data=b"not-json",
+            headers={"Authorization": "Bearer " + API_KEY, "Content-Type": "application/json"},
+        )
+        with self.assertRaises(HTTPError) as malformed:
+            urlopen(request, timeout=5)
+        self.assertEqual(malformed.exception.code, 400)
+        host, port = urlsplit(gateway_url).hostname, urlsplit(gateway_url).port
+        connection = HTTPConnection(host, port, timeout=5)
+        connection.putrequest("POST", "/v1/chat/completions")
+        connection.putheader("Authorization", "Bearer " + API_KEY)
+        connection.putheader("Content-Type", "application/json")
+        connection.putheader("Content-Length", str(20 * 1024 * 1024 + 1))
+        connection.endheaders()
+        too_large = connection.getresponse()
+        self.assertEqual(too_large.status, 413)
+        connection.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

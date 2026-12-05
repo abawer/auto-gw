@@ -1,0 +1,113 @@
+name: auto-gw
+
+services:
+  gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: model-fallback-gateway:local
+    container_name: model-fallback-gateway
+    network_mode: host
+    env_file:
+      - ${HOME}/.config/model-fallback-gateway/gateway.env
+    volumes:
+      - type: bind
+        source: ${HOME}/.config/model-fallback-gateway/blacklist.json
+        target: /config/blacklist.json
+        read_only: true
+    depends_on:
+      - auth-bridge
+      - freebuff-proxy
+      - g4f
+      - gemini-web
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://192.168.1.241:8790/healthz', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  auth-bridge:
+    build:
+      context: .
+      dockerfile: Dockerfile.bridge
+    image: copilot-auth-bridge:local
+    container_name: copilot-auth-bridge
+    network_mode: host
+    env_file:
+      - ${HOME}/.config/model-fallback-gateway/copilot-bridge.env
+    volumes:
+      - type: bind
+        source: ${HOME}/.local/share/opencode
+        target: /db
+        read_only: true
+      - type: bind
+        source: ${HOME}/.config/model-fallback-gateway/blacklist.json
+        target: /config/blacklist.json
+        read_only: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  freebuff-proxy:
+    image: freebuff-proxy:sse-fix
+    pull_policy: never
+    container_name: freebuff-proxy
+    network_mode: host
+    env_file:
+      - ${HOME}/.config/model-fallback-gateway/freebuff.env
+    environment:
+      FREEBUFF_PROXY_CONFIG: /data/config.yaml
+      FREEBUFF_PROXY_DATA_DIR: /data
+      FREEBUFF_PROXY_HOST: 192.168.1.241
+      FREEBUFF_PROXY_PORT: "8787"
+    volumes:
+      - freebuff-proxy-data:/data
+    restart: unless-stopped
+
+  g4f:
+    image: hlohaus789/g4f:latest-slim
+    pull_policy: missing
+    container_name: gpt4free
+    command: ["python3", "-m", "g4f", "--port", "8080"]
+    ports:
+      - "192.168.1.241:1337:8080"
+    volumes:
+      - g4f-har-and-cookies:/app/har_and_cookies
+      - g4f-generated-media:/app/generated_media
+    restart: unless-stopped
+
+  gemini-web:
+    image: ghcr.io/avasz/gemini-web-to-openai-proxy:latest
+    pull_policy: missing
+    container_name: gemini-web-to-openai-proxy-gemini-web-to-openai-proxy-1
+    environment:
+      GEMINI_PROXY_CONFIG: /config/config.json
+      GEMINI_PROXY_DATA_DIR: /data
+      GEMINI_PROXY_HOST: 0.0.0.0
+      GEMINI_PROXY_LOG_LEVEL: INFO
+    ports:
+      - "8085:8085"
+    volumes:
+      - ${HOME}/gemini-web-to-openai-proxy/deploy/config:/config
+      - ${HOME}/gemini-web-to-openai-proxy/gwop-data:/data
+    restart: unless-stopped
+
+volumes:
+  freebuff-proxy-data:
+    name: freebuff-proxy-data
+    external: true
+  g4f-har-and-cookies:
+    name: g4f_har_and_cookies
+    external: true
+  g4f-generated-media:
+    name: g4f_generated_media
+    external: true
