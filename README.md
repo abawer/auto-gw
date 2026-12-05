@@ -60,7 +60,10 @@ to the next candidate/provider.
 - **Server:** gateway on port `8790`; OpenCode auth bridge on loopback
   `127.0.0.1:8791`;
   provider services and credentials stay on the server.
-- The bridge reads the server's OpenCode SQLite database read-only and forwards
+- The bridge reuses the active credentials already stored in the server's
+  OpenCode SQLite database at `~/.local/share/opencode/opencode.db`, mounted
+  read-only. No separate OpenCode API key is prompted for; an invalid or expired
+  credential is discovered when a request reaches OpenCode. It forwards
   authenticated OpenCode models, including OpenCode Go.
 
 ## Client configuration
