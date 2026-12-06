@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 import hashlib
+import http.client
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -26,6 +28,27 @@ REASONING_EFFORT_RANKS = {
     "max": 6,
 }
 DEFAULT_MINIMUM_REASONING_EFFORT = "medium"
+DEFAULT_HEADLESS_TIMEOUT_SECONDS = 45.0
+DEFAULT_HEADLESS_BUDGET_SECONDS = 25.0
+DEFAULT_HEADLESS_COOLDOWN_SECONDS = 300.0
+OPENCODE_STDERR_ERROR_RE = re.compile(r'error\.error="((?:[^"\\]|\\.)*)"')
+FATAL_HEADLESS_ERROR_MARKERS = (
+    "ai_retryerror",
+    "free usage limit",
+    "usage limit",
+    "limit reached",
+    "quota",
+    "rate limit",
+    "model is unavailable",
+    "not found",
+    "unauthorized",
+    "forbidden",
+    "401",
+    "402",
+    "403",
+    "404",
+    "429",
+)
 
 
 class GatewayRequestError(Exception):
@@ -552,13 +575,38 @@ def parse_opencode_json_output(stdout):
 
 def classify_headless_error(message):
     msg = (message or "").lower()
-    if "rate limit" in msg or "quota" in msg or "429" in msg:
+    if (
+        "rate limit" in msg
+        or "usage limit" in msg
+        or "limit reached" in msg
+        or "quota" in msg
+        or "429" in msg
+    ):
         return 429
     if "unauthorized" in msg or "forbidden" in msg or "401" in msg or "403" in msg:
         return 401
-    if "not found" in msg or "model" in msg and "unknown" in msg:
+    if "not found" in msg or "unavailable" in msg or ("model" in msg and "unknown" in msg):
         return 404
     return 502
+
+
+def extract_fatal_opencode_stderr_error(line):
+    """Return an error message if an OpenCode stderr log line indicates a terminal stream failure."""
+    if not line or "level=ERROR" not in line:
+        return None
+    if "small=true" in line and "agent=title" in line:
+        return None
+    match = OPENCODE_STDERR_ERROR_RE.search(line)
+    if match:
+        message = match.group(1).replace('\\"', '"').replace("\\\\", "\\")
+    elif 'message="stream error"' in line:
+        message = line.strip()
+    else:
+        return None
+    lowered = message.lower()
+    if any(marker in lowered for marker in FATAL_HEADLESS_ERROR_MARKERS):
+        return message
+    return None
 
 def add_missing_google_thought_signatures(payload, cached_signatures=None):
     messages = payload.get("messages")
@@ -637,7 +685,36 @@ class ProviderAdapter:
         )
         self.opencode_headless = bool(self.config.get("opencodeHeadless"))
         self.opencode_command = self.config.get("opencodeCommand", "opencode")
+        self.headless_timeout_seconds = float(
+            self.config.get("headlessTimeoutSeconds")
+            or os.environ.get("OPENCODE_HEADLESS_TIMEOUT_SECONDS")
+            or DEFAULT_HEADLESS_TIMEOUT_SECONDS
+        )
+        cooldown_cfg = self.config.get("headlessCooldownSeconds")
+        if cooldown_cfg is None:
+            cooldown_cfg = os.environ.get("OPENCODE_HEADLESS_COOLDOWN_SECONDS")
+        self.headless_cooldown_seconds = float(
+            DEFAULT_HEADLESS_COOLDOWN_SECONDS if cooldown_cfg is None else cooldown_cfg
+        )
+        self._cooldown_until = 0.0
+        self._cooldown_lock = threading.Lock()
         self.signature_cache = get_signature_cache() if signature_cache is None else signature_cache
+
+    def in_cooldown(self):
+        if not self.opencode_headless or self.headless_cooldown_seconds <= 0:
+            return False
+        with self._cooldown_lock:
+            return time.monotonic() < self._cooldown_until
+
+    def mark_cooldown(self):
+        if not self.opencode_headless or self.headless_cooldown_seconds <= 0:
+            return
+        with self._cooldown_lock:
+            self._cooldown_until = time.monotonic() + self.headless_cooldown_seconds
+
+    def clear_cooldown(self):
+        with self._cooldown_lock:
+            self._cooldown_until = 0.0
 
     def _build_body(self, payload, session_key):
         body = dict(payload)
@@ -686,7 +763,7 @@ class ProviderAdapter:
 
         body, used_cached_signatures = self._build_body(payload, session_key)
         if self.opencode_headless:
-            return self._execute_headless(body, session_key)
+            return self._execute_headless(body, session_key, deadline)
 
         request_headers = self._build_headers(headers, session_id)
         request = Request(
@@ -749,24 +826,53 @@ class ProviderAdapter:
             "session_key": session_key,
         }
 
-    def _execute_headless(self, body, session_key):
+    def _execute_headless(self, body, session_key, deadline):
         """Run OpenCode CLI as a free-tier/headless backend and return OpenAI-shaped JSON."""
         prompt = render_prompt_for_headless(body)
-        command = [self.opencode_command, "run", "--format", "json", "--model", f"opencode/{self.model}"]
+        command = [
+            self.opencode_command,
+            "run",
+            "--format",
+            "json",
+            "--model",
+            f"opencode/{self.model}",
+            "--print-logs",
+            "--log-level",
+            "ERROR",
+        ]
         if body.get("agent"):
             command.extend(["--agent", str(body["agent"])])
         command.append(prompt)
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            if not self.retry_on_network_error:
+                raise TimeoutError("Fallback request timed out")
+            self.mark_cooldown()
+            return {
+                "kind": "retry",
+                "provider": self.name,
+                "status": 502,
+                "headers": {},
+                "body": b'{"error":"Provider unavailable"}',
+                "network_error": True,
+            }
+        attempt_timeout = min(remaining, self.headless_timeout_seconds)
+
         try:
-            completed = subprocess.run(
+            proc = subprocess.Popen(
                 command,
-                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                timeout=180,
-                check=False,
+                encoding="utf-8",
+                errors="replace",
             )
-        except (OSError, subprocess.TimeoutExpired):
+        except OSError:
             if not self.retry_on_network_error:
                 raise
+            self.mark_cooldown()
             return {
                 "kind": "retry",
                 "provider": self.name,
@@ -776,16 +882,99 @@ class ProviderAdapter:
                 "network_error": True,
             }
 
-        text, error_message = parse_opencode_json_output(completed.stdout)
-        if completed.returncode != 0 or not text:
-            status = classify_headless_error(error_message or completed.stderr or completed.stdout)
+        stdout_lines = []
+        stderr_lines = []
+        fatal_error = {"message": None}
+        fatal_lock = threading.Lock()
+
+        def read_stdout():
+            if proc.stdout is None:
+                return
+            try:
+                for line in proc.stdout:
+                    stdout_lines.append(line)
+            except (OSError, ValueError):
+                pass
+
+        def read_stderr():
+            if proc.stderr is None:
+                return
+            try:
+                for line in proc.stderr:
+                    stderr_lines.append(line)
+                    err = extract_fatal_opencode_stderr_error(line)
+                    if err:
+                        with fatal_lock:
+                            if fatal_error["message"] is None:
+                                fatal_error["message"] = err
+                        try:
+                            proc.kill()
+                        except OSError:
+                            pass
+            except (OSError, ValueError):
+                pass
+
+        t_out = threading.Thread(target=read_stdout, daemon=True)
+        t_err = threading.Thread(target=read_stderr, daemon=True)
+        t_out.start()
+        t_err.start()
+
+        timed_out = False
+        try:
+            proc.wait(timeout=attempt_timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            proc.wait()
+        finally:
+            t_out.join(timeout=1)
+            t_err.join(timeout=1)
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
+
+        with fatal_lock:
+            early_error = fatal_error["message"]
+
+        if timed_out and not early_error:
+            if not self.retry_on_network_error:
+                raise subprocess.TimeoutExpired(command, attempt_timeout)
+            self.mark_cooldown()
             return {
-                "kind": "retry" if status in self.retry_statuses else "success",
+                "kind": "retry",
+                "provider": self.name,
+                "status": 502,
+                "headers": {},
+                "body": b'{"error":"Provider unavailable"}',
+                "network_error": True,
+            }
+
+        stdout_text = "".join(stdout_lines)
+        stderr_text = "".join(stderr_lines)
+        text, error_message = parse_opencode_json_output(stdout_text)
+        if early_error or proc.returncode != 0 or not text:
+            combined_error = early_error or error_message or stderr_text or stdout_text
+            status = classify_headless_error(combined_error)
+            detail = (early_error or error_message or "no output").replace("\n", " ")[:180]
+            print(f"[fallback] {self.name} headless failed (status {status}): {detail}", flush=True)
+            kind = "retry" if status in self.retry_statuses else "success"
+            if kind == "retry":
+                self.mark_cooldown()
+            return {
+                "kind": kind,
                 "provider": self.name,
                 "status": status,
                 "headers": {"Content-Type": "application/json; charset=utf-8"},
-                "body": json.dumps({"error": {"message": (error_message or "OpenCode headless request failed")[:500]}}).encode("utf-8"),
+                "body": json.dumps({"error": {"message": (early_error or error_message or "OpenCode headless request failed")[:500]}}).encode("utf-8"),
             }
+
+        self.clear_cooldown()
 
         created = int(time.time())
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
@@ -862,13 +1051,31 @@ def forward(handler, server, payload):
     session_key = request_session_key(handler.headers, payload)
     signature_cache = server.signature_cache
     deadline = time.monotonic() + 180
+    headless_deadline = None
+    headless_budget = getattr(server, "headless_budget_seconds", DEFAULT_HEADLESS_BUDGET_SECONDS)
     last_retryable = None
+    snapshot = server.provider_snapshot()
+    deferred_cooldown = []
+    skipped_budget_logged = False
 
-    for index, adapter in enumerate(server.provider_snapshot()):
+    def run_attempt(index, adapter):
+        nonlocal headless_deadline, last_retryable, skipped_budget_logged
+        attempt_deadline = deadline
+        if adapter.opencode_headless:
+            if headless_deadline is None:
+                headless_deadline = min(deadline, time.monotonic() + headless_budget)
+            has_non_headless_after = any(not p.opencode_headless for p in snapshot[index + 1:])
+            if time.monotonic() >= headless_deadline and has_non_headless_after:
+                if not skipped_budget_logged:
+                    print("[fallback] opencode headless budget exhausted; skipping remaining headless models", flush=True)
+                    skipped_budget_logged = True
+                return False
+            attempt_deadline = min(deadline, headless_deadline) if has_non_headless_after else deadline
+
         result = adapter.execute(
             payload,
             handler.headers,
-            deadline,
+            attempt_deadline,
             session_id=open_code_session,
             session_key=session_key,
         )
@@ -876,7 +1083,7 @@ def forward(handler, server, payload):
             last_retryable = result
             if result.get("network_error"):
                 print(f"[fallback] {result['provider']} failed before response; continuing", flush=True)
-            continue
+            return False
 
         status = result["status"]
         if "body" in result and "upstream" not in result:
@@ -890,7 +1097,7 @@ def forward(handler, server, payload):
             handler.wfile.write(body)
             if 200 <= status < 300:
                 server.promote_provider(index)
-            return
+            return True
 
         upstream = result["upstream"]
         capture = result.get("capture")
@@ -905,8 +1112,9 @@ def forward(handler, server, payload):
             handler.end_headers()
             handler.close_connection = True
             if status not in (204, 304):
+                read_chunk = getattr(upstream, "read1", upstream.read)
                 while True:
-                    chunk = upstream.read(64 * 1024)
+                    chunk = read_chunk(64 * 1024)
                     if not chunk:
                         break
                     if capture is not None:
@@ -914,7 +1122,7 @@ def forward(handler, server, payload):
                     write_chunk(handler, chunk)
                 handler.wfile.write(b"0\r\n\r\n")
                 handler.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, http.client.HTTPException):
             pass
         finally:
             upstream.close()
@@ -924,7 +1132,21 @@ def forward(handler, server, payload):
                     signature_cache.put(session_key, captured)
         if 200 <= status < 300:
             server.promote_provider(index)
-        return
+        return True
+
+    for index, adapter in enumerate(snapshot):
+        if adapter.in_cooldown():
+            deferred_cooldown.append((index, adapter))
+            continue
+        if run_attempt(index, adapter):
+            return
+
+    if last_retryable is None and deferred_cooldown:
+        for index, adapter in deferred_cooldown:
+            if time.monotonic() >= deadline:
+                break
+            if run_attempt(index, adapter):
+                return
 
     if last_retryable is None:
         raise RuntimeError("No providers configured")
@@ -996,7 +1218,14 @@ class FallbackServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address, providers, models=None, signature_cache=None):
+    def __init__(
+        self,
+        address,
+        providers,
+        models=None,
+        signature_cache=None,
+        headless_budget_seconds=None,
+    ):
         if not isinstance(providers, list) or not providers:
             raise ValueError("Provider list is required")
         models = ["auto"] if models is None else models
@@ -1005,6 +1234,11 @@ class FallbackServer(ThreadingHTTPServer):
         self.providers_lock = threading.Lock()
         cache = get_signature_cache() if signature_cache is None else signature_cache
         self.signature_cache = cache
+        self.headless_budget_seconds = float(
+            os.environ.get("OPENCODE_HEADLESS_BUDGET_SECONDS", DEFAULT_HEADLESS_BUDGET_SECONDS)
+            if headless_budget_seconds is None
+            else headless_budget_seconds
+        )
         # Build adapters once; keep provider ordering mutable under lock.
         self.providers = [ProviderAdapter(p, signature_cache=cache) for p in providers]
         self.models = models

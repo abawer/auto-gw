@@ -1,4 +1,9 @@
+import io
 import json
+import os
+import stat
+import subprocess
+import sys
 import time
 from http.client import HTTPConnection
 import threading
@@ -175,6 +180,15 @@ class GatewayTests(unittest.TestCase):
         self.assertTrue(providers[0]["opencodeHeadless"])
         self.assertNotIn("apiKey", providers[0])
 
+    def _fake_popen(self, stdout="", stderr="", returncode=0):
+        proc = mock.Mock()
+        proc.stdout = io.StringIO(stdout)
+        proc.stderr = io.StringIO(stderr)
+        proc.returncode = returncode
+        proc.wait.return_value = returncode
+        proc.kill.return_value = None
+        return proc
+
     def test_headless_opencode_adapter_uses_cli_and_returns_openai_response(self):
         payload = {"model": "auto", "messages": [{"role": "user", "content": "Reply with exactly: pong"}]}
         adapter = ProviderAdapter({
@@ -186,8 +200,8 @@ class GatewayTests(unittest.TestCase):
             "retryOnNetworkError": True,
         })
 
-        fake = mock.Mock(returncode=0, stdout='{"type":"text","part":{"type":"text","text":"pong"}}\n', stderr="")
-        with mock.patch("server.subprocess.run", return_value=fake) as run:
+        fake = self._fake_popen(stdout='{"type":"text","part":{"type":"text","text":"pong"}}\n')
+        with mock.patch("server.subprocess.Popen", return_value=fake) as popen:
             result = adapter.execute(payload, {"Accept": "application/json"}, time.monotonic() + 10, session_id="s1", session_key="hdr:s1")
 
         self.assertEqual(result["kind"], "success")
@@ -195,9 +209,10 @@ class GatewayTests(unittest.TestCase):
         body = json.loads(result["body"])
         self.assertEqual(body["choices"][0]["message"]["content"], "pong")
         self.assertEqual(body["model"], "big-pickle")
-        cmd = run.call_args.args[0]
+        cmd = popen.call_args.args[0]
         self.assertEqual(cmd[:5], ["opencode", "run", "--format", "json", "--model"])
         self.assertEqual(cmd[5], "opencode/big-pickle")
+        self.assertIn("--print-logs", cmd)
         self.assertIn("USER:", cmd[-1])
         self.assertIn("pong", cmd[-1])
 
@@ -209,8 +224,8 @@ class GatewayTests(unittest.TestCase):
             "opencodeHeadless": True,
             "opencodeCommand": "opencode",
         })
-        fake = mock.Mock(returncode=0, stdout='{"type":"text","part":{"type":"text","text":"pong"}}\n', stderr="")
-        with mock.patch("server.subprocess.run", return_value=fake):
+        fake = self._fake_popen(stdout='{"type":"text","part":{"type":"text","text":"pong"}}\n')
+        with mock.patch("server.subprocess.Popen", return_value=fake):
             result = adapter.execute(payload, {}, time.monotonic() + 10, session_id="s1", session_key="hdr:s1")
         self.assertEqual(result["status"], 200)
         self.assertIn("text/event-stream", result["headers"]["Content-Type"])
@@ -218,7 +233,6 @@ class GatewayTests(unittest.TestCase):
         self.assertIn('"delta":{"role":"assistant","content":"pong"}', body)
         self.assertIn('"finish_reason":"stop"', body)
         self.assertTrue(body.rstrip().endswith("data: [DONE]"))
-
 
     def test_headless_opencode_adapter_retries_on_cli_failure(self):
         payload = {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}
@@ -230,11 +244,172 @@ class GatewayTests(unittest.TestCase):
             "retryStatuses": [429, 502, 503],
             "retryOnNetworkError": True,
         })
-        fake = mock.Mock(returncode=1, stdout='{"type":"error","error":{"message":"rate limit"}}\n', stderr="")
-        with mock.patch("server.subprocess.run", return_value=fake):
+        fake = self._fake_popen(returncode=1, stdout='{"type":"error","error":{"message":"rate limit"}}\n')
+        with mock.patch("server.subprocess.Popen", return_value=fake):
             result = adapter.execute(payload, {}, time.monotonic() + 10, session_id="s1", session_key="hdr:s1")
         self.assertEqual(result["kind"], "retry")
         self.assertEqual(result["status"], 429)
+
+    def test_headless_opencode_kills_hanging_cli_on_stderr_quota_error_and_falls_back(self):
+        with TemporaryDirectory() as directory:
+            fake_cli = Path(directory) / "opencode"
+            fake_cli.write_text(
+                f"#!{sys.executable}\n"
+                "import sys, time\n"
+                "sys.stderr.write('timestamp=2026-12-06T14:36:28Z level=ERROR run=1 message=\"stream error\" small=false agent=build error.error=\"AI_APICallError: Free usage limit reached.\"\\n')\n"
+                "sys.stderr.flush()\n"
+                "time.sleep(60)\n",
+                encoding="utf-8",
+            )
+            os.chmod(fake_cli, os.stat(fake_cli).st_mode | stat.S_IEXEC)
+
+            backup_url, backup = self.start_upstream(
+                lambda payload: {"status": 200, "body": b'{"choices":[{"message":{"role":"assistant","content":"from-backup"}}]}'}
+            )
+            server, gateway_url = self.start_gateway([
+                {
+                    "name": "opencode-big-pickle",
+                    "model": "big-pickle",
+                    "opencodeHeadless": True,
+                    "opencodeCommand": str(fake_cli),
+                    "headlessTimeoutSeconds": 30,
+                    "headlessCooldownSeconds": 60,
+                    "retryStatuses": [429, 502, 503],
+                    "retryOnNetworkError": True,
+                },
+                {
+                    "name": "opencode-second",
+                    "model": "second-free",
+                    "opencodeHeadless": True,
+                    "opencodeCommand": str(fake_cli),
+                    "headlessTimeoutSeconds": 30,
+                    "headlessCooldownSeconds": 60,
+                    "retryStatuses": [429, 502, 503],
+                    "retryOnNetworkError": True,
+                },
+                {
+                    "name": "google-native",
+                    "baseUrl": backup_url + "/v1",
+                    "model": "gemini-3.5-flash-lite",
+                },
+            ])
+            started = time.monotonic()
+            status, headers, body = self.request(
+                gateway_url + "/v1",
+                "/chat/completions",
+                {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+            )
+            elapsed = time.monotonic() - started
+            self.assertEqual(status, 200)
+            self.assertEqual(headers.get("X-Fallback-Provider"), "google-native")
+            self.assertIn(b"from-backup", body)
+            self.assertLess(elapsed, 5.0)
+            self.assertEqual(len(backup.calls), 1)
+            self.assertTrue(server.provider_snapshot()[1].in_cooldown())
+            self.assertTrue(server.provider_snapshot()[2].in_cooldown())
+
+    def test_headless_budget_skips_remaining_headless_models_for_fallback(self):
+        with TemporaryDirectory() as directory:
+            fake_cli = Path(directory) / "opencode"
+            fake_cli.write_text(
+                f"#!{sys.executable}\n"
+                "import time\n"
+                "time.sleep(5)\n",
+                encoding="utf-8",
+            )
+            os.chmod(fake_cli, os.stat(fake_cli).st_mode | stat.S_IEXEC)
+
+            backup_url, backup = self.start_upstream(
+                lambda payload: {"status": 200, "body": b'{"ok":"backup"}'}
+            )
+            server = FallbackServer(
+                ("127.0.0.1", 0),
+                [
+                    {
+                        "name": "opencode-1",
+                        "model": "m1",
+                        "opencodeHeadless": True,
+                        "opencodeCommand": str(fake_cli),
+                        "headlessTimeoutSeconds": 0.25,
+                        "retryStatuses": [429, 502, 503],
+                        "retryOnNetworkError": True,
+                    },
+                    {
+                        "name": "opencode-2",
+                        "model": "m2",
+                        "opencodeHeadless": True,
+                        "opencodeCommand": str(fake_cli),
+                        "headlessTimeoutSeconds": 0.25,
+                        "retryStatuses": [429, 502, 503],
+                        "retryOnNetworkError": True,
+                    },
+                    {
+                        "name": "google-native",
+                        "baseUrl": backup_url + "/v1",
+                        "model": "gemini-3.5-flash-lite",
+                    },
+                ],
+                headless_budget_seconds=0.2,
+            )
+            gateway_url = self.start_server(server)
+            started = time.monotonic()
+            status, headers, body = self.request(
+                gateway_url + "/v1",
+                "/chat/completions",
+                {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+            )
+            elapsed = time.monotonic() - started
+            self.assertEqual(status, 200)
+            self.assertEqual(headers.get("X-Fallback-Provider"), "google-native")
+            self.assertEqual(body, b'{"ok":"backup"}')
+            self.assertLess(elapsed, 2.0)
+            self.assertEqual(len(backup.calls), 1)
+
+    def test_streams_sse_chunks_incrementally_without_waiting_for_eof(self):
+        first_chunk_sent = threading.Event()
+        release_stream = threading.Event()
+
+        class SlowSSEHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                chunk1 = b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'
+                self.wfile.write(f"{len(chunk1):X}\r\n".encode() + chunk1 + b"\r\n")
+                self.wfile.flush()
+                first_chunk_sent.set()
+                release_stream.wait(timeout=5)
+                chunk2 = b"data: [DONE]\n\n"
+                self.wfile.write(f"{len(chunk2):X}\r\n".encode() + chunk2 + b"\r\n0\r\n\r\n")
+                self.wfile.flush()
+
+            def log_message(self, fmt, *args):
+                pass
+
+        upstream = ThreadingHTTPServer(("127.0.0.1", 0), SlowSSEHandler)
+        upstream_url = self.start_server(upstream)
+        _, gateway_url = self.start_gateway([
+            {"name": "sse", "baseUrl": upstream_url + "/v1", "model": "m1"},
+        ])
+        req = Request(
+            gateway_url + "/v1/chat/completions",
+            data=json.dumps({"model": "auto", "stream": True, "messages": [{"role": "user", "content": "hi"}]}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        resp = urlopen(req, timeout=5)
+        try:
+            self.assertTrue(first_chunk_sent.wait(timeout=2))
+            first_bytes = resp.read1(4096)
+            self.assertIn(b'"content":"hi"', first_bytes)
+        finally:
+            release_stream.set()
+            resp.read()
+            resp.close()
 
 
     def test_falls_through_provider_order_and_streams_sse(self):
