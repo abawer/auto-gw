@@ -1,0 +1,1 @@
+"""Model fallback gateway package."""

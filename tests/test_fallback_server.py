@@ -1,0 +1,240 @@
+import os
+import stat
+import sys
+import threading
+import time
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from src.fallback_server import FallbackServer
+from src.provider_adapter import ProviderAdapter
+from tests.gateway_support import GatewayTestCase
+
+
+class FallbackServerTests(GatewayTestCase):
+    def test_headless_opencode_kills_hanging_cli_on_stderr_quota_error_and_falls_back(self):
+        with TemporaryDirectory() as directory:
+            fake_cli = Path(directory) / "opencode"
+            fake_cli.write_text(
+                f"#!{sys.executable}\n"
+                "import sys, time\n"
+                "sys.stderr.write('timestamp=2026-12-06T14:36:28Z level=ERROR run=1 "
+                'message="stream error" small=false agent=build '
+                'error.error="AI_APICallError: Free usage limit reached."\\n\')\n'
+                "sys.stderr.flush()\n"
+                "time.sleep(60)\n",
+                encoding="utf-8",
+            )
+            os.chmod(fake_cli, os.stat(fake_cli).st_mode | stat.S_IEXEC)
+
+            backup_url, backup = self.start_upstream(
+                lambda payload: {
+                    "status": 200,
+                    "body": b'{"choices":[{"message":{"role":"assistant","content":"from-backup"}}]}',
+                }
+            )
+            server, gateway_url = self.start_gateway([
+                {
+                    "name": "opencode-big-pickle",
+                    "model": "big-pickle",
+                    "opencodeHeadless": True,
+                    "opencodeCommand": str(fake_cli),
+                    "headlessTimeoutSeconds": 30,
+                    "headlessCooldownSeconds": 60,
+                    "retryStatuses": [429, 502, 503],
+                    "retryOnNetworkError": True,
+                },
+                {
+                    "name": "opencode-second",
+                    "model": "second-free",
+                    "opencodeHeadless": True,
+                    "opencodeCommand": str(fake_cli),
+                    "headlessTimeoutSeconds": 30,
+                    "headlessCooldownSeconds": 60,
+                    "retryStatuses": [429, 502, 503],
+                    "retryOnNetworkError": True,
+                },
+                {
+                    "name": "google-native",
+                    "baseUrl": backup_url + "/v1",
+                    "model": "gemini-3.5-flash-lite",
+                },
+            ])
+            started = time.monotonic()
+            status, headers, body = self.request(
+                gateway_url + "/v1",
+                "/chat/completions",
+                {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+            )
+            elapsed = time.monotonic() - started
+            self.assertEqual(status, 200)
+            self.assertEqual(headers.get("X-Fallback-Provider"), "google-native")
+            self.assertIn(b"from-backup", body)
+            self.assertLess(elapsed, 5.0)
+            self.assertEqual(len(backup.calls), 1)
+            self.assertTrue(server.provider_snapshot()[1].in_cooldown())
+            self.assertTrue(server.provider_snapshot()[2].in_cooldown())
+
+    def test_headless_budget_skips_remaining_headless_models_for_fallback(self):
+        with TemporaryDirectory() as directory:
+            fake_cli = Path(directory) / "opencode"
+            fake_cli.write_text(
+                f"#!{sys.executable}\nimport time\ntime.sleep(5)\n",
+                encoding="utf-8",
+            )
+            os.chmod(fake_cli, os.stat(fake_cli).st_mode | stat.S_IEXEC)
+
+            backup_url, backup = self.start_upstream(
+                lambda payload: {"status": 200, "body": b'{"ok":"backup"}'}
+            )
+            server = FallbackServer(
+                ("127.0.0.1", 0),
+                [
+                    {
+                        "name": "opencode-1",
+                        "model": "m1",
+                        "opencodeHeadless": True,
+                        "opencodeCommand": str(fake_cli),
+                        "headlessTimeoutSeconds": 0.25,
+                        "retryStatuses": [429, 502, 503],
+                        "retryOnNetworkError": True,
+                    },
+                    {
+                        "name": "opencode-2",
+                        "model": "m2",
+                        "opencodeHeadless": True,
+                        "opencodeCommand": str(fake_cli),
+                        "headlessTimeoutSeconds": 0.25,
+                        "retryStatuses": [429, 502, 503],
+                        "retryOnNetworkError": True,
+                    },
+                    {
+                        "name": "google-native",
+                        "baseUrl": backup_url + "/v1",
+                        "model": "gemini-3.5-flash-lite",
+                    },
+                ],
+                headless_budget_seconds=0.2,
+            )
+            gateway_url = self.start_server(server)
+            started = time.monotonic()
+            status, headers, body = self.request(
+                gateway_url + "/v1",
+                "/chat/completions",
+                {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+            )
+            elapsed = time.monotonic() - started
+            self.assertEqual(status, 200)
+            self.assertEqual(headers.get("X-Fallback-Provider"), "google-native")
+            self.assertEqual(body, b'{"ok":"backup"}')
+            self.assertLess(elapsed, 2.0)
+            self.assertEqual(len(backup.calls), 1)
+
+    def test_promotes_successful_provider_to_front_for_subsequent_requests(self):
+        calls = []
+
+        def limited(payload):
+            calls.append("limited")
+            return {"status": 429, "body": b'{"error":"limited"}'}
+
+        def healthy(payload):
+            calls.append("healthy")
+            return {"status": 200, "body": b'{"ok":true}'}
+
+        limited_url, _ = self.start_upstream(limited)
+        healthy_url, _ = self.start_upstream(healthy)
+        server, gateway_url = self.start_gateway([
+            {
+                "name": "limited",
+                "baseUrl": limited_url + "/v1",
+                "model": "m1",
+                "retryStatuses": [429],
+            },
+            {"name": "healthy", "baseUrl": healthy_url + "/v1", "model": "m2"},
+        ])
+
+        for _ in range(2):
+            status, headers, body = self.request(
+                gateway_url + "/v1",
+                "/chat/completions",
+                {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(headers.get("X-Fallback-Provider"), "healthy")
+            self.assertEqual(body, b'{"ok":true}')
+
+        self.assertEqual(calls, ["limited", "healthy", "healthy"])
+        self.assertEqual(
+            [provider.name for provider in server.provider_snapshot()],
+            ["healthy", "limited"],
+        )
+
+    def test_provider_promotion_is_thread_safe_under_concurrency(self):
+        def a(payload):
+            return {"status": 200, "body": b'{"ok":"a"}'}
+
+        def b(payload):
+            return {"status": 200, "body": b'{"ok":"b"}'}
+
+        a_url, _ = self.start_upstream(a)
+        b_url, _ = self.start_upstream(b)
+        server, gateway_url = self.start_gateway([
+            {"name": "a", "baseUrl": a_url + "/v1", "model": "m1"},
+            {"name": "b", "baseUrl": b_url + "/v1", "model": "m2"},
+        ])
+
+        results = []
+        lock = threading.Lock()
+
+        def worker():
+            status, headers, _ = self.request(
+                gateway_url + "/v1",
+                "/chat/completions",
+                {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+            )
+            with lock:
+                results.append((status, headers.get("X-Fallback-Provider")))
+
+        threads = [threading.Thread(target=worker) for _ in range(12)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+
+        self.assertEqual(len(results), 12)
+        self.assertTrue(all(status == 200 for status, _ in results))
+        self.assertTrue(all(name in {"a", "b"} for _, name in results))
+        snapshot = server.provider_snapshot()
+        self.assertEqual(len(snapshot), 2)
+        self.assertCountEqual([provider.name for provider in snapshot], ["a", "b"])
+        self.assertIn(snapshot[0].name, {"a", "b"})
+
+    def test_server_holds_adapter_instances_not_raw_dicts(self):
+        providers = [
+            {"name": "p1", "baseUrl": "http://127.0.0.1:1/v1", "model": "m1"},
+            {"name": "p2", "baseUrl": "http://127.0.0.1:2/v1", "model": "m2"},
+        ]
+        server = FallbackServer(("127.0.0.1", 0), providers, ["auto"])
+        try:
+            snapshot = server.provider_snapshot()
+            self.assertEqual(len(snapshot), 2)
+            self.assertTrue(all(isinstance(p, ProviderAdapter) for p in snapshot))
+            self.assertEqual([p.name for p in snapshot], ["p1", "p2"])
+            self.assertTrue(all(hasattr(p, "execute") for p in snapshot))
+        finally:
+            server.server_close()
+
+    def test_rejects_empty_provider_or_model_lists(self):
+        with self.assertRaisesRegex(ValueError, "Provider list is required"):
+            FallbackServer(("127.0.0.1", 0), [])
+        with self.assertRaisesRegex(ValueError, "valid gateway model"):
+            FallbackServer(
+                ("127.0.0.1", 0),
+                [{"baseUrl": "http://127.0.0.1:1/v1"}],
+                [],
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

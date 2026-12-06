@@ -1,0 +1,264 @@
+import http.client
+import json
+import time
+import uuid
+
+from .gateway_errors import GatewayRequestError
+from .headless_runner import DEFAULT_HEADLESS_BUDGET_SECONDS
+from .thought_signatures import request_session_key
+
+MAX_BODY_BYTES = 20 * 1024 * 1024
+RESPONSE_HEADERS = ("Content-Type", "Cache-Control", "Retry-After", "X-Request-Id")
+FORWARD_TIMEOUT_SECONDS = 180
+
+
+def read_request_body(handler):
+    if "chunked" in handler.headers.get("Transfer-Encoding", "").lower():
+        return _read_chunked_body(handler)
+    return _read_sized_body(handler)
+
+
+def _read_chunked_body(handler):
+    chunks = []
+    total = 0
+    while True:
+        size = _read_chunk_size(handler)
+        if size == 0:
+            _consume_trailers(handler)
+            break
+        total += size
+        if total > MAX_BODY_BYTES:
+            raise GatewayRequestError(413, "Request too large")
+        chunks.append(_read_chunk(handler, size))
+    return b"".join(chunks)
+
+
+def _read_chunk_size(handler):
+    line = handler.rfile.readline(8192)
+    if not line:
+        raise GatewayRequestError(400, "Invalid request body")
+    try:
+        return int(line.split(b";", 1)[0].strip(), 16)
+    except ValueError as error:
+        raise GatewayRequestError(400, "Invalid request body") from error
+
+
+def _read_chunk(handler, size):
+    chunk = handler.rfile.read(size)
+    if len(chunk) != size or handler.rfile.read(2) != b"\r\n":
+        raise GatewayRequestError(400, "Invalid request body")
+    return chunk
+
+
+def _consume_trailers(handler):
+    while handler.rfile.readline(8192) not in (b"\r\n", b"\n", b""):
+        pass
+
+
+def _read_sized_body(handler):
+    try:
+        size = int(handler.headers.get("Content-Length", "0"))
+    except ValueError as error:
+        raise GatewayRequestError(400, "Invalid request body") from error
+    if size < 0:
+        raise GatewayRequestError(400, "Invalid request body")
+    if size > MAX_BODY_BYTES:
+        raise GatewayRequestError(413, "Request too large")
+    body = handler.rfile.read(size)
+    if len(body) != size:
+        raise GatewayRequestError(400, "Invalid request body")
+    return body
+
+
+def relay_headers(headers):
+    return {
+        name.lower(): headers.get(name)
+        for name in RESPONSE_HEADERS
+        if headers.get(name) is not None
+    }
+
+
+def send_json(handler, status, value):
+    body = json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    handler.send_response(status)
+    handler.send_header("Content-Type", "application/json; charset=utf-8")
+    handler.send_header("Content-Length", str(len(body)))
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
+def write_chunk(handler, data):
+    handler.wfile.write(f"{len(data):X}\r\n".encode("ascii"))
+    handler.wfile.write(data)
+    handler.wfile.write(b"\r\n")
+    handler.wfile.flush()
+
+
+class _ForwardContext:
+    """Per-request fallback state: attempt deadlines, deferred cooldowns, capture."""
+
+    def __init__(self, handler, server, payload):
+        self.handler = handler
+        self.server = server
+        self.payload = payload
+        self.snapshot = list(server.provider_snapshot())
+        self.deadline = time.monotonic() + FORWARD_TIMEOUT_SECONDS
+        self.headless_budget = getattr(
+            server, "headless_budget_seconds", DEFAULT_HEADLESS_BUDGET_SECONDS
+        )
+        self.headless_deadline = None
+        self.last_retryable = None
+        self.deferred = []
+        self.skipped_budget_logged = False
+        self.session_id = handler.headers.get("X-OpenCode-Session") or str(uuid.uuid4())
+        self.session_key = request_session_key(handler.headers, payload)
+
+    def attempt_deadline(self, index, adapter):
+        if not adapter.opencode_headless:
+            return self.deadline
+        if self.headless_deadline is None:
+            self.headless_deadline = min(
+                self.deadline, time.monotonic() + self.headless_budget
+            )
+        has_non_headless_after = any(
+            not provider.opencode_headless for provider in self.snapshot[index + 1:]
+        )
+        if time.monotonic() >= self.headless_deadline and has_non_headless_after:
+            self._log_skipped_budget()
+            return None
+        if has_non_headless_after:
+            return min(self.deadline, self.headless_deadline)
+        return self.deadline
+
+    def _log_skipped_budget(self):
+        if not self.skipped_budget_logged:
+            print(
+                "[fallback] opencode headless budget exhausted; "
+                "skipping remaining headless models",
+                flush=True,
+            )
+            self.skipped_budget_logged = True
+
+    def run_attempt(self, index, adapter):
+        attempt_deadline = self.attempt_deadline(index, adapter)
+        if attempt_deadline is None:
+            return False
+        result = adapter.execute(
+            self.payload,
+            self.handler.headers,
+            attempt_deadline,
+            session_id=self.session_id,
+            session_key=self.session_key,
+        )
+        if result["kind"] == "retry":
+            self._note_retry(result)
+            return False
+        self.relay(index, result)
+        return True
+
+    def _note_retry(self, result):
+        self.last_retryable = result
+        if result.get("network_error"):
+            print(
+                f"[fallback] {result['provider']} failed before response; continuing",
+                flush=True,
+            )
+
+    def relay(self, index, result):
+        if "body" in result and "upstream" not in result:
+            self._send_buffered(result)
+        else:
+            self._relay_stream(result)
+        if 200 <= result["status"] < 300:
+            self.server.promote_provider(index)
+
+    def _send_buffered(self, result):
+        body = result.get("body") or b""
+        self.handler.send_response(result["status"])
+        self._send_headers(result["headers"], result["provider"], buffered=len(body))
+        self.handler.end_headers()
+        self.handler.wfile.write(body)
+
+    def _send_headers(self, headers, provider, buffered=None):
+        for header, value in headers.items():
+            self.handler.send_header(header, value)
+        self.handler.send_header("X-Fallback-Provider", provider)
+        if buffered is not None:
+            self.handler.send_header("Content-Length", str(buffered))
+
+    def _relay_stream(self, result):
+        upstream = result["upstream"]
+        capture = result.get("capture")
+        status = result["status"]
+        try:
+            self._start_stream(status, result["headers"], result["provider"])
+            if status not in (204, 304):
+                self._pump_stream(upstream, capture)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, http.client.HTTPException):
+            pass
+        finally:
+            upstream.close()
+            self._store_captured(capture, result.get("session_key"))
+
+    def _start_stream(self, status, headers, provider):
+        self.handler.send_response(status)
+        self._send_headers(headers, provider)
+        self.handler.send_header("Connection", "close")
+        if status not in (204, 304):
+            self.handler.send_header("Transfer-Encoding", "chunked")
+        self.handler.end_headers()
+        self.handler.close_connection = True
+
+    def _pump_stream(self, upstream, capture):
+        read_chunk = getattr(upstream, "read1", upstream.read)
+        while True:
+            chunk = read_chunk(64 * 1024)
+            if not chunk:
+                break
+            if capture is not None:
+                capture.feed(chunk)
+            write_chunk(self.handler, chunk)
+        self.handler.wfile.write(b"0\r\n\r\n")
+        self.handler.wfile.flush()
+
+    def _store_captured(self, capture, session_key):
+        if capture is None:
+            return
+        captured = capture.finalize()
+        if captured:
+            self.server.signature_cache.put(session_key, captured)
+
+    def retry_deferred(self):
+        if self.last_retryable is not None or not self.deferred:
+            return False
+        for index, adapter in self.deferred:
+            if time.monotonic() >= self.deadline:
+                break
+            if self.run_attempt(index, adapter):
+                return True
+        return False
+
+
+def _send_last_retryable(handler, result):
+    handler.send_response(result["status"])
+    for header, value in result["headers"].items():
+        handler.send_header(header, value)
+    handler.send_header("X-Fallback-Provider", result["provider"])
+    handler.send_header("Content-Length", str(len(result["body"])))
+    handler.end_headers()
+    handler.wfile.write(result["body"])
+
+
+def forward(handler, server, payload):
+    """Try providers in server order, promoting the first 2xx responder to index 0."""
+    context = _ForwardContext(handler, server, payload)
+    for index, adapter in enumerate(context.snapshot):
+        if adapter.in_cooldown():
+            context.deferred.append((index, adapter))
+            continue
+        if context.run_attempt(index, adapter):
+            return
+    if context.retry_deferred() or context.last_retryable is not None:
+        _send_last_retryable(handler, context.last_retryable)
+        return
+    raise RuntimeError("No providers configured")

@@ -1,0 +1,365 @@
+import json
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.request import Request, urlopen
+
+from tests.gateway_support import GatewayTestCase, UpstreamHandler
+
+
+class ForwardingTests(GatewayTestCase):
+    def test_streams_sse_chunks_incrementally_without_waiting_for_eof(self):
+        first_chunk_sent = threading.Event()
+        release_stream = threading.Event()
+
+        class SlowSSEHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                chunk1 = b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'
+                self.wfile.write(f"{len(chunk1):X}\r\n".encode() + chunk1 + b"\r\n")
+                self.wfile.flush()
+                first_chunk_sent.set()
+                release_stream.wait(timeout=5)
+                chunk2 = b"data: [DONE]\n\n"
+                self.wfile.write(
+                    f"{len(chunk2):X}\r\n".encode() + chunk2 + b"\r\n0\r\n\r\n"
+                )
+                self.wfile.flush()
+
+            def log_message(self, fmt, *args):
+                pass
+
+        upstream = ThreadingHTTPServer(("127.0.0.1", 0), SlowSSEHandler)
+        upstream_url = self.start_server(upstream)
+        _, gateway_url = self.start_gateway([
+            {"name": "sse", "baseUrl": upstream_url + "/v1", "model": "m1"},
+        ])
+        request = Request(
+            gateway_url + "/v1/chat/completions",
+            data=json.dumps({
+                "model": "auto",
+                "stream": True,
+                "messages": [{"role": "user", "content": "hi"}],
+            }).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        response = urlopen(request, timeout=5)
+        try:
+            self.assertTrue(first_chunk_sent.wait(timeout=2))
+            first_bytes = response.read1(4096)
+            self.assertIn(b'"content":"hi"', first_bytes)
+        finally:
+            release_stream.set()
+            response.read()
+            response.close()
+
+    def test_falls_through_provider_order_and_streams_sse(self):
+        calls = []
+
+        def responder(name, status, body=b"", headers=None, chunks=None):
+            def respond(payload):
+                calls.append(name)
+                result = {"status": status, "body": body, "headers": headers or {}}
+                if chunks is not None:
+                    result["chunks"] = chunks
+                return result
+            return respond
+
+        opencode_url, opencode = self.start_upstream(
+            responder("opencode", 429, b'{"error":"limited"}')
+        )
+        native_url, native = self.start_upstream(
+            responder("google-native", 429, b'{"error":"limited"}')
+        )
+        gemini_url, _ = self.start_upstream(
+            responder("gemini-proxy", 404, b'{"error":"model retired"}')
+        )
+        g4f_url, _ = self.start_upstream(
+            responder("g4f", 429, b'{"error":"limited"}')
+        )
+        freebuff_url, _ = self.start_upstream(
+            responder(
+                "freebuff",
+                200,
+                headers={"Content-Type": "text/event-stream"},
+                chunks=[b'data: {"choices":[]}\n', b"\n"],
+            )
+        )
+        providers = [
+            {
+                "name": "opencode-model",
+                "baseUrl": opencode_url + "/v1",
+                "model": "big-pickle",
+                "retryStatuses": [400, 401, 402, 403, 404, 429],
+                "retryOnNetworkError": True,
+                "forwardOpenCodeSession": True,
+                "forwardClientAuthorization": True,
+            },
+            {
+                "name": "google-native",
+                "baseUrl": native_url + "/v1",
+                "model": "gemini-3.5-flash-lite",
+                "apiKey": "native-test-key",
+                "omitBodyFields": ["store"],
+                "retryStatuses": [404, 429],
+            },
+            {"name": "gemini-proxy", "baseUrl": gemini_url + "/v1", "model": "gemini-auto"},
+            {
+                "name": "g4f",
+                "baseUrl": g4f_url + "/v1",
+                "model": "gemini-3.8-flash",
+                "extraBody": {"provider": "Gemini"},
+            },
+            {
+                "name": "freebuff",
+                "baseUrl": freebuff_url + "/v1",
+                "model": "Solar-Mini-4.5",
+                "apiKey": "freebuff-test-key",
+            },
+        ]
+        _, gateway_url = self.start_gateway(providers)
+        status, headers, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {
+                "model": "auto",
+                "stream": True,
+                "store": True,
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+            extra_headers={
+                "Authorization": "Bearer client-oc-token",
+                "X-OpenCode-Session": "client-session-123",
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Type"), "text/event-stream")
+        self.assertEqual(body, b'data: {"choices":[]}\n\n')
+        self.assertEqual(
+            calls,
+            ["opencode", "google-native", "gemini-proxy", "g4f", "freebuff"],
+        )
+        self.assertEqual(opencode.calls[0][1]["model"], "big-pickle")
+        self.assertEqual(
+            opencode.calls[0][2]["Authorization"],
+            "Bearer client-oc-token",
+        )
+        open_code_headers = {
+            key.lower(): value for key, value in opencode.calls[0][2].items()
+        }
+        self.assertEqual(
+            open_code_headers.get("x-opencode-session"),
+            "client-session-123",
+        )
+        self.assertEqual(native.calls[0][1]["model"], "gemini-3.5-flash-lite")
+        self.assertNotIn("store", native.calls[0][1])
+        self.assertEqual(
+            native.calls[0][2]["Authorization"],
+            "Bearer native-test-key",
+        )
+
+    def test_forwards_client_authorization_only_to_opencode_providers(self):
+        def opencode(payload):
+            return {"status": 429, "body": b'{"error":"limited"}'}
+
+        def native(payload):
+            return {"status": 200, "body": b"ok"}
+
+        opencode_url, opencode_up = self.start_upstream(opencode)
+        native_url, native_up = self.start_upstream(native)
+        _, gateway_url = self.start_gateway([
+            {
+                "name": "opencode-model",
+                "baseUrl": opencode_url + "/v1",
+                "model": "big-pickle",
+                "retryStatuses": [429],
+                "forwardOpenCodeSession": True,
+                "forwardClientAuthorization": True,
+            },
+            {
+                "name": "google-native",
+                "baseUrl": native_url + "/v1",
+                "model": "gemini-3.5-flash-lite",
+                "apiKey": "server-gemini-key",
+                "retryStatuses": [429],
+            },
+        ])
+
+        status, _, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+            extra_headers={
+                "Authorization": "Bearer client-secret",
+                "X-OpenCode-Session": "ses-1",
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"ok")
+        oc_headers = {k.lower(): v for k, v in opencode_up.calls[0][2].items()}
+        native_headers = {k.lower(): v for k, v in native_up.calls[0][2].items()}
+        self.assertEqual(oc_headers.get("authorization"), "Bearer client-secret")
+        self.assertEqual(oc_headers.get("x-opencode-session"), "ses-1")
+        self.assertEqual(
+            native_headers.get("authorization"),
+            "Bearer server-gemini-key",
+        )
+        self.assertNotEqual(
+            native_headers.get("authorization"),
+            "Bearer client-secret",
+        )
+
+    def test_falls_through_when_provider_is_unreachable(self):
+        unavailable = ThreadingHTTPServer(("127.0.0.1", 0), UpstreamHandler)
+        unavailable_url = "http://127.0.0.1:{}".format(unavailable.server_port)
+        unavailable.server_close()
+        backup_url, backup = self.start_upstream(
+            lambda payload: {"status": 200, "body": b"ok"}
+        )
+        _, gateway_url = self.start_gateway([
+            {
+                "name": "unavailable",
+                "baseUrl": unavailable_url + "/v1",
+                "model": "auto",
+                "retryOnNetworkError": True,
+            },
+            {"name": "backup", "baseUrl": backup_url + "/v1", "model": "backup"},
+        ])
+        status, _, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "auto", "messages": []},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"ok")
+        self.assertEqual(len(backup.calls), 1)
+
+    def test_adds_google_validator_signature_for_tool_call_history(self):
+        first_url, first = self.start_upstream(
+            lambda payload: {"status": 429, "body": b"limited"}
+        )
+        native_url, native = self.start_upstream(
+            lambda payload: {"status": 200, "body": b"native"}
+        )
+        _, gateway_url = self.start_gateway([
+            {
+                "name": "first",
+                "baseUrl": first_url + "/v1",
+                "model": "first-model",
+                "retryStatuses": [429],
+            },
+            {
+                "name": "google-native",
+                "baseUrl": native_url + "/v1",
+                "model": "gemini",
+                "addMissingGoogleThoughtSignatures": True,
+            },
+        ])
+
+        status, _, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {
+                "model": "auto",
+                "messages": [
+                    {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "bash", "arguments": "{}"},
+                            }
+                        ],
+                    },
+                    {"role": "tool", "tool_call_id": "call_1", "content": "done"},
+                ],
+            },
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"native")
+        first_tool_call = first.calls[0][1]["messages"][0]["tool_calls"][0]
+        self.assertNotIn("extra_content", first_tool_call)
+        google_tool_call = native.calls[0][1]["messages"][0]["tool_calls"][0]
+        self.assertEqual(
+            google_tool_call["extra_content"]["google"]["thought_signature"],
+            "skip_thought_signature_validator",
+        )
+
+    def test_preserves_existing_google_thought_signature(self):
+        native_url, native = self.start_upstream(
+            lambda payload: {"status": 200, "body": b"native"}
+        )
+        _, gateway_url = self.start_gateway([
+            {
+                "name": "google-native",
+                "baseUrl": native_url + "/v1",
+                "model": "gemini",
+                "addMissingGoogleThoughtSignatures": True,
+            },
+        ])
+
+        status, _, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {
+                "model": "auto",
+                "messages": [
+                    {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "bash", "arguments": "{}"},
+                                "extra_content": {
+                                    "google": {"thought_signature": "signature"}
+                                },
+                            }
+                        ],
+                    }
+                ],
+            },
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"native")
+        self.assertEqual(len(native.calls), 1)
+        self.assertEqual(
+            native.calls[0][1]["messages"][0]["tool_calls"][0][
+                "extra_content"
+            ]["google"]["thought_signature"],
+            "signature",
+        )
+
+    def test_does_not_retry_non_retryable_status(self):
+        first_url, _ = self.start_upstream(
+            lambda payload: {"status": 503, "body": b'{"error":"unavailable"}'}
+        )
+        backup_url, backup = self.start_upstream(
+            lambda payload: {"status": 200, "body": b"unexpected"}
+        )
+        _, gateway_url = self.start_gateway([
+            {"baseUrl": first_url + "/v1", "model": "primary"},
+            {"baseUrl": backup_url + "/v1", "model": "backup"},
+        ])
+        status, _, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "auto", "messages": []},
+        )
+        self.assertEqual(status, 503)
+        self.assertEqual(body, b'{"error":"unavailable"}')
+        self.assertEqual(backup.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

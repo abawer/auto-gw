@@ -66,7 +66,7 @@ Existing signatures are preserved.
 
 ## Client configuration
 
-On the server, run `python3 deploy.py`.
+On the server, run `python3 -m src.deploy`.
 On first setup, the deploy script also securely prompts for the Gemini and
 Freebuff provider API keys and stores them in that same protected file. Existing
 provider keys are kept on subsequent runs.
@@ -110,7 +110,7 @@ OpenCode model IDs. The candidate list remains in `gateway.env` as
 Deploy or update the stack on the server from this directory:
 
 ```sh
-python3 deploy.py
+python3 -m src.deploy
 ```
 
 On first run, `deploy.py` creates any missing protected configuration files from
@@ -140,7 +140,7 @@ The gateway mounts the blacklist read-only.
 ## Tests
 
 ```sh
-python3 -m unittest discover -s tests -v
+python3 -m pytest
 ```
 
 ## License

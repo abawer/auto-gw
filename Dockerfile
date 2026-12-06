@@ -5,7 +5,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && curl -fsSL https://opencode.ai/install | bash \
  && ln -sf /root/.opencode/bin/opencode /usr/local/bin/opencode
-COPY server.py .
+COPY src ./src
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV OPENCODE_COMMAND=/usr/local/bin/opencode
-CMD ["python3", "server.py"]
+CMD ["python3", "-m", "src.cli"]
