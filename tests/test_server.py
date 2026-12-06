@@ -201,6 +201,25 @@ class GatewayTests(unittest.TestCase):
         self.assertIn("USER:", cmd[-1])
         self.assertIn("pong", cmd[-1])
 
+    def test_headless_opencode_adapter_streams_sse_when_requested(self):
+        payload = {"model": "auto", "stream": True, "messages": [{"role": "user", "content": "Reply with exactly: pong"}]}
+        adapter = ProviderAdapter({
+            "name": "opencode-big-pickle",
+            "model": "big-pickle",
+            "opencodeHeadless": True,
+            "opencodeCommand": "opencode",
+        })
+        fake = mock.Mock(returncode=0, stdout='{"type":"text","part":{"type":"text","text":"pong"}}\n', stderr="")
+        with mock.patch("server.subprocess.run", return_value=fake):
+            result = adapter.execute(payload, {}, time.monotonic() + 10, session_id="s1", session_key="hdr:s1")
+        self.assertEqual(result["status"], 200)
+        self.assertIn("text/event-stream", result["headers"]["Content-Type"])
+        body = result["body"].decode()
+        self.assertIn('"delta":{"role":"assistant","content":"pong"}', body)
+        self.assertIn('"finish_reason":"stop"', body)
+        self.assertTrue(body.rstrip().endswith("data: [DONE]"))
+
+
     def test_headless_opencode_adapter_retries_on_cli_failure(self):
         payload = {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}
         adapter = ProviderAdapter({
