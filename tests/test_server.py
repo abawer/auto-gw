@@ -13,11 +13,14 @@ from urllib.request import Request, urlopen
 
 from server import (
     FallbackServer,
+    ProviderAdapter,
     ThoughtSignatureCache,
     configured_models,
     configured_open_code_models,
     configured_providers,
+    get_signature_cache,
     read_blacklist,
+    reset_signature_cache_for_tests,
 )
 
 class UpstreamHandler(BaseHTTPRequestHandler):
@@ -117,7 +120,7 @@ class GatewayTests(unittest.TestCase):
 
     def test_orders_open_code_candidates_before_native_and_proxy_providers(self):
         environ = {
-            "OPENCODE_BRIDGE_API_KEY": "test-bridge-key",
+            "OPENCODE_API_KEY": "test-opencode-key",
             "GEMINI_API_KEY": "test-gemini-key",
             "FREEBUFF_API_KEY": "test-freebuff-key",
             "OPENCODE_MODELS": "big-pickle,nemotron-test",
@@ -136,6 +139,10 @@ class GatewayTests(unittest.TestCase):
                 "freebuff",
             ],
         )
+        self.assertEqual(providers[0]["baseUrl"], "https://opencode.ai/inference/openai/v1")
+        self.assertEqual(providers[0]["apiKey"], "test-opencode-key")
+        self.assertTrue(providers[0]["forwardOpenCodeSession"])
+        self.assertFalse(providers[0]["opencodeHeadless"])
         self.assertTrue(providers[1]["addMissingGoogleThoughtSignatures"])
         self.assertIn(400, providers[0]["retryStatuses"])
         self.assertIn(402, providers[0]["retryStatuses"])
@@ -157,6 +164,59 @@ class GatewayTests(unittest.TestCase):
             self.assertIn(502, provider.get("retryStatuses", []))
             self.assertIn(503, provider.get("retryStatuses", []))
         self.assertEqual(configured_models("auto"), ["auto"])
+
+    def test_uses_headless_opencode_mode_when_api_key_is_missing(self):
+        environ = {
+            "GEMINI_API_KEY": "test-gemini-key",
+            "FREEBUFF_API_KEY": "test-freebuff-key",
+            "OPENCODE_MODELS": "big-pickle",
+        }
+        providers = configured_providers({"models": []}, environ)
+        self.assertTrue(providers[0]["opencodeHeadless"])
+        self.assertNotIn("apiKey", providers[0])
+
+    def test_headless_opencode_adapter_uses_cli_and_returns_openai_response(self):
+        payload = {"model": "auto", "messages": [{"role": "user", "content": "Reply with exactly: pong"}]}
+        adapter = ProviderAdapter({
+            "name": "opencode-big-pickle",
+            "model": "big-pickle",
+            "opencodeHeadless": True,
+            "opencodeCommand": "opencode",
+            "retryStatuses": [429, 502, 503],
+            "retryOnNetworkError": True,
+        })
+
+        fake = mock.Mock(returncode=0, stdout='{"type":"text","part":{"type":"text","text":"pong"}}\n', stderr="")
+        with mock.patch("server.subprocess.run", return_value=fake) as run:
+            result = adapter.execute(payload, {"Accept": "application/json"}, time.monotonic() + 10, session_id="s1", session_key="hdr:s1")
+
+        self.assertEqual(result["kind"], "success")
+        self.assertEqual(result["status"], 200)
+        body = json.loads(result["body"])
+        self.assertEqual(body["choices"][0]["message"]["content"], "pong")
+        self.assertEqual(body["model"], "big-pickle")
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[:5], ["opencode", "run", "--format", "json", "--model"])
+        self.assertEqual(cmd[5], "opencode/big-pickle")
+        self.assertIn("USER:", cmd[-1])
+        self.assertIn("pong", cmd[-1])
+
+    def test_headless_opencode_adapter_retries_on_cli_failure(self):
+        payload = {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}
+        adapter = ProviderAdapter({
+            "name": "opencode-big-pickle",
+            "model": "big-pickle",
+            "opencodeHeadless": True,
+            "opencodeCommand": "opencode",
+            "retryStatuses": [429, 502, 503],
+            "retryOnNetworkError": True,
+        })
+        fake = mock.Mock(returncode=1, stdout='{"type":"error","error":{"message":"rate limit"}}\n', stderr="")
+        with mock.patch("server.subprocess.run", return_value=fake):
+            result = adapter.execute(payload, {}, time.monotonic() + 10, session_id="s1", session_key="hdr:s1")
+        self.assertEqual(result["kind"], "retry")
+        self.assertEqual(result["status"], 429)
+
 
     def test_falls_through_provider_order_and_streams_sse(self):
         calls = []
@@ -195,10 +255,10 @@ class GatewayTests(unittest.TestCase):
                 "name": "opencode-model",
                 "baseUrl": opencode_url + "/v1",
                 "model": "big-pickle",
-                "apiKey": "opencode-test-key",
                 "retryStatuses": [400, 401, 402, 403, 404, 429],
                 "retryOnNetworkError": True,
                 "forwardOpenCodeSession": True,
+                "forwardClientAuthorization": True,
             },
             {
                 "name": "google-native",
@@ -232,18 +292,69 @@ class GatewayTests(unittest.TestCase):
                 "store": True,
                 "messages": [{"role": "user", "content": "hi"}],
             },
+            extra_headers={
+                "Authorization": "Bearer client-oc-token",
+                "X-OpenCode-Session": "client-session-123",
+            },
         )
         self.assertEqual(status, 200)
         self.assertEqual(headers.get("Content-Type"), "text/event-stream")
         self.assertEqual(body, b"data: {\"choices\":[]}\n\n")
         self.assertEqual(calls, ["opencode", "google-native", "gemini-proxy", "g4f", "freebuff"])
         self.assertEqual(opencode.calls[0][1]["model"], "big-pickle")
-        self.assertEqual(opencode.calls[0][2]["Authorization"], "Bearer opencode-test-key")
+        self.assertEqual(opencode.calls[0][2]["Authorization"], "Bearer client-oc-token")
         open_code_headers = {key.lower(): value for key, value in opencode.calls[0][2].items()}
-        self.assertIn("x-opencode-session", open_code_headers)
+        self.assertEqual(open_code_headers.get("x-opencode-session"), "client-session-123")
         self.assertEqual(native.calls[0][1]["model"], "gemini-3.5-flash-lite")
         self.assertNotIn("store", native.calls[0][1])
         self.assertEqual(native.calls[0][2]["Authorization"], "Bearer native-test-key")
+
+    def test_forwards_client_authorization_only_to_opencode_providers(self):
+        seen = {}
+
+        def opencode(payload):
+            return {"status": 429, "body": b'{"error":"limited"}'}
+
+        def native(payload):
+            return {"status": 200, "body": b"ok"}
+
+        opencode_url, opencode_up = self.start_upstream(opencode)
+        native_url, native_up = self.start_upstream(native)
+        # capture headers
+        orig = opencode_up.calls
+        _, gateway_url = self.start_gateway([
+            {
+                "name": "opencode-model",
+                "baseUrl": opencode_url + "/v1",
+                "model": "big-pickle",
+                "retryStatuses": [429],
+                "forwardOpenCodeSession": True,
+                "forwardClientAuthorization": True,
+            },
+            {
+                "name": "google-native",
+                "baseUrl": native_url + "/v1",
+                "model": "gemini-3.5-flash-lite",
+                "apiKey": "server-gemini-key",
+                "retryStatuses": [429],
+            },
+        ])
+
+        status, _, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+            extra_headers={"Authorization": "Bearer client-secret", "X-OpenCode-Session": "ses-1"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"ok")
+        oc_headers = {k.lower(): v for k, v in opencode_up.calls[0][2].items()}
+        native_headers = {k.lower(): v for k, v in native_up.calls[0][2].items()}
+        self.assertEqual(oc_headers.get("authorization"), "Bearer client-secret")
+        self.assertEqual(oc_headers.get("x-opencode-session"), "ses-1")
+        self.assertEqual(native_headers.get("authorization"), "Bearer server-gemini-key")
+        self.assertNotEqual(native_headers.get("authorization"), "Bearer client-secret")
+
 
     def test_falls_through_when_provider_is_unreachable(self):
         unavailable = ThreadingHTTPServer(("127.0.0.1", 0), UpstreamHandler)
@@ -435,10 +546,12 @@ class GatewayTests(unittest.TestCase):
         second_url, second = self.start_upstream(
             lambda payload: {"status": 200, "body": b"ok"}
         )
-        _, gateway_url = self.start_gateway([
+        server, gateway_url = self.start_gateway([
             {"name": "first", "baseUrl": first_url + "/v1", "model": "m1", "retryStatuses": [429]},
             {"name": "second", "baseUrl": second_url + "/v1", "model": "m2"},
         ])
+        # Keep deterministic order; this test validates payload shaping, not promotion.
+        server.promote_provider = lambda index: None
 
         for requested, expected in [
             (None, "medium"),
@@ -585,7 +698,7 @@ class GatewayTests(unittest.TestCase):
         backup_url, backup = self.start_upstream(
             lambda payload: {"status": 200, "body": b'{"choices":[{"message":{"role":"assistant","content":"backup"}}]}'}
         )
-        _, gateway_url = self.start_gateway([
+        gateway_server, gateway_url = self.start_gateway([
             {
                 "name": "google-native",
                 "baseUrl": native_url + "/v1",
@@ -657,7 +770,11 @@ class GatewayTests(unittest.TestCase):
             "sig_turn_1",
         )
 
-        # 3. Subsequent turn on session-alpha back to google-native finds flushed cache -> validator marker
+        # 3. Subsequent turn on session-alpha back to google-native finds flushed cache -> validator marker.
+        # After step 2, the successful freebuff response was promoted to index 0 by adaptive ordering.
+        # Restore original order so this turn reaches google-native and validates cache invalidation.
+        with gateway_server.providers_lock:
+            gateway_server.providers[:] = [gateway_server.providers[1], gateway_server.providers[0]]
         native_mode["status"] = 200
         status, _, _ = self.request(
             gateway_url + "/v1",
@@ -715,6 +832,145 @@ class GatewayTests(unittest.TestCase):
             clock["now"] += 11.0
             self.assertEqual(cache.get_session_signatures("s2"), {})
             self.assertEqual(cache.get_session_signatures("s3"), {})
+
+    def test_promotes_successful_provider_to_front_for_subsequent_requests(self):
+        calls = []
+
+        def limited(payload):
+            calls.append("limited")
+            return {"status": 429, "body": b'{"error":"limited"}'}
+
+        def healthy(payload):
+            calls.append("healthy")
+            return {"status": 200, "body": b'{"ok":true}'}
+
+        limited_url, _ = self.start_upstream(limited)
+        healthy_url, _ = self.start_upstream(healthy)
+        server, gateway_url = self.start_gateway([
+            {"name": "limited", "baseUrl": limited_url + "/v1", "model": "m1", "retryStatuses": [429]},
+            {"name": "healthy", "baseUrl": healthy_url + "/v1", "model": "m2"},
+        ])
+
+        for _ in range(2):
+            status, headers, body = self.request(
+                gateway_url + "/v1",
+                "/chat/completions",
+                {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(headers.get("X-Fallback-Provider"), "healthy")
+            self.assertEqual(body, b'{"ok":true}')
+
+        # First request tries limited then healthy; second should hit healthy first after promotion.
+        self.assertEqual(calls, ["limited", "healthy", "healthy"])
+        self.assertEqual([provider.name for provider in server.provider_snapshot()], ["healthy", "limited"])
+
+    def test_provider_promotion_is_thread_safe_under_concurrency(self):
+        # Two providers that both succeed. Concurrent requests may promote either;
+        # the invariant is no corruption/races and both remain present, with some front provider.
+        def a(payload):
+            return {"status": 200, "body": b'{"ok":"a"}'}
+
+        def b(payload):
+            return {"status": 200, "body": b'{"ok":"b"}'}
+
+        a_url, _ = self.start_upstream(a)
+        b_url, _ = self.start_upstream(b)
+        server, gateway_url = self.start_gateway([
+            {"name": "a", "baseUrl": a_url + "/v1", "model": "m1"},
+            {"name": "b", "baseUrl": b_url + "/v1", "model": "m2"},
+        ])
+
+        results = []
+        lock = threading.Lock()
+
+        def worker():
+            status, headers, _ = self.request(
+                gateway_url + "/v1",
+                "/chat/completions",
+                {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+            )
+            with lock:
+                results.append((status, headers.get("X-Fallback-Provider")))
+
+        threads = [threading.Thread(target=worker) for _ in range(12)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+
+        self.assertEqual(len(results), 12)
+        self.assertTrue(all(status == 200 for status, _ in results))
+        self.assertTrue(all(name in {"a", "b"} for _, name in results))
+        snapshot = server.provider_snapshot()
+        self.assertEqual(len(snapshot), 2)
+        self.assertCountEqual([p.name for p in snapshot], ["a", "b"])
+        self.assertIn(snapshot[0].name, {"a", "b"})
+
+    def test_adapter_invalidates_cached_signature_on_4xx_and_is_session_isolated(self):
+        reset_signature_cache_for_tests()
+        cache = get_signature_cache()
+        session_a = "hdr:session-a"
+        session_b = "hdr:session-b"
+        cache.put(session_a, {"call_1": "sig_a"})
+        cache.put(session_b, {"call_1": "sig_b"})
+
+        # Adapter configured as google-native-like; 400 with used cached sig should flush only session_a.
+        native_calls = []
+
+        def responder(payload):
+            native_calls.append(payload)
+            return {"status": 400, "body": b'{"error":"bad request"}'}
+
+        native_url, _ = self.start_upstream(responder)
+        adapter = ProviderAdapter({
+            "name": "google-native",
+            "baseUrl": native_url + "/v1",
+            "model": "gemini-3.5-flash-lite",
+            "addMissingGoogleThoughtSignatures": True,
+            "retryStatuses": [429],
+        }, signature_cache=cache)
+
+        payload = {
+            "model": "auto",
+            "messages": [
+                {"role": "user", "content": "do thing"},
+                {"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+            ],
+        }
+        result = adapter.execute(
+            payload,
+            {"Accept": "application/json"},
+            time.monotonic() + 10,
+            session_id="session-a",
+            session_key=session_a,
+        )
+        self.assertEqual(result["kind"], "success")
+        self.assertEqual(result["status"], 400)
+        # session_a flushed on 4xx after using cached signature; session_b untouched.
+        self.assertEqual(cache.get_session_signatures(session_a), {})
+        self.assertEqual(cache.get_session_signatures(session_b), {"call_1": "sig_b"})
+        # Confirm the request actually used the cached signature.
+        sent_call = native_calls[0]["messages"][1]["tool_calls"][0]
+        self.assertEqual(sent_call["extra_content"]["google"]["thought_signature"], "sig_a")
+
+    def test_server_holds_adapter_instances_not_raw_dicts(self):
+        providers = [
+            {"name": "p1", "baseUrl": "http://127.0.0.1:1/v1", "model": "m1"},
+            {"name": "p2", "baseUrl": "http://127.0.0.1:2/v1", "model": "m2"},
+        ]
+        server = FallbackServer(("127.0.0.1", 0), providers, ["auto"])
+        try:
+            snapshot = server.provider_snapshot()
+            self.assertEqual(len(snapshot), 2)
+            self.assertTrue(all(isinstance(p, ProviderAdapter) for p in snapshot))
+            self.assertEqual([p.name for p in snapshot], ["p1", "p2"])
+            # server is agnostic to provider internals beyond adapter interface
+            self.assertTrue(all(hasattr(p, "execute") for p in snapshot))
+        finally:
+            server.server_close()
+
 
 
 if __name__ == "__main__":

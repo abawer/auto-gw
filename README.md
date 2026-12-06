@@ -2,8 +2,7 @@
 
 An OpenAI-compatible fallback gateway for Pi and OpenCode. Clients use one
 model, `auto`; the server owns provider routing, credentials, and the configurable
-OpenCode model list. The gateway and OpenCode auth bridge are implemented in
-Python.
+OpenCode model list. The gateway is implemented in Python.
 
 ## System diagram
 
@@ -17,8 +16,6 @@ flowchart LR
   subgraph Server
     GW["Fallback Gateway :8790<br/>model list and routing"]
     BL["blacklist.json<br/>models: nemotron"]
-    BR["OpenCode Auth Bridge 127.0.0.1:8791"]
-    DB[("OpenCode DB<br/>read-only")]
     GEM["Gemini native API"]
     GWEB["Gemini web proxy :8085"]
     G4F["g4f :1337"]
@@ -28,10 +25,7 @@ flowchart LR
   PI -->|"auto"| GW
   OC -->|"fallback/auto"| GW
   BL -. read-only policy .-> GW
-  BL -. read-only policy .-> BR
-  GW -->|"OpenCode model candidates"| BR
-  BR --> DB
-  BR -->|"OpenCode Go"| ZEN["OpenCode inference API"]
+  GW -->|"OpenCode model candidates"| ZEN["OpenCode inference API"]
   GW -->|"fallback"| GEM
   GW --> GWEB
   GW --> G4F
@@ -64,14 +58,11 @@ Existing signatures are preserved.
 
 - **Client:** Pi and OpenCode each have a thin provider config pointing to the
   server gateway and expose only `auto`.
-- **Server:** gateway on port `8790`; OpenCode auth bridge on loopback
-  `127.0.0.1:8791`;
-  provider services and credentials stay on the server.
-- The bridge reuses the active credentials already stored in the server's
-  OpenCode SQLite database at `~/.local/share/opencode/opencode.db`, mounted
-  read-only. No separate OpenCode API key is prompted for; an invalid or expired
-  credential is discovered when a request reaches OpenCode. It forwards
-  authenticated OpenCode models, including OpenCode Go.
+- **Server:** gateway on port `8790`; provider services and credentials stay on
+  the server.
+- For OpenCode models, the gateway supports two modes:
+  - **Free-tier/headless (no key):** leave `OPENCODE_API_KEY` empty during deploy and the gateway runs OpenCode CLI headless (`opencode run`) as the backend (official-client path).
+  - **API-key mode:** set `OPENCODE_API_KEY` and the gateway calls the OpenCode inference API directly (for paid/Go/credits external-API use).
 
 ## Client configuration
 
@@ -116,12 +107,6 @@ containers:
 Each entry in `models` is a case-insensitive substring filter applied to
 OpenCode model IDs. The candidate list remains in `gateway.env` as
 `OPENCODE_MODELS`.
-`OPENCODE_BRIDGE_API_KEY` is an internal secret shared by `gateway.env` and
-`opencode-bridge.env`. Deploy generates it on first setup and stores it in both
-protected files, so it does not need to be entered manually. It reuses a
-matching existing key and stops if the two files already contain conflicting
-keys.
-
 Deploy or update the stack on the server from this directory:
 
 ```sh
@@ -129,7 +114,7 @@ python3 deploy.py
 ```
 
 On first run, `deploy.py` creates any missing protected configuration files from
-the checked-in examples and generates the bridge key. It validates new Gemini
+the checked-in examples. It validates new Gemini
 keys against Google, prompting again if a key is rejected. If the
 Freebuff key is missing, deploy persists a random admin password in the
 protected `freebuff.env`, starts Freebuff, logs in as the configured admin, and
@@ -141,19 +126,16 @@ files are preserved; client configuration examples are not copied or modified.
 Deploy creates missing persistent Docker volumes while keeping them external to
 Compose so `docker compose down -v` cannot remove their data.
 
-`compose.yaml` manages the gateway, auth bridge, Freebuff, g4f, and Gemini web
+`compose.yaml` manages the gateway, Freebuff, g4f, and Gemini web
 proxy together. Freebuff is built automatically from a pinned
 [upstream revision](https://github.com/HengXin666/freebuff-proxy) with the SSE
 empty-line fix applied; the initial build needs network access to GitHub and to
-download Bun. OpenCode fallback is optional: to enable it, install and sign in
-to OpenCode on the Docker host so its auth database exists at
-`~/.local/share/opencode/opencode.db`. A client's database is not shared with
-the gateway. Without server-side credentials, OpenCode candidates are
-unavailable, but the gateway can still fall back to other providers. Gemini
-proxy can start in guest mode; add account cookies later through its admin UI.
+download Bun. OpenCode candidates are tried directly against the OpenCode API and
+rely on the client's OpenCode auth headers; if the client has no/invalid
+OpenCode auth, the gateway can still fall back to other providers. Gemini proxy
+can start in guest mode; add account cookies later through its admin UI.
 
-The gateway and OpenCode auth bridge mount the same blacklist read-only. The
-bridge also mounts the OpenCode database read-only at `/db`.
+The gateway mounts the blacklist read-only.
 
 ## Tests
 

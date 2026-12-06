@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import subprocess
 import threading
 import time
 import uuid
@@ -100,26 +101,28 @@ def read_blacklist(path=BLACKLIST_PATH):
 def configured_providers(blacklist=None, environ=None):
     environ = os.environ if environ is None else environ
     blacklist = read_blacklist() if blacklist is None else configured_blacklist(blacklist)
-    opencode_bridge_api_key = environ.get("OPENCODE_BRIDGE_API_KEY")
+    opencode_api_key = environ.get("OPENCODE_API_KEY")
     gemini_api_key = environ.get("GEMINI_API_KEY")
     freebuff_api_key = environ.get("FREEBUFF_API_KEY")
-    if not opencode_bridge_api_key:
-        raise ValueError("OPENCODE_BRIDGE_API_KEY is required")
     if not gemini_api_key:
         raise ValueError("GEMINI_API_KEY is required")
     if not freebuff_api_key:
         raise ValueError("FREEBUFF_API_KEY is required")
 
-    opencode_bridge_url = environ.get(
-        "OPENCODE_AUTH_BRIDGE_URL",
-        "http://127.0.0.1:8791/opencode/v1",
+    opencode_base_url = environ.get(
+        "OPENCODE_BASE_URL",
+        "https://opencode.ai/inference/openai/v1",
     )
+    opencode_headless = not bool(opencode_api_key)
+    opencode_command = environ.get("OPENCODE_COMMAND", "opencode")
     providers = [
         {
             "name": f"opencode-{model}",
-            "baseUrl": opencode_bridge_url,
+            "baseUrl": opencode_base_url,
             "model": model,
-            "apiKey": opencode_bridge_api_key,
+            **({"apiKey": opencode_api_key} if opencode_api_key else {}),
+            "opencodeHeadless": opencode_headless,
+            "opencodeCommand": opencode_command,
             "retryStatuses": [400, 401, 402, 403, 404, 429, 502, 503],
             "retryOnNetworkError": True,
             "forwardOpenCodeSession": True,
@@ -321,6 +324,26 @@ class ThoughtSignatureCache:
             while len(self._sessions) > self.max_sessions:
                 self._sessions.popitem(last=False)
 
+    def clear(self):
+        self.flush_all()
+
+
+_SIGNATURE_CACHE = ThoughtSignatureCache()
+_SIGNATURE_CACHE_LOCK = threading.Lock()
+
+
+def get_signature_cache():
+    """Return the process-wide singleton signature cache."""
+    return _SIGNATURE_CACHE
+
+
+def reset_signature_cache_for_tests():
+    """Test helper: replace the singleton cache with a fresh instance."""
+    global _SIGNATURE_CACHE
+    with _SIGNATURE_CACHE_LOCK:
+        _SIGNATURE_CACHE = ThoughtSignatureCache()
+        return _SIGNATURE_CACHE
+
 
 class GoogleSignatureCapture:
     """Incrementally extract tool-call thought signatures from JSON or SSE payloads."""
@@ -432,9 +455,24 @@ def has_assistant_history(payload):
     return any(isinstance(msg, dict) and msg.get("role") == "assistant" for msg in messages)
 
 
-def request_session_key(handler, payload):
+def request_session_key(headers, payload):
+    """Derive a stable session key from request headers or conversation prefix."""
+    header_items = headers.items() if hasattr(headers, "items") else headers
+    # normalize to dict-like lookup
+    def get_header(name):
+        if hasattr(headers, "get"):
+            v = headers.get(name)
+            if v is not None:
+                return v
+        # fall back for list-of-tuples
+        lname = name.lower()
+        for k, v in header_items:
+            if str(k).lower() == lname:
+                return v
+        return None
+
     for header_name in ("X-OpenCode-Session", "X-Session-Id"):
-        value = handler.headers.get(header_name)
+        value = get_header(header_name)
         if isinstance(value, str) and value.strip():
             return f"hdr:{value.strip()}"
     messages = payload.get("messages")
@@ -453,6 +491,74 @@ def request_session_key(handler, payload):
     encoded = json.dumps(prefix, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     return "conv:" + hashlib.sha256(encoded).hexdigest()[:24]
 
+
+
+def render_prompt_for_headless(payload):
+    """Flatten OpenAI-style messages into a single prompt for `opencode run`."""
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return ""
+    parts = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        role = str(message.get("role") or "user")
+        content = message.get("content")
+        if isinstance(content, str):
+            text = content
+        elif isinstance(content, list):
+            chunks = []
+            for item in content:
+                if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str):
+                    chunks.append(item["text"])
+                elif isinstance(item, str):
+                    chunks.append(item)
+            text = "\n".join(chunks)
+        elif content is None:
+            text = ""
+        else:
+            text = json.dumps(content, ensure_ascii=False)
+        if text:
+            parts.append(f"{role.upper()}:\n{text}")
+    return "\n\n".join(parts).strip()
+
+
+def parse_opencode_json_output(stdout):
+    """Extract final assistant text/error from `opencode run --format json` output."""
+    text = None
+    error_message = None
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") == "text":
+            part = event.get("part")
+            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                text = part["text"]
+        if event.get("type") == "error":
+            err = event.get("error")
+            if isinstance(err, dict):
+                error_message = err.get("message") or err.get("name") or str(err)
+            elif err:
+                error_message = str(err)
+    return text, error_message
+
+
+def classify_headless_error(message):
+    msg = (message or "").lower()
+    if "rate limit" in msg or "quota" in msg or "429" in msg:
+        return 429
+    if "unauthorized" in msg or "forbidden" in msg or "401" in msg or "403" in msg:
+        return 401
+    if "not found" in msg or "model" in msg and "unknown" in msg:
+        return 404
+    return 502
 
 def add_missing_google_thought_signatures(payload, cached_signatures=None):
     messages = payload.get("messages")
@@ -507,6 +613,203 @@ def add_missing_google_thought_signatures(payload, cached_signatures=None):
     return used_cached
 
 
+class ProviderAdapter:
+    """Thin, stateless-per-request adapter around a provider config.
+
+    Configuration is passed at initialization. Session/signature state is delegated
+    to the process-wide singleton cache.
+    """
+
+    def __init__(self, config, signature_cache=None):
+        self.config = dict(config)
+        self.name = self.config.get("name", "provider")
+        self.base_url = self.config.get("baseUrl", "")
+        self.model = self.config.get("model")
+        self.api_key = self.config.get("apiKey")
+        self.retry_statuses = list(self.config.get("retryStatuses", [429, 404]))
+        self.retry_on_network_error = bool(self.config.get("retryOnNetworkError"))
+        self.omit_body_fields = list(self.config.get("omitBodyFields", []))
+        self.extra_body = dict(self.config.get("extraBody", {}))
+        self.forward_session = bool(self.config.get("forwardOpenCodeSession"))
+        self.forward_client_authorization = bool(self.config.get("forwardClientAuthorization"))
+        self.add_missing_google_thought_signatures = bool(
+            self.config.get("addMissingGoogleThoughtSignatures")
+        )
+        self.opencode_headless = bool(self.config.get("opencodeHeadless"))
+        self.opencode_command = self.config.get("opencodeCommand", "opencode")
+        self.signature_cache = get_signature_cache() if signature_cache is None else signature_cache
+
+    def _build_body(self, payload, session_key):
+        body = dict(payload)
+        body.update(self.extra_body)
+        body["model"] = self.model
+        ensure_minimum_reasoning_effort(body)
+        used_cached_signatures = False
+        if self.add_missing_google_thought_signatures:
+            cached_signatures = self.signature_cache.get_session_signatures(session_key)
+            used_cached_signatures = add_missing_google_thought_signatures(body, cached_signatures)
+        for field in self.omit_body_fields:
+            body.pop(field, None)
+        return body, used_cached_signatures
+
+    def _build_headers(self, incoming_headers, session_id):
+        headers = {"Content-Type": "application/json"}
+        accept_header = incoming_headers.get("Accept") if hasattr(incoming_headers, "get") else None
+        if accept_header:
+            headers["Accept"] = accept_header
+        if self.forward_session:
+            # Prefer client-provided session header when present.
+            client_session = incoming_headers.get("X-OpenCode-Session") if hasattr(incoming_headers, "get") else None
+            headers["X-OpenCode-Session"] = client_session or session_id
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        elif self.forward_client_authorization:
+            auth = incoming_headers.get("Authorization") if hasattr(incoming_headers, "get") else None
+            if auth:
+                headers["Authorization"] = auth
+        return headers
+
+    def execute(self, payload, headers, deadline, session_id=None, session_key=None):
+        """Execute one upstream request.
+
+        Handles session-key extraction, signature injection, and failure cache invalidation.
+        Returns a dict with:
+          - kind: 'success' | 'retry'
+          - status, headers, body/upstream/capture/session_key
+          - provider: provider name
+        """
+        session_id = session_id or str(uuid.uuid4())
+        if session_key is None:
+            session_key = request_session_key(headers, payload)
+        if not has_assistant_history(payload):
+            self.signature_cache.flush_session(session_key)
+
+        body, used_cached_signatures = self._build_body(payload, session_key)
+        if self.opencode_headless:
+            return self._execute_headless(body, session_key)
+
+        request_headers = self._build_headers(headers, session_id)
+        request = Request(
+            self.base_url.rstrip("/") + "/chat/completions",
+            data=json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
+            headers=request_headers,
+            method="POST",
+        )
+        try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Fallback request timed out")
+            upstream = urlopen(request, timeout=remaining)
+        except HTTPError as error:
+            upstream = error
+        except (URLError, TimeoutError, OSError):
+            if not self.retry_on_network_error:
+                raise
+            return {
+                "kind": "retry",
+                "provider": self.name,
+                "status": 502,
+                "headers": {},
+                "body": b'{"error":"Provider unavailable"}',
+                "network_error": True,
+            }
+
+        status = upstream.status
+        print(f"[fallback] {self.name} returned HTTP {status}", flush=True)
+        if status in self.retry_statuses:
+            body_bytes = upstream.read()
+            upstream.close()
+            return {
+                "kind": "retry",
+                "provider": self.name,
+                "status": status,
+                "headers": relay_headers(upstream.headers),
+                "body": body_bytes,
+            }
+
+        # Non-retry response (success or terminal error): manage signature cache
+        if not self.add_missing_google_thought_signatures:
+            # Mid-session fallback/turn to non-google provider invalidates continuity.
+            self.signature_cache.flush_session(session_key)
+        elif status >= 400 and used_cached_signatures:
+            self.signature_cache.flush_session(session_key)
+
+        capture = (
+            GoogleSignatureCapture(upstream.headers)
+            if (self.add_missing_google_thought_signatures and 200 <= status < 300)
+            else None
+        )
+        return {
+            "kind": "success",
+            "provider": self.name,
+            "status": status,
+            "headers": relay_headers(upstream.headers),
+            "upstream": upstream,
+            "capture": capture,
+            "session_key": session_key,
+        }
+
+    def _execute_headless(self, body, session_key):
+        """Run OpenCode CLI as a free-tier/headless backend and return OpenAI-shaped JSON."""
+        prompt = render_prompt_for_headless(body)
+        command = [self.opencode_command, "run", "--format", "json", "--model", f"opencode/{self.model}"]
+        if body.get("agent"):
+            command.extend(["--agent", str(body["agent"])])
+        command.append(prompt)
+        try:
+            completed = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            if not self.retry_on_network_error:
+                raise
+            return {
+                "kind": "retry",
+                "provider": self.name,
+                "status": 502,
+                "headers": {},
+                "body": b'{"error":"Provider unavailable"}',
+                "network_error": True,
+            }
+
+        text, error_message = parse_opencode_json_output(completed.stdout)
+        if completed.returncode != 0 or not text:
+            status = classify_headless_error(error_message or completed.stderr or completed.stdout)
+            return {
+                "kind": "retry" if status in self.retry_statuses else "success",
+                "provider": self.name,
+                "status": status,
+                "headers": {"Content-Type": "application/json; charset=utf-8"},
+                "body": json.dumps({"error": {"message": (error_message or "OpenCode headless request failed")[:500]}}).encode("utf-8"),
+            }
+
+        response = {
+            "id": f"chatcmpl-{uuid.uuid4().hex[:24]}",
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "model": self.model,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": text},
+                    "finish_reason": "stop",
+                }
+            ],
+        }
+        return {
+            "kind": "success",
+            "provider": self.name,
+            "status": 200,
+            "headers": {"Content-Type": "application/json; charset=utf-8"},
+            "body": json.dumps(response, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
+            "session_key": session_key,
+        }
+
+
 def send_json(handler, status, value):
     body = json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     handler.send_response(status)
@@ -523,102 +826,55 @@ def write_chunk(handler, data):
     handler.wfile.flush()
 
 
-def forward(handler, providers, payload, signature_cache=None):
+def forward(handler, server, payload):
+    """Try providers in server order, promoting the first 2xx responder to index 0."""
     requested_session = handler.headers.get("X-OpenCode-Session")
     open_code_session = requested_session or str(uuid.uuid4())
-    session_key = request_session_key(handler, payload)
-    if signature_cache is not None and not has_assistant_history(payload):
-        signature_cache.flush_session(session_key)
+    session_key = request_session_key(handler.headers, payload)
+    signature_cache = server.signature_cache
     deadline = time.monotonic() + 180
     last_retryable = None
 
-    for index, provider in enumerate(providers, 1):
-        body = dict(payload)
-        body.update(provider.get("extraBody", {}))
-        body["model"] = provider["model"]
-        ensure_minimum_reasoning_effort(body)
-        uses_google_signatures = bool(provider.get("addMissingGoogleThoughtSignatures"))
-        used_cached_signatures = False
-        if uses_google_signatures:
-            cached_signatures = (
-                signature_cache.get_session_signatures(session_key)
-                if signature_cache is not None
-                else None
-            )
-            used_cached_signatures = add_missing_google_thought_signatures(body, cached_signatures)
-        for field in provider.get("omitBodyFields", []):
-            body.pop(field, None)
-
-        headers = {"Content-Type": "application/json"}
-        accept = handler.headers.get("Accept")
-        if accept:
-            headers["Accept"] = accept
-        if provider.get("forwardOpenCodeSession"):
-            headers["X-OpenCode-Session"] = open_code_session
-        if provider.get("apiKey"):
-            headers["Authorization"] = f"Bearer {provider['apiKey']}"
-
-        request = Request(
-            provider["baseUrl"].rstrip("/") + "/chat/completions",
-            data=json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
-            headers=headers,
-            method="POST",
+    for index, adapter in enumerate(server.provider_snapshot()):
+        result = adapter.execute(
+            payload,
+            handler.headers,
+            deadline,
+            session_id=open_code_session,
+            session_key=session_key,
         )
-        name = provider.get("name", str(index))
-        try:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("Fallback request timed out")
-            upstream = urlopen(request, timeout=remaining)
-        except HTTPError as error:
-            upstream = error
-        except (URLError, TimeoutError, OSError) as error:
-            if not provider.get("retryOnNetworkError"):
-                raise
-            last_retryable = {
-                "provider": name,
-                "status": 502,
-                "headers": {},
-                "body": b'{"error":"Provider unavailable"}',
-            }
-            print(f"[fallback] {name} failed before response; continuing", flush=True)
+        if result["kind"] == "retry":
+            last_retryable = result
+            if result.get("network_error"):
+                print(f"[fallback] {result['provider']} failed before response; continuing", flush=True)
             continue
 
-        status = upstream.status
-        print(f"[fallback] {name} returned HTTP {status}", flush=True)
-        if status in provider.get("retryStatuses", [429, 404]):
-            last_retryable = {
-                "provider": name,
-                "status": status,
-                "headers": relay_headers(upstream.headers),
-                "body": upstream.read(),
-            }
-            upstream.close()
-            continue
+        status = result["status"]
+        if "body" in result and "upstream" not in result:
+            body = result.get("body") or b""
+            handler.send_response(status)
+            for header, value in result.get("headers", {}).items():
+                handler.send_header(header, value)
+            handler.send_header("X-Fallback-Provider", result["provider"])
+            handler.send_header("Content-Length", str(len(body)))
+            handler.end_headers()
+            handler.wfile.write(body)
+            if 200 <= status < 300:
+                server.promote_provider(index)
+            return
 
-        if signature_cache is not None:
-            if not uses_google_signatures:
-                # Mid-session fallback or non-Google turn invalidates Google thought continuity.
-                signature_cache.flush_session(session_key)
-            elif status >= 400 and used_cached_signatures:
-                signature_cache.flush_session(session_key)
-
-        capture = (
-            GoogleSignatureCapture(upstream.headers)
-            if (signature_cache is not None and uses_google_signatures and 200 <= status < 300)
-            else None
-        )
-
-        handler.send_response(status)
-        for header, value in relay_headers(upstream.headers).items():
-            handler.send_header(header, value)
-        handler.send_header("X-Fallback-Provider", name)
-        handler.send_header("Connection", "close")
-        if status not in (204, 304):
-            handler.send_header("Transfer-Encoding", "chunked")
-        handler.end_headers()
-        handler.close_connection = True
+        upstream = result["upstream"]
+        capture = result.get("capture")
         try:
+            handler.send_response(status)
+            for header, value in result["headers"].items():
+                handler.send_header(header, value)
+            handler.send_header("X-Fallback-Provider", result["provider"])
+            handler.send_header("Connection", "close")
+            if status not in (204, 304):
+                handler.send_header("Transfer-Encoding", "chunked")
+            handler.end_headers()
+            handler.close_connection = True
             if status not in (204, 304):
                 while True:
                     chunk = upstream.read(64 * 1024)
@@ -637,8 +893,12 @@ def forward(handler, providers, payload, signature_cache=None):
                 captured = capture.finalize()
                 if captured:
                     signature_cache.put(session_key, captured)
+        if 200 <= status < 300:
+            server.promote_provider(index)
         return
 
+    if last_retryable is None:
+        raise RuntimeError("No providers configured")
     handler.send_response(last_retryable["status"])
     for header, value in last_retryable["headers"].items():
         handler.send_header(header, value)
@@ -691,7 +951,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             send_json(self, 400, {"error": {"message": "Model is not enabled on this gateway"}})
             return
         try:
-            forward(self, self.server.providers, payload, self.server.signature_cache)
+            forward(self, self.server, payload)
         except (BrokenPipeError, ConnectionResetError):
             return
         except Exception as error:
@@ -707,16 +967,35 @@ class FallbackServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address, providers, models=None):
+    def __init__(self, address, providers, models=None, signature_cache=None):
         if not isinstance(providers, list) or not providers:
             raise ValueError("Provider list is required")
         models = ["auto"] if models is None else models
         if not isinstance(models, list) or not models or any(not isinstance(model, str) or not model for model in models):
             raise ValueError("At least one valid gateway model is required")
-        self.providers = providers
+        self.providers_lock = threading.Lock()
+        cache = get_signature_cache() if signature_cache is None else signature_cache
+        self.signature_cache = cache
+        # Build adapters once; keep provider ordering mutable under lock.
+        self.providers = [ProviderAdapter(p, signature_cache=cache) for p in providers]
         self.models = models
-        self.signature_cache = ThoughtSignatureCache()
         super().__init__(address, GatewayHandler)
+
+    def provider_snapshot(self):
+        with self.providers_lock:
+            return list(self.providers)
+
+    def promote_provider(self, index):
+        """Move a successful provider to index 0 (in-place swap) under lock."""
+        if index <= 0:
+            return
+        with self.providers_lock:
+            if index >= len(self.providers):
+                return
+            provider = self.providers.pop(index)
+            self.providers.insert(0, provider)
+            names = [p.name for p in self.providers]
+        print(f"[fallback] promoted provider to front: {names[0]} (order: {names})", flush=True)
 
 
 def main():

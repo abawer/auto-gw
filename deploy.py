@@ -13,13 +13,13 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 
-BRIDGE_KEY_NAME = "OPENCODE_BRIDGE_API_KEY"
 PLACEHOLDER_PREFIX = "replace-with-"
-BRIDGE_ENV_NAME = "opencode-bridge.env"
 PROVIDER_API_KEYS = (
+    ("OPENCODE_API_KEY", "OpenCode API key (optional; press Enter for free-tier headless mode)"),
     ("GEMINI_API_KEY", "Gemini API key"),
     ("FREEBUFF_API_KEY", "Freebuff API key"),
 )
+OPTIONAL_PROVIDER_API_KEYS = {"OPENCODE_API_KEY"}
 DATA_VOLUMES = (
     "freebuff-proxy-data",
     "g4f_har_cookies",
@@ -27,6 +27,7 @@ DATA_VOLUMES = (
 )
 GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 FREEBUFF_MODELS_URL = "http://127.0.0.1:8787/v1/models"
+OPENCODE_MODELS_URL = "https://opencode.ai/inference/openai/v1/models"
 FREEBUFF_BASE_URL = "http://127.0.0.1:8787"
 FREEBUFF_GATEWAY_USERNAME = "fallback-gateway"
 
@@ -55,9 +56,11 @@ def _configured_env_value(env_path, name):
             candidate = _env_value(line, name)
             if candidate is not None:
                 value = candidate
-    if value and not value.startswith(PLACEHOLDER_PREFIX):
-        return value
-    return None
+    if value is None:
+        return None
+    if value.startswith(PLACEHOLDER_PREFIX):
+        return None
+    return value
 
 
 def _set_env_value(lines, name, value):
@@ -120,7 +123,6 @@ def ensure_local_files(project_dir, config_dir, home_dir):
 
     examples = (
         ("gateway.env.example", "gateway.env"),
-        ("opencode-bridge.env.example", BRIDGE_ENV_NAME),
         ("freebuff.env.example", "freebuff.env"),
         ("blacklist.json.example", "blacklist.json"),
     )
@@ -148,38 +150,8 @@ def ensure_local_files(project_dir, config_dir, home_dir):
     _ensure_directory(
         home_dir / "gemini-web-to-openai-proxy" / "gwop-data"
     )
-    _ensure_directory(home_dir / ".local" / "share" / "opencode")
 
 
-def ensure_bridge_key(config_dir):
-    config_dir = Path(config_dir)
-    config_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    config_dir.chmod(0o700)
-    gateway_env = config_dir / "gateway.env"
-    bridge_env = config_dir / BRIDGE_ENV_NAME
-    if gateway_env.is_symlink() or bridge_env.is_symlink():
-        raise ValueError("Gateway and bridge env files must not be symlinks")
-
-    gateway_key = _configured_env_value(gateway_env, BRIDGE_KEY_NAME)
-    bridge_key = _configured_env_value(bridge_env, BRIDGE_KEY_NAME)
-    if gateway_key and bridge_key and gateway_key != bridge_key:
-        raise ValueError(
-            "OPENCODE_BRIDGE_API_KEY differs between gateway.env and "
-            "opencode-bridge.env"
-        )
-    key = gateway_key or bridge_key or secrets.token_urlsafe(48)
-
-    for env_path in (gateway_env, bridge_env):
-        lines = (
-            env_path.read_text(encoding="utf-8").splitlines()
-            if env_path.exists()
-            else []
-        )
-        updated = _set_env_value(lines, BRIDGE_KEY_NAME, key)
-        if updated != lines:
-            _write_env_file(env_path, config_dir, updated)
-        elif env_path.exists():
-            env_path.chmod(0o600)
 
 
 def ensure_provider_api_keys(config_dir, prompt=None, validator=None):
@@ -202,12 +174,36 @@ def ensure_provider_api_keys(config_dir, prompt=None, validator=None):
             (value for line in lines if (value := _env_value(line, name)) is not None),
             None,
         )
-        if configured and not configured.startswith(PLACEHOLDER_PREFIX):
-            continue
+        if configured is not None and not configured.startswith(PLACEHOLDER_PREFIX):
+            # Empty string means "explicitly unset" (used for optional keys like free-tier mode).
+            if configured == "" and name in OPTIONAL_PROVIDER_API_KEYS:
+                continue
+            if configured != "":
+                continue
 
         while True:
             value = prompt(f"{label} ({name}): ").strip()
             if not value:
+                if name in OPTIONAL_PROVIDER_API_KEYS:
+                    replacement = f"{name}="
+                    updated_lines = []
+                    replaced = False
+                    for line in lines:
+                        if _env_value(line, name) is not None or (
+                            line.strip().split("=", 1)[0].strip() == name
+                            and not line.strip().startswith("#")
+                        ):
+                            if not replaced:
+                                updated_lines.append(replacement)
+                                replaced = True
+                        else:
+                            updated_lines.append(line)
+                    if not replaced:
+                        updated_lines.append(replacement)
+                    lines = updated_lines
+                    changed = True
+                    print(f"{name} not set; using free-tier headless OpenCode mode.")
+                    break
                 raise ValueError(f"{name} is required")
             if "\n" in value or "\r" in value:
                 raise ValueError(f"{name} must be a single-line value")
@@ -355,7 +351,12 @@ def ensure_freebuff_gateway_api_key(config_dir, username, password):
 
 
 def validate_provider_api_key(name, value):
-    if name == "GEMINI_API_KEY":
+    if name == "OPENCODE_API_KEY":
+        request = Request(
+            OPENCODE_MODELS_URL,
+            headers={"Authorization": f"Bearer {value}"},
+        )
+    elif name == "GEMINI_API_KEY":
         request = Request(GEMINI_MODELS_URL, headers={"x-goog-api-key": value})
     elif name == "FREEBUFF_API_KEY":
         request = Request(
@@ -538,7 +539,6 @@ def main():
     home_dir = Path.home()
     config_dir = home_dir / ".config" / "model-fallback-gateway"
     ensure_local_files(project_dir, config_dir, home_dir)
-    ensure_bridge_key(config_dir)
     remove_client_key(config_dir)
     ensure_docker_volumes()
     admin_username, admin_password = ensure_freebuff_admin_credentials(config_dir)

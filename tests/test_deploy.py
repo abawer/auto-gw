@@ -12,7 +12,6 @@ from urllib.error import HTTPError
 import deploy
 from deploy import (
     InvalidProviderAPIKey,
-    ensure_bridge_key,
     ensure_docker_volumes,
     ensure_freebuff_admin_credentials,
     ensure_freebuff_gateway_api_key,
@@ -71,7 +70,6 @@ class DeployTests(unittest.TestCase):
 
             for name in (
                 "gateway.env",
-                "opencode-bridge.env",
                 "freebuff.env",
                 "blacklist.json",
             ):
@@ -86,7 +84,6 @@ class DeployTests(unittest.TestCase):
                 (home_dir / "gemini-web-to-openai-proxy/deploy/config").is_dir()
             )
             self.assertTrue((home_dir / "gemini-web-to-openai-proxy/gwop-data").is_dir())
-            self.assertTrue((home_dir / ".local/share/opencode").is_dir())
             self.assertEqual(
                 (home_dir / "gemini-web-to-openai-proxy/gwop-data").stat().st_mode
                 & 0o777,
@@ -100,32 +97,6 @@ class DeployTests(unittest.TestCase):
                 "CUSTOM=value\n",
             )
 
-    def test_generates_and_persists_one_bridge_key_for_both_services(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            config_dir = Path(temporary_directory)
-
-            ensure_bridge_key(config_dir)
-
-            gateway_key = _read_named_key(
-                config_dir / "gateway.env", "OPENCODE_BRIDGE_API_KEY"
-            )
-            bridge_key = _read_named_key(
-                config_dir / "opencode-bridge.env", "OPENCODE_BRIDGE_API_KEY"
-            )
-            self.assertEqual(gateway_key, bridge_key)
-            self.assertGreaterEqual(len(gateway_key), 64)
-            self.assertEqual(
-                (config_dir / "opencode-bridge.env").stat().st_mode & 0o777,
-                0o600,
-            )
-
-            ensure_bridge_key(config_dir)
-            self.assertEqual(
-                _read_named_key(
-                    config_dir / "gateway.env", "OPENCODE_BRIDGE_API_KEY"
-                ),
-                gateway_key,
-            )
 
     def test_persists_freebuff_admin_credentials_and_reuses_them(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -226,18 +197,6 @@ class DeployTests(unittest.TestCase):
                 (config_dir / "gateway.env").read_text(),
             )
 
-    def test_rejects_conflicting_bridge_keys(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            config_dir = Path(temporary_directory)
-            (config_dir / "gateway.env").write_text(
-                "OPENCODE_BRIDGE_API_KEY=gateway-key\n"
-            )
-            (config_dir / "opencode-bridge.env").write_text(
-                "OPENCODE_BRIDGE_API_KEY=bridge-key\n"
-            )
-
-            with self.assertRaisesRegex(ValueError, "differs between"):
-                ensure_bridge_key(config_dir)
 
     def test_prompts_for_missing_provider_api_keys_and_preserves_existing_values(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -256,7 +215,7 @@ class DeployTests(unittest.TestCase):
 
             ensure_provider_api_keys(config_dir, prompt, lambda *_args: None)
 
-            self.assertEqual(prompted, ["Freebuff API key (FREEBUFF_API_KEY): "])
+            self.assertEqual(prompted, ["OpenCode API key (optional; press Enter for free-tier headless mode) (OPENCODE_API_KEY): ", "Freebuff API key (FREEBUFF_API_KEY): "])
             self.assertIn("GEMINI_API_KEY=existing-gemini-key", env_path.read_text())
             self.assertIn("FREEBUFF_API_KEY=new-freebuff-key", env_path.read_text())
             self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
@@ -264,12 +223,12 @@ class DeployTests(unittest.TestCase):
     def test_reprompts_when_a_provider_rejects_the_api_key(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             config_dir = Path(temporary_directory)
-            values = iter(["bad-gemini-key", "valid-gemini-key", "freebuff-key"])
+            values = iter(["bad-opencode-key", "valid-opencode-key", "bad-gemini-key", "valid-gemini-key", "freebuff-key"])
             validations = []
 
             def validate(name, value):
                 validations.append((name, value))
-                if value == "bad-gemini-key":
+                if value in {"bad-opencode-key", "bad-gemini-key"}:
                     raise InvalidProviderAPIKey
 
             ensure_provider_api_keys(
@@ -279,11 +238,14 @@ class DeployTests(unittest.TestCase):
             )
 
             env_text = (config_dir / "gateway.env").read_text()
+            self.assertIn("OPENCODE_API_KEY=valid-opencode-key", env_text)
             self.assertIn("GEMINI_API_KEY=valid-gemini-key", env_text)
             self.assertIn("FREEBUFF_API_KEY=freebuff-key", env_text)
             self.assertEqual(
                 validations,
                 [
+                    ("OPENCODE_API_KEY", "bad-opencode-key"),
+                    ("OPENCODE_API_KEY", "valid-opencode-key"),
                     ("GEMINI_API_KEY", "bad-gemini-key"),
                     ("GEMINI_API_KEY", "valid-gemini-key"),
                     ("FREEBUFF_API_KEY", "freebuff-key"),
@@ -330,11 +292,26 @@ class DeployTests(unittest.TestCase):
 
     def test_requires_provider_api_keys(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
+            # OPENCODE key is optional (blank => headless mode), but Gemini is still required.
             with self.assertRaisesRegex(ValueError, "GEMINI_API_KEY is required"):
                 ensure_provider_api_keys(
-                    temporary_directory,
-                    lambda _message: "",
+                    Path(temporary_directory),
+                    prompt=lambda _: "",
+                    validator=lambda *_args: None,
                 )
+
+    def test_blank_opencode_key_selects_headless_mode(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_dir = Path(temporary_directory)
+            values = iter(["", "gemini-key", "freebuff-key"])
+            ensure_provider_api_keys(
+                config_dir,
+                lambda _message: next(values),
+                lambda *_args: None,
+            )
+            env_text = (config_dir / "gateway.env").read_text()
+            self.assertIn("OPENCODE_API_KEY=", env_text)
+            self.assertIn("GEMINI_API_KEY=gemini-key", env_text)
 
     def test_removes_existing_gateway_client_key(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -381,9 +358,13 @@ class DeployTests(unittest.TestCase):
                             side_effect=provision_freebuff_key,
                         ):
                             with mock.patch("deploy.validate_provider_api_key"):
+                                def fake_prompt(message):
+                                    if "OpenCode" in message:
+                                        return "test-opencode-key"
+                                    return "test-gemini-key"
                                 with mock.patch(
                                     "deploy.getpass.getpass",
-                                    side_effect=["test-gemini-key"],
+                                    side_effect=fake_prompt,
                                 ) as prompt:
                                     with mock.patch(
                                         "deploy.subprocess.run",
@@ -405,12 +386,17 @@ class DeployTests(unittest.TestCase):
                                     with contextlib.redirect_stdout(output):
                                         self.assertEqual(deploy.main(), 0)
 
-                                self.assertEqual(prompt.call_count, 1)
+                                self.assertEqual(prompt.call_count, 2)
 
             self.assertEqual(output.getvalue(), "")
+            gateway_env = (config_dir / "gateway.env").read_text()
+            self.assertIn(
+                "OPENCODE_API_KEY=test-opencode-key",
+                gateway_env,
+            )
             self.assertIn(
                 "GEMINI_API_KEY=test-gemini-key",
-                (config_dir / "gateway.env").read_text(),
+                gateway_env,
             )
             self.assertNotIn(
                 "FALLBACK_API_KEY=",
@@ -455,8 +441,9 @@ class DeployTests(unittest.TestCase):
                         with mock.patch("deploy.prepare_freebuff_for_key_setup"):
                             with mock.patch("deploy.validate_provider_api_key", side_effect=validate):
                                 with mock.patch("deploy.ensure_freebuff_gateway_api_key", side_effect=reprovision):
-                                    with mock.patch("deploy.subprocess.run", return_value=subprocess.CompletedProcess([], 0)):
-                                        self.assertEqual(deploy.main(), 0)
+                                    with mock.patch("deploy.getpass.getpass", side_effect=["test-opencode-key"]):
+                                        with mock.patch("deploy.subprocess.run", return_value=subprocess.CompletedProcess([], 0)):
+                                            self.assertEqual(deploy.main(), 0)
 
             self.assertEqual(reprovisioned, [config_dir])
             self.assertIn("FREEBUFF_API_KEY=fresh-freebuff-key", (config_dir / "gateway.env").read_text())
