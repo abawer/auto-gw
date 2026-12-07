@@ -1,5 +1,6 @@
 {
   "models": [
-    "nemotron"
+    "nemotron",
+    "lfm-3-1.7b"
   ]
 }

@@ -20,12 +20,14 @@ flowchart LR
     GWEB["Gemini web proxy :8085"]
     G4F["g4f :1337"]
     FREE["Freebuff :8787"]
+    KILO["Kilo free models<br/>keyless"]
   end
 
   PI -->|"auto"| GW
   OC -->|"fallback/auto"| GW
   BL -. read-only policy .-> GW
   GW -->|"OpenCode model candidates"| ZEN["OpenCode inference API"]
+  GW -->|"fallback"| KILO
   GW -->|"fallback"| GEM
   GW --> GWEB
   GW --> G4F
@@ -38,12 +40,17 @@ The gateway exposes `GET /v1/models` and `POST /v1/chat/completions` on
 `<server-host>:8790`. It advertises only `auto`, then tries providers in order:
 
 1. Each model in the server's `OPENCODE_MODELS`, after model-family blacklist filtering.
-2. Google Gemini native API.
-3. Gemini web proxy.
-4. g4f.
-5. Freebuff.
+2. Kilo free models discovered from Kilo's public `/models` catalog, after
+   blacklist filtering. Opaque auto-routers (`kilo-auto/*`, `openrouter/*`) and
+   tools-only models are skipped so a filtered weak model cannot be served.
+3. Google Gemini native API.
+4. Gemini web proxy.
+5. g4f.
+6. Freebuff.
 
-The server blacklist excludes model IDs containing `nemotron`. OpenCode quota,
+The server blacklist excludes model IDs containing `nemotron`; entries are
+case-insensitive substrings applied to both OpenCode model IDs and Kilo catalog
+IDs, so entries like `nvidia/nemotron` or `lfm-3-1.7b` also work. OpenCode quota,
 unavailable-model, and payment errors are retryable, so the gateway continues
 to the next candidate/provider. The gateway sets `reasoning_effort` to at least
 `medium` on forwarded requests (preserving higher client values such as `high`).
@@ -53,6 +60,14 @@ provider fallbacks) and restores them when Pi/OpenCode omit signatures on
 follow-up turns, falling back to Google's documented
 `skip_thought_signature_validator` marker when no cached signature exists.
 Existing signatures are preserved.
+
+Kilo access is keyless by default and is shared by all clients behind the
+gateway, subject to Kilo's anonymous limit of 200 requests per hour per IP. Set
+`KILO_API_KEY` to a free Kilo account key to raise that limit; free models stay
+free. The catalog is fetched once at startup, so restart or redeploy to pick up
+model changes. Use `KILO_MODELS` for a fixed model list, or `KILO_ENABLED=false`
+to disable Kilo entirely. Free models may log prompts; do not send confidential
+data.
 
 ## Deployment layout
 
@@ -100,13 +115,22 @@ containers:
 
 ```json
 {
-  "models": ["nemotron"]
+  "models": ["nemotron", "lfm-3-1.7b"]
 }
 ```
 
-Each entry in `models` is a case-insensitive substring filter applied to
-OpenCode model IDs. The candidate list remains in `gateway.env` as
-`OPENCODE_MODELS`.
+Each entry in `models` is a case-insensitive substring filter applied to both
+OpenCode model IDs and Kilo catalog IDs, so `nemotron` removes every NVIDIA
+Nemotron variant. The OpenCode candidate list remains in `gateway.env` as
+`OPENCODE_MODELS`. Kilo is configured in the same file:
+
+- `KILO_ENABLED` (default `true`) enables keyless Kilo free models.
+- `KILO_BASE_URL` overrides the default
+  `https://ai-gateway.kilo.ai/api/v1`.
+- `KILO_MODELS` accepts an explicit comma-separated list; leave it empty (or
+  `auto`) to discover free models from the catalog.
+- `KILO_API_KEY` is optional and only raises anonymous rate limits.
+
 Deploy or update the stack on the server from this directory:
 
 ```sh
@@ -132,7 +156,9 @@ proxy together. Freebuff is built automatically from a pinned
 empty-line fix applied; the initial build needs network access to GitHub and to
 download Bun. OpenCode candidates are tried directly against the OpenCode API and
 rely on the client's OpenCode auth headers; if the client has no/invalid
-OpenCode auth, the gateway can still fall back to other providers. Gemini proxy
+OpenCode auth, the gateway can still fall back to other providers. Kilo free
+models are discovered from Kilo's public catalog when the gateway starts, so
+restart the gateway after deploying to refresh them. Gemini proxy
 can start in guest mode; add account cookies later through its admin UI.
 
 The gateway mounts the blacklist read-only.
@@ -158,3 +184,5 @@ This stack uses or builds from these upstream projects:
 - [g4f](https://github.com/xtekky/gpt4free) — `hlohaus789/g4f:latest-slim`.
 - [Freebuff Proxy](https://github.com/HengXin666/freebuff-proxy) — built locally
   from a pinned upstream revision with the documented SSE workaround applied.
+- [Kilo AI Gateway](https://kilo.ai/docs/gateway) — keyless free-model API used
+  as an external fallback provider.

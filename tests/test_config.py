@@ -4,11 +4,52 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from src.config import (
+    configured_blacklist,
     configured_models,
     configured_open_code_models,
     configured_providers,
     read_blacklist,
 )
+
+
+KILO_CATALOG = [
+    {
+        "id": "kilo-auto/free",
+        "isFree": True,
+        "supported_parameters": ["tools", "max_tokens"],
+    },
+    {
+        "id": "nvidia/nemotron-3.5-lightning:free",
+        "isFree": True,
+        "supported_parameters": ["tools", "max_tokens"],
+    },
+    {
+        "id": "particle-ai/particle-1:free",
+        "isFree": True,
+        "supported_parameters": ["tools", "max_tokens"],
+    },
+    {
+        "id": "google/gemma-4-31b-it:free",
+        "isFree": True,
+        "supported_parameters": ["tools", "max_tokens"],
+    },
+    {
+        "id": "scaledown/toolcall:free",
+        "isFree": True,
+        "supported_parameters": ["tools", "tool_choice"],
+    },
+]
+
+
+def _environ(**extra):
+    values = {
+        "OPENCODE_API_KEY": "test-opencode-key",
+        "GEMINI_API_KEY": "test-gemini-key",
+        "FREEBUFF_API_KEY": "test-freebuff-key",
+        "OPENCODE_MODELS": "big-pickle,nemotron-test",
+    }
+    values.update(extra)
+    return values
 
 
 class ConfigTests(unittest.TestCase):
@@ -30,21 +71,24 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "valid model IDs"):
             configured_open_code_models("big-pickle,big-pickle", ["nemotron"])
 
-    def test_orders_open_code_candidates_before_native_and_proxy_providers(self):
-        environ = {
-            "OPENCODE_API_KEY": "test-opencode-key",
-            "GEMINI_API_KEY": "test-gemini-key",
-            "FREEBUFF_API_KEY": "test-freebuff-key",
-            "OPENCODE_MODELS": "big-pickle,nemotron-test",
-        }
+    def test_blacklist_accepts_provider_scoped_entries(self):
+        self.assertEqual(
+            configured_blacklist({"models": ["NVIDIA/Nemotron", "lfm-3-1.7b"]}),
+            {"models": ["nvidia/nemotron", "lfm-3-1.7b"]},
+        )
+
+    def test_orders_open_code_and_kilo_candidates_before_native_and_proxy_providers(self):
         providers = configured_providers(
             {"models": ["nemotron"]},
-            environ,
+            _environ(),
+            kilo_catalog=KILO_CATALOG,
         )
         self.assertEqual(
             [provider["name"] for provider in providers],
             [
                 "opencode-big-pickle",
+                "kilo-particle-ai-particle-1-free",
+                "kilo-google-gemma-4-31b-it-free",
                 "google-native",
                 "gemini-proxy",
                 "g4f",
@@ -58,9 +102,16 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(providers[0]["apiKey"], "test-opencode-key")
         self.assertTrue(providers[0]["forwardOpenCodeSession"])
         self.assertFalse(providers[0]["opencodeHeadless"])
-        self.assertTrue(providers[1]["addMissingGoogleThoughtSignatures"])
+        google = next(p for p in providers if p["name"] == "google-native")
+        self.assertTrue(google["addMissingGoogleThoughtSignatures"])
         self.assertIn(400, providers[0]["retryStatuses"])
         self.assertIn(402, providers[0]["retryStatuses"])
+        kilo = next(p for p in providers if p["name"].startswith("kilo-"))
+        self.assertEqual(kilo["baseUrl"], "https://ai-gateway.kilo.ai/api/v1")
+        self.assertNotIn("apiKey", kilo)
+        self.assertIn(429, kilo["retryStatuses"])
+        self.assertIn(502, kilo["retryStatuses"])
+        self.assertNotIn("forwardClientAuthorization", kilo)
         provider_urls = {
             provider["name"]: provider["baseUrl"]
             for provider in providers
@@ -86,15 +137,65 @@ class ConfigTests(unittest.TestCase):
             "FREEBUFF_API_KEY": "test-freebuff-key",
             "OPENCODE_MODELS": "big-pickle",
         }
-        providers = configured_providers({"models": []}, environ)
+        providers = configured_providers({"models": []}, environ, kilo_catalog=[])
         self.assertTrue(providers[0]["opencodeHeadless"])
         self.assertNotIn("apiKey", providers[0])
 
-    def test_rejects_invalid_gateway_model_lists(self):
+    def test_adds_optional_kilo_api_key(self):
+        providers = configured_providers(
+            {"models": []},
+            _environ(KILO_API_KEY="test-kilo-key"),
+            kilo_catalog=KILO_CATALOG,
+        )
+        kilo = next(p for p in providers if p["name"].startswith("kilo-"))
+        self.assertEqual(kilo["apiKey"], "test-kilo-key")
+
+    def test_kilo_can_be_disabled_or_configured_explicitly(self):
+        disabled = configured_providers(
+            {"models": []},
+            _environ(KILO_ENABLED="false"),
+            kilo_catalog=KILO_CATALOG,
+        )
+        self.assertFalse(any(p["name"].startswith("kilo-") for p in disabled))
+
+        explicit = configured_providers(
+            {"models": ["nemotron"]},
+            _environ(
+                KILO_MODELS=(
+                    "particle-ai/particle-1:free,"
+                    "nvidia/nemotron-3.5-lightning:free"
+                )
+            ),
+            kilo_catalog=KILO_CATALOG,
+        )
+        self.assertEqual(
+            [p["name"] for p in explicit if p["name"].startswith("kilo-")],
+            ["kilo-particle-ai-particle-1-free"],
+        )
+
+    def test_kilo_catalog_failure_does_not_break_other_providers(self):
+        def offline(base_url, timeout):
+            raise RuntimeError("catalog offline")
+
+        providers = configured_providers(
+            {"models": []},
+            _environ(),
+            kilo_catalog=offline,
+        )
+        self.assertFalse(any(p["name"].startswith("kilo-") for p in providers))
+        self.assertIn("google-native", [p["name"] for p in providers])
+
+    def test_rejects_invalid_gateway_and_kilo_model_lists(self):
         for configured in ("", "auto,auto", "bad model", "x" * 129):
             with self.subTest(configured=configured):
                 with self.assertRaisesRegex(ValueError, "unique model IDs"):
                     configured_models(configured)
+        with self.assertRaisesRegex(ValueError, "KILO_MODELS"):
+            configured_providers(
+                {"models": []},
+                _environ(KILO_MODELS="bad model"),
+                kilo_catalog=KILO_CATALOG,
+            )
 
 
 if __name__ == "__main__":

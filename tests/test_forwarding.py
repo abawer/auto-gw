@@ -361,5 +361,59 @@ class ForwardingTests(GatewayTestCase):
         self.assertEqual(backup.calls, [])
 
 
+    def test_keyless_kilo_provider_does_not_forward_client_authorization(self):
+        upstream_url, upstream = self.start_upstream(
+            lambda payload: {"status": 200, "body": b"ok"}
+        )
+        _, gateway_url = self.start_gateway([
+            {
+                "name": "kilo-particle",
+                "baseUrl": upstream_url + "/v1",
+                "model": "particle-ai/particle-1:free",
+            },
+        ])
+
+        status, _, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+            extra_headers={"Authorization": "Bearer unused"},
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"ok")
+        self.assertEqual(
+            upstream.calls[0][1]["model"],
+            "particle-ai/particle-1:free",
+        )
+        headers = {key.lower(): value for key, value in upstream.calls[0][2].items()}
+        self.assertNotIn("authorization", headers)
+
+    def test_kilo_provider_with_api_key_uses_the_server_key(self):
+        upstream_url, upstream = self.start_upstream(
+            lambda payload: {"status": 200, "body": b"ok"}
+        )
+        _, gateway_url = self.start_gateway([
+            {
+                "name": "kilo-particle",
+                "baseUrl": upstream_url + "/v1",
+                "model": "particle-ai/particle-1:free",
+                "apiKey": "kilo-server-key",
+            },
+        ])
+
+        status, _, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+            extra_headers={"Authorization": "Bearer unused"},
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"ok")
+        headers = {key.lower(): value for key, value in upstream.calls[0][2].items()}
+        self.assertEqual(headers.get("authorization"), "Bearer kilo-server-key")
+
+
 if __name__ == "__main__":
     unittest.main()

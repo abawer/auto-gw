@@ -1,8 +1,18 @@
 import json
 import os
+import re
+
+from .kilo_catalog import (
+    DEFAULT_KILO_BASE_URL,
+    ROUTER_PREFIXES,
+    discover_kilo_free_models,
+)
 
 BLACKLIST_PATH = "/config/blacklist.json"
 DEFAULT_OPEN_CODE_BASE_URL = "https://opencode.ai/inference/openai/v1"
+KILO_RETRY_STATUSES = [400, 401, 402, 403, 404, 429, 500, 502, 503, 504]
+KILO_DISABLED_VALUES = {"0", "false", "no", "off"}
+KILO_SLUG_SEPARATOR_PATTERN = re.compile(r"[^a-z0-9]+")
 
 
 def _valid_model(value, separators):
@@ -54,7 +64,7 @@ def _valid_blacklist_entry(entry):
     return (
         isinstance(entry, str)
         and len(entry) <= 128
-        and _valid_model(entry, "._:-")
+        and _valid_model(entry, "._:-/")
     )
 
 
@@ -72,6 +82,69 @@ def configured_blacklist(value):
 def read_blacklist(path=BLACKLIST_PATH):
     with open(path, encoding="utf-8") as blacklist_file:
         return configured_blacklist(json.load(blacklist_file))
+
+
+def _kilo_enabled(environ):
+    configured = environ.get("KILO_ENABLED")
+    if configured is None or not configured.strip():
+        return True
+    return configured.strip().lower() not in KILO_DISABLED_VALUES
+
+
+def _kilo_slug(model):
+    slug = KILO_SLUG_SEPARATOR_PATTERN.sub("-", model.lower()).strip("-")
+    return slug or "model"
+
+
+def _configured_kilo_models(environ, exclusions, kilo_catalog=None):
+    configured = environ.get("KILO_MODELS", "").strip()
+    lowered_exclusions = _exclusions(exclusions)
+    if configured and configured.lower() != "auto":
+        models = [value.strip() for value in configured.split(",") if value.strip()]
+        error = "KILO_MODELS must be a comma-separated list of unique model IDs"
+        if not models or len(set(models)) != len(models):
+            raise ValueError(error)
+        if any(not _valid_model(model, "._:/-") for model in models):
+            raise ValueError(error)
+        return [
+            model
+            for model in models
+            if not any(model.lower().startswith(prefix) for prefix in ROUTER_PREFIXES)
+            and not any(exclusion in model.lower() for exclusion in lowered_exclusions)
+        ]
+
+    base_url = environ.get("KILO_BASE_URL", DEFAULT_KILO_BASE_URL).strip() or DEFAULT_KILO_BASE_URL
+    try:
+        return discover_kilo_free_models(
+            base_url=base_url,
+            exclusions=lowered_exclusions,
+            catalog=kilo_catalog,
+        )
+    except RuntimeError as error:
+        print(f"[fallback] skipping Kilo models: {error}", flush=True)
+        return []
+
+
+def _kilo_provider(base_url, model, api_key):
+    provider = {
+        "name": f"kilo-{_kilo_slug(model)}",
+        "baseUrl": base_url,
+        "model": model,
+        "retryStatuses": list(KILO_RETRY_STATUSES),
+        "retryOnNetworkError": True,
+    }
+    if api_key:
+        provider["apiKey"] = api_key
+    return provider
+
+
+def _kilo_providers(environ, exclusions, kilo_catalog=None):
+    if not _kilo_enabled(environ):
+        return []
+    base_url = environ.get("KILO_BASE_URL", DEFAULT_KILO_BASE_URL).strip() or DEFAULT_KILO_BASE_URL
+    api_key = (environ.get("KILO_API_KEY") or "").strip() or None
+    models = _configured_kilo_models(environ, exclusions, kilo_catalog=kilo_catalog)
+    return [_kilo_provider(base_url, model, api_key) for model in models]
 
 
 def _provider_credentials(environ):
@@ -152,8 +225,9 @@ def _freebuff_provider(freebuff_api_key):
     }
 
 
-def _static_providers(credentials):
+def _static_providers(credentials, environ, exclusions, kilo_catalog=None):
     return [
+        *_kilo_providers(environ, exclusions, kilo_catalog=kilo_catalog),
         _google_provider(credentials["gemini"]),
         _gemini_proxy_provider(),
         _g4f_provider(),
@@ -161,7 +235,7 @@ def _static_providers(credentials):
     ]
 
 
-def configured_providers(blacklist=None, environ=None):
+def configured_providers(blacklist=None, environ=None, kilo_catalog=None):
     environ = os.environ if environ is None else environ
     blacklist = read_blacklist() if blacklist is None else configured_blacklist(blacklist)
     credentials = _provider_credentials(environ)
@@ -170,5 +244,12 @@ def configured_providers(blacklist=None, environ=None):
         blacklist["models"],
         environ.get("OPENCODE_API_KEY"),
     )
-    providers.extend(_static_providers(credentials))
+    providers.extend(
+        _static_providers(
+            credentials,
+            environ,
+            blacklist["models"],
+            kilo_catalog=kilo_catalog,
+        )
+    )
     return providers
