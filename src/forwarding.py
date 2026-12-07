@@ -153,8 +153,17 @@ class _ForwardContext:
         if result["kind"] == "retry":
             self._note_retry(result)
             return False
+        self._log_served(adapter, result)
         self.relay(index, result)
         return True
+
+    def _log_served(self, adapter, result):
+        mode = "stream" if self.payload.get("stream") else "buffered"
+        print(
+            f"[gateway] served by {adapter.name} ({adapter.model}) "
+            f"status={result['status']} mode={mode}",
+            flush=True,
+        )
 
     def _note_retry(self, result):
         self.last_retryable = result

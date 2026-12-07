@@ -2,6 +2,7 @@ import json
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 from urllib.request import Request, urlopen
 
 from tests.gateway_support import GatewayTestCase, UpstreamHandler
@@ -413,6 +414,40 @@ class ForwardingTests(GatewayTestCase):
         self.assertEqual(body, b"ok")
         headers = {key.lower(): value for key, value in upstream.calls[0][2].items()}
         self.assertEqual(headers.get("authorization"), "Bearer kilo-server-key")
+
+    def test_logs_the_provider_and_model_that_served_the_request(self):
+        upstream_url, _ = self.start_upstream(
+            lambda payload: {"status": 200, "body": b"ok"}
+        )
+        _, gateway_url = self.start_gateway([
+            {
+                "name": "kilo-test-model",
+                "baseUrl": upstream_url + "/v1",
+                "model": "vendor/test-model:free",
+            },
+        ])
+
+        printed = []
+        with mock.patch(
+            "builtins.print",
+            side_effect=lambda *args, **_kwargs: printed.append(" ".join(map(str, args))),
+        ):
+            status, _, body = self.request(
+                gateway_url + "/v1",
+                "/chat/completions",
+                {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+            )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"ok")
+        self.assertTrue(
+            any(
+                "served by kilo-test-model (vendor/test-model:free) "
+                "status=200 mode=buffered" in line
+                for line in printed
+            ),
+            printed,
+        )
 
 
 if __name__ == "__main__":

@@ -69,6 +69,23 @@ model changes. Use `KILO_MODELS` for a fixed model list, or `KILO_ENABLED=false`
 to disable Kilo entirely. Free models may log prompts; do not send confidential
 data.
 
+### Which model served a request?
+
+Pi and OpenCode only show the requested `fallback/auto`. The gateway reports
+the resolved provider and upstream model in two places:
+
+- The response header `X-Fallback-Provider` (for example
+  `kilo-stealth-tinsel-alpha`) and the upstream `model` field in the response
+  body.
+- One log line per served request:
+
+```sh
+docker logs -f model-fallback-gateway | grep 'served by'
+# [gateway] served by kilo-stealth-tinsel-alpha (stealth/tinsel-alpha) status=200 mode=stream
+```
+
+`mode=stream` marks streamed responses; `mode=buffered` marks buffered ones.
+
 ## Deployment layout
 
 - **Client:** Pi and OpenCode each have a thin provider config pointing to the
