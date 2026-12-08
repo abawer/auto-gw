@@ -25,6 +25,8 @@ from .thought_signatures import (
     request_session_key,
 )
 
+STREAM_READ_TIMEOUT_SECONDS = 60
+
 
 def _header(headers, name):
     return headers.get(name) if hasattr(headers, "get") else None
@@ -182,7 +184,7 @@ class ProviderAdapter:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("Fallback request timed out")
-        return urlopen(request, timeout=remaining)
+        return urlopen(request, timeout=min(remaining, STREAM_READ_TIMEOUT_SECONDS))
 
     def _retry_result(self, upstream):
         body = upstream.read()

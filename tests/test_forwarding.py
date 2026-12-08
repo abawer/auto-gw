@@ -449,6 +449,119 @@ class ForwardingTests(GatewayTestCase):
             printed,
         )
 
+    def test_falls_back_when_upstream_times_out_before_response(self):
+        calls = []
+
+        def slow_then_unused(payload):
+            calls.append("slow")
+            import time as _time
+            _time.sleep(2)
+            return {"status": 200, "body": b"slow"}
+
+        def fast(payload):
+            calls.append("fast")
+            return {"status": 200, "body": b"fast"}
+
+        slow_url, _ = self.start_upstream(slow_then_unused)
+        fast_url, fast = self.start_upstream(fast)
+        _, gateway_url = self.start_gateway([
+            {
+                "name": "slow",
+                "baseUrl": slow_url + "/v1",
+                "model": "slow-model",
+                "retryStatuses": [429, 502, 503],
+                "retryOnNetworkError": True,
+            },
+            {
+                "name": "fast",
+                "baseUrl": fast_url + "/v1",
+                "model": "fast-model",
+            },
+        ])
+
+        with mock.patch("src.provider_adapter.STREAM_READ_TIMEOUT_SECONDS", 0.1):
+            status, headers, body = self.request(
+                gateway_url + "/v1",
+                "/chat/completions",
+                {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+            )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"fast")
+        self.assertEqual(headers.get("X-Fallback-Provider"), "fast")
+        self.assertEqual(calls, ["slow", "fast"])
+        self.assertEqual(len(fast.calls), 1)
+
+    def test_midstream_timeout_fails_request_without_fallback_after_commit(self):
+        release = threading.Event()
+
+        class StallSSEHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                chunk = b"data: hello\n\n"
+                self.wfile.write(f"{len(chunk):X}\r\n".encode())
+                self.wfile.write(chunk)
+                self.wfile.write(b"\r\n")
+                self.wfile.flush()
+                release.wait(timeout=5)
+
+            def log_message(self, fmt, *args):
+                pass
+
+        upstream = ThreadingHTTPServer(("127.0.0.1", 0), StallSSEHandler)
+        upstream_url = self.start_server(upstream)
+        backup_url, backup = self.start_upstream(lambda payload: {"status": 200, "body": b"backup"})
+        server, gateway_url = self.start_gateway([
+            {
+                "name": "slow-stream",
+                "baseUrl": upstream_url + "/v1",
+                "model": "slow-model",
+                "retryStatuses": [429, 502, 503],
+                "retryOnNetworkError": True,
+            },
+            {"name": "backup", "baseUrl": backup_url + "/v1", "model": "backup-model"},
+        ])
+
+        try:
+            # Timeout covers the stalled read after response was already committed.
+            with mock.patch("src.provider_adapter.STREAM_READ_TIMEOUT_SECONDS", 0.5):
+                request = Request(
+                    gateway_url + "/v1/chat/completions",
+                    data=json.dumps({"model": "auto", "stream": True, "messages": [{"role": "user", "content": "hi"}]}).encode(),
+                    headers={"Content-Type": "application/json"},
+                )
+                response = urlopen(request, timeout=5)
+                saw_error = False
+                body = b""
+                try:
+                    body = response.read()
+                except Exception as err:
+                    saw_error = True
+                    body = getattr(err, "partial", b"") or body
+                finally:
+                    try:
+                        response.close()
+                    except Exception:
+                        pass
+        finally:
+            release.set()
+
+        # Case #2: response already committed to client -> no fallback to backup.
+        self.assertNotIn(b"backup", body)
+        self.assertEqual(backup.calls, [])
+        # Client sees a broken/incomplete response (connection aborted/EOF) and never
+        # a clean replay from backup.
+        self.assertTrue(saw_error or b"data: hello" in body)
+        # The stalled provider must not be promoted as a successful front provider.
+        self.assertEqual(server.provider_snapshot()[0].name, "slow-stream")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -176,9 +176,10 @@ class _ForwardContext:
     def relay(self, index, result):
         if "body" in result and "upstream" not in result:
             self._send_buffered(result)
+            completed = True
         else:
-            self._relay_stream(result)
-        if 200 <= result["status"] < 300:
+            completed = self._relay_stream(result)
+        if completed and 200 <= result["status"] < 300:
             self.server.promote_provider(index)
 
     def _send_buffered(self, result):
@@ -199,15 +200,22 @@ class _ForwardContext:
         upstream = result["upstream"]
         capture = result.get("capture")
         status = result["status"]
+        response_started = False
+        completed = False
         try:
             self._start_stream(status, result["headers"], result["provider"])
+            response_started = True
             if status not in (204, 304):
                 self._pump_stream(upstream, capture)
-        except (BrokenPipeError, ConnectionResetError, TimeoutError, http.client.HTTPException):
+            completed = True
+        except (BrokenPipeError, ConnectionResetError, http.client.HTTPException):
             pass
+        except TimeoutError:
+            self._handle_stream_timeout(response_started, result["provider"])
         finally:
             upstream.close()
             self._store_captured(capture, result.get("session_key"))
+        return completed
 
     def _start_stream(self, status, headers, provider):
         self.handler.send_response(status)
@@ -227,8 +235,23 @@ class _ForwardContext:
             if capture is not None:
                 capture.feed(chunk)
             write_chunk(self.handler, chunk)
+        self._finish_chunked()
+
+    def _finish_chunked(self):
         self.handler.wfile.write(b"0\r\n\r\n")
         self.handler.wfile.flush()
+
+    def _handle_stream_timeout(self, response_started, provider):
+        if not response_started:
+            return
+        print(
+            f"[gateway] upstream stream timed out after response commit: {provider}",
+            flush=True,
+        )
+        # Case #2: response already committed to client; fail the request by
+        # closing the connection (incomplete chunked stream) rather than falling
+        # back or pretending success.
+        self.handler.close_connection = True
 
     def _store_captured(self, capture, session_key):
         if capture is None:
