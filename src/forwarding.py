@@ -6,6 +6,7 @@ import uuid
 from .gateway_errors import GatewayRequestError
 from .headless_runner import DEFAULT_HEADLESS_BUDGET_SECONDS
 from .thought_signatures import request_session_key
+from .tool_call_repair import repair_openai_response_body, repair_sse_body
 
 MAX_BODY_BYTES = 20 * 1024 * 1024
 RESPONSE_HEADERS = ("Content-Type", "Cache-Control", "Retry-After", "X-Request-Id")
@@ -154,7 +155,21 @@ class _ForwardContext:
             self._note_retry(result)
             return False
         self._log_served(adapter, result)
-        self.relay(index, result)
+        try:
+            completed = self.relay(index, result)
+        except TimeoutError:
+            # Pre-response-commit timeout during relay (e.g. while buffering for
+            # tool-call repair). No bytes sent to client, so fallback is safe.
+            self._note_retry({
+                "provider": result["provider"],
+                "status": 502,
+                "headers": {},
+                "body": b"",
+                "network_error": True,
+            })
+            return False
+        if completed and 200 <= result["status"] < 300:
+            self.server.promote_provider(index)
         return True
 
     def _log_served(self, adapter, result):
@@ -176,14 +191,15 @@ class _ForwardContext:
     def relay(self, index, result):
         if "body" in result and "upstream" not in result:
             self._send_buffered(result)
-            completed = True
-        else:
-            completed = self._relay_stream(result)
-        if completed and 200 <= result["status"] < 300:
-            self.server.promote_provider(index)
+            return True
+        return self._relay_stream(result)
 
     def _send_buffered(self, result):
         body = result.get("body") or b""
+        repaired, changed = repair_openai_response_body(body)
+        if changed:
+            body = repaired
+            print(f"[gateway] repaired textual tool_call response from {result['provider']}", flush=True)
         self.handler.send_response(result["status"])
         self._send_headers(result["headers"], result["provider"], buffered=len(body))
         self.handler.end_headers()
@@ -203,6 +219,19 @@ class _ForwardContext:
         response_started = False
         completed = False
         try:
+            if self._should_buffer_for_tool_repair(result):
+                body = self._read_upstream_body(upstream, capture)
+                repaired, changed = repair_sse_body(body)
+                if changed:
+                    body = repaired
+                    print(f"[gateway] repaired textual tool_call stream from {result['provider']}", flush=True)
+                self._send_buffered({
+                    "status": status,
+                    "headers": result["headers"],
+                    "provider": result["provider"],
+                    "body": body,
+                })
+                return True
             self._start_stream(status, result["headers"], result["provider"])
             response_started = True
             if status not in (204, 304):
@@ -211,6 +240,8 @@ class _ForwardContext:
         except (BrokenPipeError, ConnectionResetError, http.client.HTTPException):
             pass
         except TimeoutError:
+            if not response_started:
+                raise
             self._handle_stream_timeout(response_started, result["provider"])
         finally:
             upstream.close()
@@ -225,6 +256,32 @@ class _ForwardContext:
             self.handler.send_header("Transfer-Encoding", "chunked")
         self.handler.end_headers()
         self.handler.close_connection = True
+
+    def _should_buffer_for_tool_repair(self, result):
+        headers = result.get("headers") or {}
+        content_type = headers.get("Content-Type") or headers.get("content-type") or ""
+        if "text/event-stream" not in content_type.lower():
+            return False
+        # Buffer tool-related streams so malformed textual tool calls can be
+        # converted into proper OpenAI tool_calls before reaching the client.
+        if self.payload.get("tools"):
+            return True
+        messages = self.payload.get("messages")
+        if not isinstance(messages, list):
+            return False
+        return any(isinstance(message, dict) and message.get("role") == "tool" for message in messages)
+
+    def _read_upstream_body(self, upstream, capture):
+        chunks = []
+        read_chunk = getattr(upstream, "read1", upstream.read)
+        while True:
+            chunk = read_chunk(64 * 1024)
+            if not chunk:
+                break
+            if capture is not None:
+                capture.feed(chunk)
+            chunks.append(chunk)
+        return b"".join(chunks)
 
     def _pump_stream(self, upstream, capture):
         read_chunk = getattr(upstream, "read1", upstream.read)

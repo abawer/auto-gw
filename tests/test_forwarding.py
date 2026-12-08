@@ -562,6 +562,40 @@ class ForwardingTests(GatewayTestCase):
         # The stalled provider must not be promoted as a successful front provider.
         self.assertEqual(server.provider_snapshot()[0].name, "slow-stream")
 
+    def test_repairs_textual_tool_call_stream_into_openai_tool_calls(self):
+        upstream_url, _ = self.start_upstream(
+            lambda payload: {
+                "status": 200,
+                "headers": {"Content-Type": "text/event-stream"},
+                "body": (
+                    b'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"```tool_call\\n{\\"name\\":\\"write\\",\\"arguments\\":{\\"path\\":\\"/tmp/a.txt\\",\\"content\\":\\"hi\\"}}\\n```"},"finish_reason":null}]}\n\n'
+                    b'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
+                    b'data: [DONE]\n\n'
+                ),
+            }
+        )
+        _, gateway_url = self.start_gateway([
+            {"name": "gemini-proxy", "baseUrl": upstream_url + "/v1", "model": "gemini-auto"},
+        ])
+
+        status, headers, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {
+                "model": "auto",
+                "stream": True,
+                "tools": [{"type": "function", "function": {"name": "write", "parameters": {"type": "object"}}}],
+                "messages": [{"role": "user", "content": "write file"}],
+            },
+        )
+
+        self.assertEqual(status, 200)
+        text = body.decode()
+        self.assertIn('"tool_calls"', text)
+        self.assertIn('"name":"write"', text)
+        self.assertIn('"finish_reason":"tool_calls"', text)
+        self.assertNotIn('```tool_call', text)
+
 
 if __name__ == "__main__":
     unittest.main()
