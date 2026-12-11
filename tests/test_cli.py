@@ -1,4 +1,5 @@
 import io
+import json
 import unittest
 from unittest import mock
 
@@ -130,6 +131,33 @@ class CliTests(unittest.TestCase):
         out = stdout.getvalue()
         self.assertEqual(rc, 1)
         self.assertIn("FAIL", out)
+
+    def test_stats_prints_sorted_proxy_models(self):
+        stdout = io.StringIO()
+        payload = {
+            "started_at": "2026-01-01T00:00:00Z",
+            "last_used_at": "2026-01-01T00:03:00Z",
+            "totals": {"total": 2, "succeeded": 2, "failed": 0},
+            "proxies": {
+                "opencode": [
+                    {"model": "big-pickle", "last_used_at": "2026-01-01T00:03:00Z", "requests": {"total": 1, "succeeded": 1, "failed": 0}},
+                ],
+                "kilo": [
+                    {"model": "stealth/tinsel-alpha", "last_used_at": "2026-01-01T00:02:00Z", "requests": {"total": 1, "succeeded": 1, "failed": 0}},
+                ],
+            },
+        }
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps(payload).encode()
+        with mock.patch("src.management._http_status", return_value=(200, None)):
+            with mock.patch("src.management.urlopen", return_value=response):
+                rc = cli.main(["stats"], stdout=stdout)
+
+        out = stdout.getvalue()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("[opencode]", out)
+        self.assertIn("big-pickle", out)
+        self.assertLess(out.index("[opencode]"), out.index("[kilo]"))
 
     def test_purge_aborts_without_changes_on_decline(self):
         import tempfile

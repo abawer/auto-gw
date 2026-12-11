@@ -3,6 +3,7 @@ import threading
 from http.server import ThreadingHTTPServer
 
 from .gateway_handler import GatewayHandler
+from .gateway_stats import GatewayStats
 from .headless_runner import DEFAULT_HEADLESS_BUDGET_SECONDS
 from .provider_adapter import ProviderAdapter
 from .thought_signatures import get_signature_cache
@@ -12,15 +13,15 @@ class FallbackServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address, providers, models=None, signature_cache=None,
-                 headless_budget_seconds=None):
+    def __init__(self, address, providers, models=None):
         self._validate(providers, models)
         self.providers_lock = threading.Lock()
-        cache = get_signature_cache() if signature_cache is None else signature_cache
+        cache = get_signature_cache()
         self.signature_cache = cache
-        self.headless_budget_seconds = self._budget(headless_budget_seconds)
+        self.headless_budget_seconds = self._budget(None)
         self.providers = [ProviderAdapter(p, signature_cache=cache) for p in providers]
         self.models = ["auto"] if models is None else models
+        self.stats = GatewayStats(providers=self.providers)
         super().__init__(address, GatewayHandler)
 
     @staticmethod

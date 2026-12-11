@@ -115,8 +115,8 @@ class FallbackServerTests(GatewayTestCase):
                         "model": "gemini-3.5-flash-lite",
                     },
                 ],
-                headless_budget_seconds=0.2,
             )
+            server.headless_budget_seconds = 0.2
             gateway_url = self.start_server(server)
             started = time.monotonic()
             status, headers, body = self.request(

@@ -263,6 +263,56 @@ def cmd_check(args, run=None, stdout=None):
     return 1
 
 
+def cmd_stats(args, run=None, stdout=None):
+    stdout = sys.stdout if stdout is None else stdout
+    host = _docker_host()
+    url = f"http://{host}:8790/stats"
+    status, err = _http_status(url)
+    if status != 200:
+        detail = err if err else f"HTTP {status}"
+        print(f"FAIL  stats: {url} ({detail})", file=stdout)
+        return 1
+    try:
+        with urlopen(url, timeout=5) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except Exception as error:
+        print(f"FAIL  stats: {url} ({error})", file=stdout)
+        return 1
+
+    print(f"== gateway stats ({url}) ==", file=stdout)
+    print(f"started_at: {payload.get('started_at')}", file=stdout)
+    print(f"last_used_at: {payload.get('last_used_at')}", file=stdout)
+    totals = payload.get("totals") or {}
+    print(
+        "totals: "
+        f"total={totals.get('total', 0)} "
+        f"succeeded={totals.get('succeeded', 0)} "
+        f"failed={totals.get('failed', 0)}",
+        file=stdout,
+    )
+    proxies = payload.get("proxies") or {}
+    if not proxies:
+        print("proxies: (none)", file=stdout)
+        return 0
+    for provider, models in proxies.items():
+        print(f"[{provider}]", file=stdout)
+        if not models:
+            print("  (no models)", file=stdout)
+            continue
+        for model in models:
+            req = model.get("requests") or {}
+            print(
+                "  - "
+                f"{model.get('model')}: "
+                f"last_used_at={model.get('last_used_at')} "
+                f"total={req.get('total', 0)} "
+                f"succeeded={req.get('succeeded', 0)} "
+                f"failed={req.get('failed', 0)}",
+                file=stdout,
+            )
+    return 0
+
+
 def cmd_logs(args, run=None):
     run = _run if run is None else run
     cwd = project_dir()
@@ -390,6 +440,9 @@ def build_parser():
     logs.add_argument("-n", "--tail", help="Number of lines to show from the end of logs.")
     logs.set_defaults(func=cmd_logs)
 
+    stats = sub.add_parser("stats", help="Show gateway usage stats.")
+    stats.set_defaults(func=cmd_stats)
+
     purge = sub.add_parser(
         "purge",
         help="Stop/remove services and delete configs in the installation folder (asks for confirmation).",
@@ -406,6 +459,8 @@ def main(argv=None, run=None, stdin=None, stdout=None, deploy_main=None, home_di
     if args.command == "deploy":
         return args.func(args, run=run, stdin=stdin, stdout=stdout, deploy_main=deploy_main)
     if args.command == "check":
+        return args.func(args, run=run, stdout=stdout)
+    if args.command == "stats":
         return args.func(args, run=run, stdout=stdout)
     if args.command == "purge":
         return args.func(args, run=run, stdin=stdin, stdout=stdout, home_dir=home_dir)

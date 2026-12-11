@@ -144,6 +144,9 @@ class _ForwardContext:
         attempt_deadline = self.attempt_deadline(index, adapter)
         if attempt_deadline is None:
             return False
+        stats = getattr(self.server, "stats", None)
+        if stats is not None:
+            stats.record_attempt(adapter.name, adapter.model)
         result = adapter.execute(
             self.payload,
             self.handler.headers,
@@ -152,6 +155,8 @@ class _ForwardContext:
             session_key=self.session_key,
         )
         if result["kind"] == "retry":
+            if stats is not None:
+                stats.record_failure(adapter.name, adapter.model)
             self._note_retry(result)
             return False
         self._log_served(adapter, result)
@@ -160,6 +165,8 @@ class _ForwardContext:
         except TimeoutError:
             # Pre-response-commit timeout during relay (e.g. while buffering for
             # tool-call repair). No bytes sent to client, so fallback is safe.
+            if stats is not None:
+                stats.record_failure(adapter.name, adapter.model)
             self._note_retry({
                 "provider": result["provider"],
                 "status": 502,
@@ -168,8 +175,14 @@ class _ForwardContext:
                 "network_error": True,
             })
             return False
-        if completed and 200 <= result["status"] < 300:
-            self.server.promote_provider(index)
+        if 200 <= result["status"] < 300:
+            if stats is not None:
+                stats.record_success(adapter.name, adapter.model)
+            if completed:
+                self.server.promote_provider(index)
+        elif stats is not None:
+            # Response was relayed but not a clean success.
+            stats.record_failure(adapter.name, adapter.model)
         return True
 
     def _log_served(self, adapter, result):

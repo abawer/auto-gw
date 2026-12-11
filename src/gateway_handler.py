@@ -17,6 +17,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if path == "/v1/models":
             self._models()
             return
+        if path == "/stats":
+            self._stats()
+            return
         self._not_found()
 
     def _healthz(self):
@@ -34,6 +37,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 for model in self.server.models
             ],
         })
+
+    def _stats(self):
+        send_json(self, 200, self.server.stats.snapshot())
 
     def do_POST(self):
         if urlsplit(self.path).path != "/v1/chat/completions":
