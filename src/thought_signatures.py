@@ -46,6 +46,12 @@ def _valid_signature(call_id, signature):
 class ThoughtSignatureCache:
     """Thread-safe, bounded, session-scoped cache of Google thought signatures."""
 
+    @classmethod
+    def from_config(cls, config):
+        if config.get("addMissingGoogleThoughtSignatures"):
+            return cls()
+        return None
+
     def __init__(self, max_sessions=64, max_signatures_per_session=256, ttl_seconds=3600):
         self.max_sessions = max_sessions
         self.max_signatures_per_session = max_signatures_per_session
@@ -95,6 +101,22 @@ class ThoughtSignatureCache:
             while len(self._sessions) > self.max_sessions:
                 self._sessions.popitem(last=False)
 
+    def fill_missing(self, payload, session_key):
+        messages = payload.get("messages")
+        if not isinstance(messages, list):
+            return False
+        cached = self.get_session_signatures(session_key)
+        copied = list(messages)
+        used_cached = False
+        for index, message in enumerate(messages):
+            if not isinstance(message, dict) or message.get("role") != "assistant":
+                continue
+            updated, from_cache = _fill_message_signatures(message, cached)
+            copied[index] = updated
+            used_cached = used_cached or from_cache
+        payload["messages"] = copied
+        return used_cached
+
     def _session_entry(self, session_key, now):
         entry = self._sessions.get(session_key)
         if entry is None:
@@ -115,21 +137,6 @@ class ThoughtSignatureCache:
                 session_sigs.popitem(last=False)
 
 
-_SIGNATURE_CACHE = ThoughtSignatureCache()
-_SIGNATURE_CACHE_LOCK = threading.Lock()
-
-
-def get_signature_cache():
-    """Return the process-wide singleton signature cache."""
-    return _SIGNATURE_CACHE
-
-
-def reset_signature_cache_for_tests():
-    """Test helper: replace the singleton cache with a fresh instance."""
-    global _SIGNATURE_CACHE
-    with _SIGNATURE_CACHE_LOCK:
-        _SIGNATURE_CACHE = ThoughtSignatureCache()
-        return _SIGNATURE_CACHE
 
 
 def has_assistant_history(payload):
@@ -241,17 +248,3 @@ def _updated_message(message, calls):
     return updated
 
 
-def add_missing_google_thought_signatures(payload, cached_signatures=None):
-    messages = payload.get("messages")
-    if not isinstance(messages, list):
-        return False
-    copied = list(messages)
-    used_cached = False
-    for index, message in enumerate(messages):
-        if not isinstance(message, dict) or message.get("role") != "assistant":
-            continue
-        updated, from_cache = _fill_message_signatures(message, cached_signatures)
-        copied[index] = updated
-        used_cached = used_cached or from_cache
-    payload["messages"] = copied
-    return used_cached

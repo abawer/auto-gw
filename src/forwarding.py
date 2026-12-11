@@ -110,6 +110,7 @@ class _ForwardContext:
         self.headless_deadline = None
         self.last_retryable = None
         self.deferred = []
+        self._cooldown_logged = set()
         self.skipped_budget_logged = False
         self.session_id = handler.headers.get("X-OpenCode-Session") or str(uuid.uuid4())
         self.session_key = request_session_key(handler.headers, payload)
@@ -258,7 +259,11 @@ class _ForwardContext:
             self._handle_stream_timeout(response_started, result["provider"])
         finally:
             upstream.close()
-            self._store_captured(capture, result.get("session_key"))
+            self._store_captured(
+                capture,
+                result.get("session_key"),
+                result.get("store_signatures"),
+            )
         return completed
 
     def _start_stream(self, status, headers, provider):
@@ -323,12 +328,12 @@ class _ForwardContext:
         # back or pretending success.
         self.handler.close_connection = True
 
-    def _store_captured(self, capture, session_key):
+    def _store_captured(self, capture, session_key, store_signatures=None):
         if capture is None:
             return
         captured = capture.finalize()
-        if captured:
-            self.server.signature_cache.put(session_key, captured)
+        if captured and store_signatures is not None:
+            store_signatures(session_key, captured)
 
     def retry_deferred(self):
         if self.last_retryable is not None or not self.deferred:
@@ -356,6 +361,13 @@ def forward(handler, server, payload):
     context = _ForwardContext(handler, server, payload)
     for index, adapter in enumerate(context.snapshot):
         if adapter.in_cooldown():
+            if adapter.family not in context._cooldown_logged:
+                print(
+                    f"[fallback] skipping in-cooldown candidates for "
+                    f"provider family {adapter.family} ({adapter.name}/{adapter.model})",
+                    flush=True,
+                )
+                context._cooldown_logged.add(adapter.family)
             context.deferred.append((index, adapter))
             continue
         if context.run_attempt(index, adapter):

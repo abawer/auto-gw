@@ -30,10 +30,7 @@ class GatewayStats:
         for provider in providers or []:
             name = getattr(provider, "name", None) or provider.get("name")
             model = getattr(provider, "model", None) or provider.get("model")
-            self._ensure_entry(name, model)
-
-    def _ensure_entry(self, provider, model):
-        self._entry(provider, model)
+            self._entry(name, model)
 
     def record_attempt(self, provider, model):
         with self._lock:

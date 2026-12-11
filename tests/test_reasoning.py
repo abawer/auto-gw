@@ -36,7 +36,13 @@ class ReasoningGatewayTests(GatewayTestCase):
             lambda payload: {"status": 200, "body": b"ok"}
         )
         server, gateway_url = self.start_gateway([
-            {"name": "first", "baseUrl": first_url + "/v1", "model": "m1", "retryStatuses": [429]},
+            {
+                "name": "first", "baseUrl": first_url + "/v1", "model": "m1",
+                "retryStatuses": [429],
+                # A 429 now cools the provider down; disable it here so this
+                # test isolates reasoning-effort shaping on both providers.
+                "providerCooldownSeconds": 0,
+            },
             {"name": "second", "baseUrl": second_url + "/v1", "model": "m2"},
         ])
         # Keep deterministic order; this test validates payload shaping, not promotion.

@@ -16,16 +16,114 @@ from .headless_runner import (
     parse_opencode_json_output,
     render_prompt_for_headless,
 )
+from .gateway_stats import provider_family
 from .reasoning import ensure_minimum_reasoning_effort
 from .signature_capture import GoogleSignatureCapture
 from .thought_signatures import (
-    add_missing_google_thought_signatures,
-    get_signature_cache,
+    ThoughtSignatureCache,
     has_assistant_history,
     request_session_key,
 )
 
 STREAM_READ_TIMEOUT_SECONDS = 60
+DEFAULT_PROVIDER_COOLDOWN_SECONDS = 60.0
+PROVIDER_COOLDOWN_MARKERS = (
+    "rate limit",
+    "usage limit",
+    "limit reached",
+    "quota",
+    "too many requests",
+)
+
+
+def cooldown_scope(status, body=b"", headless=False):
+    """Classify a retryable failure as provider-wide, model-only, or none.
+
+    Quota/rate-limit/auth failures are scoped to the whole provider family:
+    on free tiers one model hitting 429 means its siblings will too.
+    Model-missing/bad-model failures stay scoped to that single model.
+    """
+    if isinstance(body, (bytes, bytearray)):
+        text = body.decode("utf-8", errors="replace").lower()
+    else:
+        text = str(body or "").lower()
+    if status == 429 or any(marker in text for marker in PROVIDER_COOLDOWN_MARKERS):
+        return "provider"
+    if status in (401, 402, 403):
+        return "provider"
+    if status in (400, 404):
+        return "model"
+    if headless and status >= 500:
+        return "provider"
+    return None
+
+
+class Provider:
+    """Shared state for one provider family (one upstream account/endpoint).
+
+    A provider owns everything that must not be duplicated per model:
+    provider-wide and per-model cooldowns, and the Gemini thought-signature
+    cache. Model candidates (:class:`ProviderAdapter`) delegate to it.
+    """
+
+    def __init__(self, family, cooldown_seconds, signature_cache):
+        self.family = family
+        self.cooldown_seconds = float(cooldown_seconds)
+        self.signature_cache = signature_cache
+        self._lock = threading.Lock()
+        self._provider_cooldown_until = 0.0
+        self._model_cooldown_until = {}
+
+    @classmethod
+    def from_config(cls, config):
+        family = config.get("providerFamily") or provider_family(
+            config.get("name", "provider")
+        )
+        return cls(
+            family,
+            _provider_cooldown_seconds(config, family),
+            ThoughtSignatureCache.from_config(config),
+        )
+
+    def in_cooldown(self, model=None):
+        if self.cooldown_seconds <= 0:
+            return False
+        now = time.monotonic()
+        with self._lock:
+            if now < self._provider_cooldown_until:
+                return True
+            return model is not None and now < self._model_cooldown_until.get(model, 0.0)
+
+    def mark_cooldown(self, scope="provider", model=None):
+        if self.cooldown_seconds <= 0 or scope is None:
+            return
+        until = time.monotonic() + self.cooldown_seconds
+        with self._lock:
+            if scope == "provider":
+                self._provider_cooldown_until = until
+            elif model is not None:
+                self._model_cooldown_until[model] = until
+
+    def clear_cooldown(self, model=None):
+        with self._lock:
+            self._provider_cooldown_until = 0.0
+            if model is not None:
+                self._model_cooldown_until.pop(model, None)
+
+
+def _provider_cooldown_seconds(config, family):
+    configured = config.get("providerCooldownSeconds")
+    if configured is None:
+        configured = config.get("headlessCooldownSeconds")
+    if configured is not None:
+        return float(configured)
+    env_value = os.environ.get("PROVIDER_COOLDOWN_SECONDS")
+    if env_value is not None:
+        return float(env_value)
+    if config.get("opencodeHeadless") or family == "opencode":
+        headless = os.environ.get("OPENCODE_HEADLESS_COOLDOWN_SECONDS")
+        return float(DEFAULT_HEADLESS_COOLDOWN_SECONDS if headless is None else headless)
+    return DEFAULT_PROVIDER_COOLDOWN_SECONDS
 
 
 def _header(headers, name):
@@ -45,22 +143,28 @@ def _retry_response(provider, status, body=b'{"error":"Provider unavailable"}',
 
 
 class ProviderAdapter:
-    """Thin, stateless-per-request adapter around a provider config.
+    """One schedulable model candidate within a provider.
 
-    Configuration is passed at initialization. Session/signature state is delegated
-    to the process-wide singleton cache.
+    Transport/auth/execution config lives here per model, but shared
+    provider state (cooldowns, Gemini signature cache) is delegated to
+    :class:`Provider`, so sibling models under one family share it.
     """
 
-    def __init__(self, config, signature_cache=None):
+    def __init__(self, config, provider=None):
         self.config = dict(config)
+        self.provider = provider if provider is not None else Provider.from_config(self.config)
+        self.family = self.provider.family
         self._load_identity()
         self._load_behavior()
         self._load_headless()
-        self._cooldown_until = 0.0
-        self._cooldown_lock = threading.Lock()
-        self.signature_cache = (
-            get_signature_cache() if signature_cache is None else signature_cache
-        )
+
+    @property
+    def signature_cache(self):
+        return self.provider.signature_cache
+
+    @signature_cache.setter
+    def signature_cache(self, cache):
+        self.provider.signature_cache = cache
 
     def _load_identity(self):
         self.name = self.config.get("name", "provider")
@@ -77,15 +181,12 @@ class ProviderAdapter:
         self.forward_client_authorization = bool(
             self.config.get("forwardClientAuthorization")
         )
-        self.add_missing_google_thought_signatures = bool(
-            self.config.get("addMissingGoogleThoughtSignatures")
-        )
 
     def _load_headless(self):
         self.opencode_headless = bool(self.config.get("opencodeHeadless"))
         self.opencode_command = self.config.get("opencodeCommand", "opencode")
         self.headless_timeout_seconds = self._timeout_setting()
-        self.headless_cooldown_seconds = self._cooldown_setting()
+        self.headless_cooldown_seconds = self.provider.cooldown_seconds
 
     def _timeout_setting(self):
         return float(
@@ -94,27 +195,20 @@ class ProviderAdapter:
             or DEFAULT_HEADLESS_TIMEOUT_SECONDS
         )
 
-    def _cooldown_setting(self):
-        cooldown = self.config.get("headlessCooldownSeconds")
-        if cooldown is None:
-            cooldown = os.environ.get("OPENCODE_HEADLESS_COOLDOWN_SECONDS")
-        return float(DEFAULT_HEADLESS_COOLDOWN_SECONDS if cooldown is None else cooldown)
-
     def in_cooldown(self):
-        if not self.opencode_headless or self.headless_cooldown_seconds <= 0:
-            return False
-        with self._cooldown_lock:
-            return time.monotonic() < self._cooldown_until
+        return self.provider.in_cooldown(self.model)
 
-    def mark_cooldown(self):
-        if not self.opencode_headless or self.headless_cooldown_seconds <= 0:
-            return
-        with self._cooldown_lock:
-            self._cooldown_until = time.monotonic() + self.headless_cooldown_seconds
+    def mark_cooldown(self, scope="provider"):
+        self.provider.mark_cooldown(scope, self.model)
 
     def clear_cooldown(self):
-        with self._cooldown_lock:
-            self._cooldown_until = 0.0
+        self.provider.clear_cooldown(self.model)
+
+    def _apply_cooldown(self, status, body=b"", headless=False):
+        scope = cooldown_scope(status, body, headless=headless)
+        if scope is not None:
+            self.provider.mark_cooldown(scope, self.model)
+        return scope
 
     def _build_body(self, payload, session_key):
         body = dict(payload)
@@ -122,9 +216,8 @@ class ProviderAdapter:
         body["model"] = self.model
         ensure_minimum_reasoning_effort(body)
         used_cached = False
-        if self.add_missing_google_thought_signatures:
-            cached = self.signature_cache.get_session_signatures(session_key)
-            used_cached = add_missing_google_thought_signatures(body, cached)
+        if self.signature_cache is not None:
+            used_cached = self.signature_cache.fill_missing(body, session_key)
         for field in self.omit_body_fields:
             body.pop(field, None)
         return body, used_cached
@@ -150,7 +243,7 @@ class ProviderAdapter:
         session_id = session_id or str(uuid.uuid4())
         if session_key is None:
             session_key = request_session_key(headers, payload)
-        if not has_assistant_history(payload):
+        if self.signature_cache is not None and not has_assistant_history(payload):
             self.signature_cache.flush_session(session_key)
         body, used_cached = self._build_body(payload, session_key)
         if self.opencode_headless:
@@ -167,6 +260,8 @@ class ProviderAdapter:
             if not self.retry_on_network_error:
                 raise
             return _retry_response(self.name, 502, network_error=True)
+        # Transient network/5xx HTTP failures intentionally get no cooldown:
+        # cooldown_scope() returns None for them outside quota/auth signals.
         print(f"[fallback] {self.name} returned HTTP {upstream.status}", flush=True)
         if upstream.status in self.retry_statuses:
             return self._retry_result(upstream)
@@ -189,6 +284,7 @@ class ProviderAdapter:
     def _retry_result(self, upstream):
         body = upstream.read()
         upstream.close()
+        self._apply_cooldown(upstream.status, body)
         return _retry_response(
             self.name,
             upstream.status,
@@ -198,9 +294,11 @@ class ProviderAdapter:
 
     def _success_result(self, upstream, session_key, used_cached):
         status = upstream.status
+        if 200 <= status < 300:
+            self.clear_cooldown()
         self._sync_signature_cache(status, session_key, used_cached)
         capture = None
-        if self.add_missing_google_thought_signatures and 200 <= status < 300:
+        if self.signature_cache is not None and 200 <= status < 300:
             capture = GoogleSignatureCapture(upstream.headers)
         return {
             "kind": "success",
@@ -210,13 +308,19 @@ class ProviderAdapter:
             "upstream": upstream,
             "capture": capture,
             "session_key": session_key,
+            "store_signatures": self.store_captured_signatures,
         }
 
     def _sync_signature_cache(self, status, session_key, used_cached):
-        if not self.add_missing_google_thought_signatures:
+        if self.signature_cache is None:
+            return
+        if status >= 400 and used_cached:
             self.signature_cache.flush_session(session_key)
-        elif status >= 400 and used_cached:
-            self.signature_cache.flush_session(session_key)
+
+    def store_captured_signatures(self, session_key, signatures):
+        if self.signature_cache is None or not signatures:
+            return
+        self.signature_cache.put(session_key, signatures)
 
     def _execute_headless(self, body, session_key, deadline):
         prompt = render_prompt_for_headless(body)
@@ -368,7 +472,7 @@ class ProviderAdapter:
         )
         headers = {"Content-Type": "application/json; charset=utf-8"}
         if status in self.retry_statuses:
-            self.mark_cooldown()
+            self._apply_cooldown(status, combined, headless=True)
             return _retry_response(self.name, status, self._error_body(message), headers)
         return {
             "kind": "success",

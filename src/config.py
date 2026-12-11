@@ -128,6 +128,8 @@ def _configured_kilo_models(environ, exclusions, kilo_catalog=None):
 def _kilo_provider(base_url, model, api_key):
     provider = {
         "name": f"kilo-{_kilo_slug(model)}",
+        "providerFamily": "kilo",
+        "providerCooldownSeconds": 60,
         "baseUrl": base_url,
         "model": model,
         "retryStatuses": list(KILO_RETRY_STATUSES),
@@ -156,6 +158,8 @@ def _provider_credentials(environ):
 def _open_code_provider(base_url, command, model, api_key):
     provider = {
         "name": f"opencode-{model}",
+        "providerFamily": "opencode",
+        "providerCooldownSeconds": 300,
         "baseUrl": base_url,
         "model": model,
         "opencodeHeadless": not bool(api_key),
@@ -179,6 +183,8 @@ def _open_code_providers(environ, exclusions, api_key):
 def _google_provider(gemini_api_key):
     return {
         "name": "google-native",
+        "providerFamily": "google-native",
+        "providerCooldownSeconds": 60,
         "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
         "model": "gemini-3.5-flash-lite",
         "apiKey": gemini_api_key,
@@ -192,6 +198,8 @@ def _google_provider(gemini_api_key):
 def _gemini_proxy_provider():
     return {
         "name": "gemini-proxy",
+        "providerFamily": "gemini-proxy",
+        "providerCooldownSeconds": 60,
         "baseUrl": "http://127.0.0.1:8085/v1",
         "model": "gemini-auto",
         "retryStatuses": [404, 429, 502, 503],
@@ -202,6 +210,8 @@ def _gemini_proxy_provider():
 def _g4f_provider():
     return {
         "name": "g4f",
+        "providerFamily": "g4f",
+        "providerCooldownSeconds": 60,
         "baseUrl": "http://127.0.0.1:1337/v1",
         "model": "gemini-3.8-flash",
         "extraBody": {"provider": "Gemini"},
@@ -213,6 +223,8 @@ def _g4f_provider():
 def _freebuff_provider(freebuff_api_key):
     return {
         "name": "freebuff",
+        "providerFamily": "freebuff",
+        "providerCooldownSeconds": 60,
         "baseUrl": "http://127.0.0.1:8787/v1",
         "model": "Solar-Mini-4.5",
         "apiKey": freebuff_api_key,

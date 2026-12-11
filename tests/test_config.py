@@ -107,6 +107,8 @@ class ConfigTests(unittest.TestCase):
         self.assertIn(400, providers[0]["retryStatuses"])
         self.assertIn(402, providers[0]["retryStatuses"])
         kilo = next(p for p in providers if p["name"].startswith("kilo-"))
+        self.assertEqual(kilo["providerFamily"], "kilo")
+        self.assertEqual(kilo["providerCooldownSeconds"], 60)
         self.assertEqual(kilo["baseUrl"], "https://ai-gateway.kilo.ai/api/v1")
         self.assertNotIn("apiKey", kilo)
         self.assertIn(429, kilo["retryStatuses"])

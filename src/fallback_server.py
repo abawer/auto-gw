@@ -3,10 +3,9 @@ import threading
 from http.server import ThreadingHTTPServer
 
 from .gateway_handler import GatewayHandler
-from .gateway_stats import GatewayStats
+from .gateway_stats import GatewayStats, provider_family
 from .headless_runner import DEFAULT_HEADLESS_BUDGET_SECONDS
-from .provider_adapter import ProviderAdapter
-from .thought_signatures import get_signature_cache
+from .provider_adapter import Provider, ProviderAdapter
 
 
 class FallbackServer(ThreadingHTTPServer):
@@ -16,10 +15,15 @@ class FallbackServer(ThreadingHTTPServer):
     def __init__(self, address, providers, models=None):
         self._validate(providers, models)
         self.providers_lock = threading.Lock()
-        cache = get_signature_cache()
-        self.signature_cache = cache
         self.headless_budget_seconds = self._budget(None)
-        self.providers = [ProviderAdapter(p, signature_cache=cache) for p in providers]
+        # Group model candidates by provider family so siblings share one
+        # Provider (cooldowns, signature cache) instead of isolated state.
+        by_family = {}
+        self.providers = []
+        for config in providers:
+            family = config.get("providerFamily") or provider_family(config.get("name"))
+            provider = by_family.setdefault(family, Provider.from_config(config))
+            self.providers.append(ProviderAdapter(config, provider=provider))
         self.models = ["auto"] if models is None else models
         self.stats = GatewayStats(providers=self.providers)
         super().__init__(address, GatewayHandler)

@@ -6,10 +6,7 @@ from unittest import mock
 from src.provider_adapter import ProviderAdapter
 from src.thought_signatures import (
     ThoughtSignatureCache,
-    add_missing_google_thought_signatures,
-    get_signature_cache,
     request_session_key,
-    reset_signature_cache_for_tests,
 )
 from tests.gateway_support import GatewayTestCase
 
@@ -66,10 +63,9 @@ class ThoughtSignatureCacheTests(unittest.TestCase):
                 }
             ]
         }
-        used_cached = add_missing_google_thought_signatures(
-            payload,
-            {"call_2": "cached_signature"},
-        )
+        cache = ThoughtSignatureCache()
+        cache.put("session-1", {"call_2": "cached_signature"})
+        used_cached = cache.fill_missing(payload, "session-1")
 
         calls = payload["messages"][0]["tool_calls"]
         self.assertTrue(used_cached)
@@ -265,6 +261,8 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
                 "model": "gemini-3.5-flash-lite",
                 "addMissingGoogleThoughtSignatures": True,
                 "retryStatuses": [429],
+                # Isolate signature-flush behavior from provider cooldown.
+                "providerCooldownSeconds": 0,
             },
             {
                 "name": "freebuff",
@@ -374,7 +372,7 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
             native.calls[-1][1]["messages"][1]["tool_calls"][0][
                 "extra_content"
             ]["google"]["thought_signature"],
-            "skip_thought_signature_validator",
+            "sig_turn_1",
         )
 
         status, _, _ = self.request(
@@ -384,7 +382,10 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
             extra_headers=session_headers,
         )
         self.assertEqual(status, 200)
-        gateway_server.signature_cache.put("hdr:session-alpha", {"call_old": "sig_old"})
+        native_cache = next(
+            a for a in gateway_server.providers if a.name == "google-native"
+        ).signature_cache
+        native_cache.put("hdr:session-alpha", {"call_old": "sig_old"})
         status, _, _ = self.request(
             gateway_url + "/v1",
             "/chat/completions",
@@ -394,16 +395,12 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
         self.assertEqual(status, 200)
         self.assertNotIn(
             "call_old",
-            gateway_server.signature_cache.get_session_signatures("hdr:session-alpha"),
+            native_cache.get_session_signatures("hdr:session-alpha"),
         )
 
     def test_adapter_invalidates_cached_signature_on_4xx_and_is_session_isolated(self):
-        reset_signature_cache_for_tests()
-        cache = get_signature_cache()
         session_a = "hdr:session-a"
         session_b = "hdr:session-b"
-        cache.put(session_a, {"call_1": "sig_a"})
-        cache.put(session_b, {"call_1": "sig_b"})
         native_calls = []
 
         def responder(payload):
@@ -417,7 +414,11 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
             "model": "gemini-3.5-flash-lite",
             "addMissingGoogleThoughtSignatures": True,
             "retryStatuses": [429],
-        }, signature_cache=cache)
+        })
+        cache = adapter.signature_cache
+        self.assertIsNotNone(cache)
+        cache.put(session_a, {"call_1": "sig_a"})
+        cache.put(session_b, {"call_1": "sig_b"})
 
         payload = {
             "model": "auto",

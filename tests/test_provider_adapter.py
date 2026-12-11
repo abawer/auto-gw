@@ -3,7 +3,7 @@ import time
 import unittest
 from unittest import mock
 
-from src.provider_adapter import ProviderAdapter
+from src.provider_adapter import Provider, ProviderAdapter, cooldown_scope
 from tests.gateway_support import fake_popen
 
 
@@ -124,17 +124,57 @@ class ProviderAdapterTests(unittest.TestCase):
         adapter.clear_cooldown()
         self.assertFalse(adapter.in_cooldown())
 
-    def test_ignores_network_cooldown_for_http_providers(self):
+    def test_http_providers_also_honor_cooldown(self):
         adapter = ProviderAdapter({
             "name": "http",
             "baseUrl": "http://127.0.0.1:1/v1",
             "model": "m1",
-            "headlessCooldownSeconds": 60,
+            "providerCooldownSeconds": 60,
         })
 
         adapter.mark_cooldown()
 
+        self.assertTrue(adapter.in_cooldown())
+        adapter.clear_cooldown()
         self.assertFalse(adapter.in_cooldown())
+
+    def test_cooldown_scope_classification(self):
+        self.assertEqual(cooldown_scope(429), "provider")
+        self.assertEqual(cooldown_scope(403, b'{"error":"quota exceeded"}'), "provider")
+        self.assertEqual(cooldown_scope(400, b"usage limit reached"), "provider")
+        self.assertEqual(cooldown_scope(401), "provider")
+        self.assertEqual(cooldown_scope(402), "provider")
+        self.assertEqual(cooldown_scope(404), "model")
+        self.assertEqual(cooldown_scope(400, b"bad model id"), "model")
+        self.assertIsNone(cooldown_scope(502))
+        self.assertIsNone(cooldown_scope(503))
+        self.assertEqual(cooldown_scope(502, headless=True), "provider")
+
+    def test_sibling_models_share_provider_cooldown_but_not_model_cooldown(self):
+        provider = Provider.from_config({
+            "name": "kilo-a",
+            "providerFamily": "kilo",
+            "providerCooldownSeconds": 60,
+        })
+        first = ProviderAdapter(
+            {"name": "kilo-a", "model": "m1", "baseUrl": "http://127.0.0.1:1/v1"},
+            provider=provider,
+        )
+        sibling = ProviderAdapter(
+            {"name": "kilo-b", "model": "m2", "baseUrl": "http://127.0.0.1:1/v1"},
+            provider=provider,
+        )
+        self.assertIs(first.provider, sibling.provider)
+        self.assertEqual(first.family, "kilo")
+
+        first.mark_cooldown("model")
+        self.assertTrue(first.in_cooldown())
+        self.assertFalse(sibling.in_cooldown())
+
+        first.clear_cooldown()
+        first.mark_cooldown("provider")
+        self.assertTrue(first.in_cooldown())
+        self.assertTrue(sibling.in_cooldown())
 
 
 if __name__ == "__main__":
