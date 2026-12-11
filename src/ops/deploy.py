@@ -109,18 +109,6 @@ def _write_env_file(
     _write_private_file(env_path, config_dir, "\n".join(lines) + "\n")
 
 
-def _ensure_directory(path: Path | str, mode: int = 0o700) -> None:
-    path = Path(path)
-    if path.is_symlink():
-        raise ValueError(f"{path} must not be a symlink")
-    if path.exists():
-        if not path.is_dir():
-            raise ValueError(f"{path} must be a directory")
-        return
-    path.mkdir(parents=True, mode=mode)
-    path.chmod(mode)
-
-
 def _ensure_example(example: Path, target: Path, config_dir: Path | str) -> None:
     if target.is_symlink():
         raise ValueError(f"{target} must not be a symlink")
@@ -150,21 +138,17 @@ def _ensure_config_examples(project_dir: Path, config_dir: Path) -> None:
         )
 
 
-def _ensure_aux_dirs(home_dir: Path) -> None:
-    _ensure_directory(home_dir / "gemini-web-to-openai-proxy" / "deploy" / "config")
-    _ensure_directory(home_dir / "gemini-web-to-openai-proxy" / "gwop-data")
-
-
 def ensure_local_files(
     project_dir: Path | str, config_dir: Path | str, home_dir: Path | str
 ) -> None:
+    # home_dir is retained for caller compatibility; no auxiliary per-user
+    # service directories are created any more (the Gemini web proxy was
+    # sunset — its on-host config/data dirs, if any, are left untouched).
     project_dir = Path(project_dir)
     config_dir = Path(config_dir)
-    home_dir = Path(home_dir)
     config_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     config_dir.chmod(0o700)
     _ensure_config_examples(project_dir, config_dir)
-    _ensure_aux_dirs(home_dir)
 
 
 def _current_env_value(lines: Iterable[str], name: str) -> str | None:

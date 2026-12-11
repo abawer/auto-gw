@@ -84,17 +84,9 @@ class DeployTests(unittest.TestCase):
             freebuff_env = (config_dir / "freebuff.env").read_text()
             self.assertIn("ADMIN_USERNAME=admin", freebuff_env)
             self.assertIn("ADMIN_PASSWORD=", freebuff_env)
-            self.assertTrue(
-                (home_dir / "gemini-web-to-openai-proxy/deploy/config").is_dir()
-            )
-            self.assertTrue(
-                (home_dir / "gemini-web-to-openai-proxy/gwop-data").is_dir()
-            )
-            self.assertEqual(
-                (home_dir / "gemini-web-to-openai-proxy/gwop-data").stat().st_mode
-                & 0o777,
-                0o700,
-            )
+            # The Gemini web proxy was sunset: deploy no longer creates its
+            # per-user config/data directories.
+            self.assertFalse((home_dir / "gemini-web-to-openai-proxy").exists())
 
             (config_dir / "freebuff.env").write_text("CUSTOM=value\n")
             ensure_local_files(project_dir, config_dir, home_dir)

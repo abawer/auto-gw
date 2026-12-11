@@ -86,8 +86,8 @@ class ForwardingTests(GatewayTestCase):
         native_url, native = self.start_upstream(
             responder("google-native", 429, b'{"error":"limited"}')
         )
-        gemini_url, _ = self.start_upstream(
-            responder("gemini-proxy", 404, b'{"error":"model retired"}')
+        middle_url, _ = self.start_upstream(
+            responder("middle-proxy", 404, b'{"error":"model retired"}')
         )
         g4f_url, _ = self.start_upstream(responder("g4f", 429, b'{"error":"limited"}'))
         freebuff_url, _ = self.start_upstream(
@@ -117,9 +117,9 @@ class ForwardingTests(GatewayTestCase):
                 "retryStatuses": [404, 429],
             },
             {
-                "name": "gemini-proxy",
-                "baseUrl": gemini_url + "/v1",
-                "model": "gemini-auto",
+                "name": "middle-proxy",
+                "baseUrl": middle_url + "/v1",
+                "model": "middle-model",
             },
             {
                 "name": "g4f",
@@ -154,7 +154,7 @@ class ForwardingTests(GatewayTestCase):
         self.assertEqual(body, b'data: {"choices":[]}\n\n')
         self.assertEqual(
             calls,
-            ["opencode", "google-native", "gemini-proxy", "g4f", "freebuff"],
+            ["opencode", "google-native", "middle-proxy", "g4f", "freebuff"],
         )
         self.assertEqual(opencode.calls[0][1]["model"], "big-pickle")
         self.assertEqual(
@@ -620,9 +620,9 @@ class ForwardingTests(GatewayTestCase):
         _, gateway_url = self.start_gateway(
             [
                 {
-                    "name": "gemini-proxy",
+                    "name": "middle-proxy",
                     "baseUrl": upstream_url + "/v1",
-                    "model": "gemini-auto",
+                    "model": "middle-model",
                 },
             ]
         )

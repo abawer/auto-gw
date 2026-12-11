@@ -135,8 +135,7 @@ class CliTests(unittest.TestCase):
         ps_json = (
             '[{"Service":"gateway","Name":"model-fallback-gateway","State":"running","Health":"healthy"},'
             '{"Service":"freebuff-proxy","Name":"freebuff-proxy","State":"running","Health":""},'
-            '{"Service":"g4f","Name":"gpt4free","State":"running","Health":""},'
-            '{"Service":"gemini-web","Name":"gemini-web","State":"running","Health":""}]'
+            '{"Service":"g4f","Name":"gpt4free","State":"running","Health":""}]'
         )
         run = mock.Mock(return_value=mock.Mock(returncode=0, stdout=ps_json, stderr=""))
 
@@ -413,7 +412,6 @@ class CliTests(unittest.TestCase):
             (200, None),
             (404, None),
             (500, None),
-            (None, "connection refused"),
             (200, None),
         ]
         with captured(run=run) as stdout:
@@ -423,7 +421,7 @@ class CliTests(unittest.TestCase):
         out = stdout.getvalue()
         self.assertEqual(rc, 1)
         self.assertIn("FAIL  freebuff-proxy", out)
-        self.assertIn("FAIL  gemini-web: not found", out)
+        self.assertNotIn("gemini-web", out)
         self.assertIn("FAIL  extra-svc", out)
         self.assertIn("auto not advertised", out)
         self.assertIn("one or more checks failed", out)
@@ -432,7 +430,7 @@ class CliTests(unittest.TestCase):
         ps_json = json.dumps(
             [
                 {"Service": service, "Name": service, "State": "running", "Health": ""}
-                for service in ("gateway", "freebuff-proxy", "g4f", "gemini-web")
+                for service in ("gateway", "freebuff-proxy", "g4f")
             ]
         )
         run = mock.Mock(return_value=mock.Mock(returncode=0, stdout=ps_json, stderr=""))

@@ -17,7 +17,6 @@ flowchart LR
     GW["Fallback Gateway :8790<br/>model list and routing"]
     BL["blacklist.json<br/>models: nemotron"]
     GEM["Gemini native API"]
-    GWEB["Gemini web proxy :8085"]
     G4F["g4f :1337"]
     FREE["Freebuff :8787"]
     KILO["Kilo free models<br/>keyless"]
@@ -29,7 +28,6 @@ flowchart LR
   GW -->|"OpenCode model candidates"| ZEN["OpenCode inference API"]
   GW -->|"fallback"| KILO
   GW -->|"fallback"| GEM
-  GW --> GWEB
   GW --> G4F
   GW --> FREE
 ```
@@ -44,9 +42,8 @@ The gateway exposes `GET /v1/models` and `POST /v1/chat/completions` on
    blacklist filtering. Opaque auto-routers (`kilo-auto/*`, `openrouter/*`) and
    tools-only models are skipped so a filtered weak model cannot be served.
 3. Google Gemini native API.
-4. Gemini web proxy.
-5. g4f.
-6. Freebuff.
+4. g4f.
+5. Freebuff.
 
 The server blacklist excludes model IDs containing `nemotron`; entries are
 case-insensitive substrings applied to both OpenCode model IDs and Kilo catalog
@@ -178,8 +175,10 @@ invalid, deploy persists a random admin password in the protected `freebuff.env`
 starts Freebuff, logs in as the configured admin, and creates a dedicated
 regular user for the gateway. Its API key is stored in `gateway.env`; neither
 password nor API key is printed. The admin password is rotated to the persisted
-value when Freebuff starts. Deploy also creates the server-side Gemini proxy and
-OpenCode data directories. Existing configuration files are preserved; client
+value when Freebuff starts. Deploy also creates the protected config
+directory (`~/.config/model-fallback-gateway`, mode `0700`) and copies in
+any missing example configs (`gateway.env`, `freebuff.env`,
+`blacklist.json`); existing configuration files are preserved and client
 configuration examples are not copied or modified. Deploy creates missing
 persistent Docker volumes while keeping them external to Compose so
 `docker compose down -v` cannot remove their data.
@@ -190,16 +189,15 @@ persistent Docker volumes while keeping them external to Compose so
 not touch repo config templates, unrelated files/symlinks, or paths outside that
 folder.
 
-`compose.yaml` manages the gateway, Freebuff, g4f, and Gemini web
-proxy together. Freebuff is built automatically from a pinned
+`compose.yaml` manages the gateway, Freebuff, and g4f together.
+Freebuff is built automatically from a pinned
 [upstream revision](https://github.com/HengXin666/freebuff-proxy) with the SSE
 empty-line fix applied; the initial build needs network access to GitHub and to
 download Bun. OpenCode candidates are tried directly against the OpenCode API and
 rely on the client's OpenCode auth headers; if the client has no/invalid
 OpenCode auth, the gateway can still fall back to other providers. Kilo free
 models are discovered from Kilo's public catalog when the gateway starts, so
-restart the gateway after deploying to refresh them. Gemini proxy
-can start in guest mode; add account cookies later through its admin UI.
+restart the gateway after deploying to refresh them.
 
 The gateway mounts the blacklist read-only.
 
@@ -235,8 +233,6 @@ their respective licenses.
 
 This stack uses or builds from these upstream projects:
 
-- [Gemini Web to OpenAI Proxy](https://github.com/Avasz/gemini-web-to-openai-proxy) —
-  `ghcr.io/avasz/gemini-web-to-openai-proxy:latest`.
 - [g4f](https://github.com/xtekky/gpt4free) — `hlohaus789/g4f:latest-slim`.
 - [Freebuff Proxy](https://github.com/HengXin666/freebuff-proxy) — built locally
   from a pinned upstream revision with the documented SSE workaround applied.

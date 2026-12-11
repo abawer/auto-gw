@@ -18,7 +18,6 @@ services:
     depends_on:
       - freebuff-proxy
       - g4f
-      - gemini-web
     restart: unless-stopped
     healthcheck:
       test:
@@ -60,22 +59,6 @@ services:
     volumes:
       - g4f-har-and-cookies:/app/har_and_cookies
       - g4f-generated-media:/app/generated_media
-    restart: unless-stopped
-
-  gemini-web:
-    image: ghcr.io/avasz/gemini-web-to-openai-proxy:latest
-    pull_policy: missing
-    container_name: gemini-web-to-openai-proxy-gemini-web-to-openai-proxy-1
-    environment:
-      GEMINI_PROXY_CONFIG: /config/config.json
-      GEMINI_PROXY_DATA_DIR: /data
-      GEMINI_PROXY_HOST: 0.0.0.0
-      GEMINI_PROXY_LOG_LEVEL: INFO
-    ports:
-      - "8085:8085"
-    volumes:
-      - ${HOME}/gemini-web-to-openai-proxy/deploy/config:/config
-      - ${HOME}/gemini-web-to-openai-proxy/gwop-data:/data
     restart: unless-stopped
 
 volumes:

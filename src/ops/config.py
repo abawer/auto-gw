@@ -217,18 +217,6 @@ def _google_provider(gemini_api_key: str | None) -> dict[str, Any]:
     }
 
 
-def _gemini_proxy_provider() -> dict[str, Any]:
-    return {
-        "name": "gemini-proxy",
-        "providerFamily": "gemini-proxy",
-        "providerCooldownSeconds": 60,
-        "baseUrl": "http://127.0.0.1:8085/v1",
-        "model": "gemini-auto",
-        "retryStatuses": [404, 429, 502, 503],
-        "retryOnNetworkError": True,
-    }
-
-
 def _g4f_provider() -> dict[str, Any]:
     return {
         "name": "g4f",
@@ -263,7 +251,6 @@ def _static_providers(
     providers = [*_kilo_providers(environ, exclusions)]
     if credentials["gemini"]:
         providers.append(_google_provider(credentials["gemini"]))
-    providers.append(_gemini_proxy_provider())
     providers.append(_g4f_provider())
     if credentials["freebuff"]:
         providers.append(_freebuff_provider(credentials["freebuff"]))
