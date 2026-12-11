@@ -22,6 +22,14 @@ def captured(run=None, stdin_text=""):
 
 
 class CliTests(unittest.TestCase):
+    def test_parser_prog_name_matches_invoked_executable(self):
+        with mock.patch("sys.argv", ["./cli"]):
+            self.assertEqual(management.build_parser().prog, "cli")
+        with mock.patch("sys.argv", ["/x/src/ops/management.py"]):
+            self.assertEqual(management.build_parser().prog, "management")
+        with mock.patch("sys.argv", []):
+            self.assertEqual(management.build_parser().prog, "cli")
+
     def test_main_delegates_management_command(self):
         run = mock.Mock(return_value=mock.Mock(returncode=0))
         with captured(run=run):

@@ -454,9 +454,17 @@ def cmd_next(args: argparse.Namespace) -> int:
     return 0
 
 
+def _prog_name() -> str:
+    """Usage name from the invoked executable (./cli -> cli), else cli."""
+    name = Path(sys.argv[0]).name if sys.argv else ""
+    if name.endswith(".py"):
+        name = name[:-3]
+    return name or "cli"
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="gateway",
+        prog=_prog_name(),
         description="Deploy and manage the model-fallback-gateway.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
