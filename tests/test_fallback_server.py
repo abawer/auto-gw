@@ -7,8 +7,8 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from src.fallback_server import FallbackServer
-from src.provider_adapter import ProviderAdapter
+from src.gateway.fallback_server import FallbackServer
+from src.providers.adapter import ProviderAdapter
 from tests.gateway_support import GatewayTestCase
 
 

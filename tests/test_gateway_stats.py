@@ -1,13 +1,13 @@
 import unittest
 from unittest import mock
 
-from src.gateway_stats import GatewayStats
+from src.gateway.gateway_stats import GatewayStats
 
 
 class GatewayStatsTests(unittest.TestCase):
     def test_snapshot_includes_known_providers(self):
         with mock.patch(
-            "src.gateway_stats.utc_now_iso",
+            "src.gateway.gateway_stats.utc_now_iso",
             return_value="2026-01-01T00:00:00Z",
         ):
             stats = GatewayStats(
@@ -32,7 +32,7 @@ class GatewayStatsTests(unittest.TestCase):
             ]
         )
         with mock.patch(
-            "src.gateway_stats.utc_now_iso", side_effect=lambda: next(clock)
+            "src.gateway.gateway_stats.utc_now_iso", side_effect=lambda: next(clock)
         ):
             stats = GatewayStats()
 
@@ -58,7 +58,7 @@ class GatewayStatsTests(unittest.TestCase):
     def test_failure_keeps_counts_but_not_last_used(self):
         clock = iter(["2026-01-01T00:00:00Z"])
         with mock.patch(
-            "src.gateway_stats.utc_now_iso", side_effect=lambda: next(clock)
+            "src.gateway.gateway_stats.utc_now_iso", side_effect=lambda: next(clock)
         ):
             stats = GatewayStats()
 

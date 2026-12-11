@@ -11,22 +11,22 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from .forwarding import relay_headers
-from .gateway_stats import provider_family
-from .headless_runner import (
-    DEFAULT_HEADLESS_COOLDOWN_SECONDS,
-    DEFAULT_HEADLESS_TIMEOUT_SECONDS,
-    classify_headless_error,
-    extract_fatal_opencode_stderr_error,
-    parse_opencode_json_output,
-    render_prompt_for_headless,
-)
-from .reasoning import ensure_minimum_reasoning_effort
-from .signature_capture import GoogleSignatureCapture
-from .thought_signatures import (
+from src.gateway.forwarding import relay_headers
+from src.gateway.gateway_stats import provider_family
+from src.gateway.reasoning import ensure_minimum_reasoning_effort
+from src.gateway.signature_capture import GoogleSignatureCapture
+from src.gateway.thought_signatures import (
     ThoughtSignatureCache,
     has_assistant_history,
     request_session_key,
+)
+from src.headless.opencode.runner import (
+    DEFAULT_HEADLESS_COOLDOWN_SECONDS,
+    DEFAULT_HEADLESS_TIMEOUT_SECONDS,
+    classify_headless_error,
+    extract_fatal_stderr_error,
+    parse_json_output,
+    render_prompt_for_headless,
 )
 
 STREAM_READ_TIMEOUT_SECONDS = 60
@@ -488,7 +488,7 @@ class ProviderAdapter:
         try:
             for line in process.stderr:
                 lines.append(line)
-                error = extract_fatal_opencode_stderr_error(line)
+                error = extract_fatal_stderr_error(line)
                 if error:
                     self._record_fatal(process, fatal, fatal_lock, error)
         except (OSError, ValueError):
@@ -541,7 +541,7 @@ class ProviderAdapter:
         if output["timed_out"] and not output["early_error"]:
             timeout_error = subprocess.TimeoutExpired(self.opencode_command, 0)
             return self._headless_give_up(timeout_error)
-        text, error_message = parse_opencode_json_output(output["stdout"])
+        text, error_message = parse_json_output(output["stdout"])
         if output["early_error"] or output["returncode"] != 0 or not text:
             return self._headless_failure(output, error_message)
         self.clear_cooldown()

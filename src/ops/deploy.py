@@ -568,7 +568,7 @@ def _run_remote_deploy(destination: str, port: str | None) -> int:
     command.extend(
         [
             destination,
-            "cd ~/model-fallback-gateway && env -u DOCKER_HOST python3 -m src.deploy",
+            "cd ~/model-fallback-gateway && env -u DOCKER_HOST python3 -m src.ops.deploy",
         ]
     )
     return subprocess.run(command, check=False).returncode
@@ -623,7 +623,7 @@ def _local_deploy(project_dir: Path) -> int:
 
 
 def main() -> int:
-    project_dir = Path(__file__).resolve().parent.parent
+    project_dir = Path(__file__).resolve().parents[2]
     remote_target = remote_docker_target()
     if remote_target is not None:
         return deploy_over_ssh(project_dir, *remote_target)

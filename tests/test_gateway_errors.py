@@ -1,6 +1,6 @@
 import unittest
 
-from src.gateway_errors import GatewayRequestError
+from src.gateway.gateway_errors import GatewayRequestError
 
 
 class GatewayRequestErrorTests(unittest.TestCase):

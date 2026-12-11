@@ -4,7 +4,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from .thought_signatures import (
+from src.gateway.thought_signatures import (
     extract_google_thought_signature,
     extract_signatures_from_message,
 )

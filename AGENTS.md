@@ -14,18 +14,18 @@ to one model, `auto`; the server owns provider routing and credentials.
 
 | Module | Role |
 | --- | --- |
-| `src/serve.py`, `src/fallback_server.py` | Server bootstrap (`ThreadingHTTPServer`) |
-| `src/gateway_handler.py` | Endpoints: `GET /v1/models`, `POST /v1/chat/completions`, `GET /healthz`, `GET /stats` |
-| `src/forwarding.py` | Fallback chain; streamed/chunked response relay |
-| `src/provider_adapter.py` | Upstream provider calls and retry/cooldown policy |
-| `src/config.py` | Env + blacklist validation; provider/model selection (incl. Kilo) |
-| `src/kilo_catalog.py` | Kilo free-model discovery (fetched once at startup) |
-| `src/headless_runner.py` | Headless `opencode run` backend, used when `OPENCODE_API_KEY` is empty |
-| `src/thought_signatures.py`, `src/signature_capture.py` | Google `thought_signature` cache per session |
-| `src/tool_call_repair.py`, `src/reasoning.py` | Textual tool-call fence repair; `reasoning_effort` floor |
-| `src/gateway_stats.py` | In-memory per-proxy/model counters behind `GET /stats` |
-| `src/gateway_errors.py` | `GatewayRequestError` |
-| `src/management.py`, `src/deploy.py` | `./cli deploy\|check\|logs\|stats\|purge`; provisioning and secrets bootstrap |
+| `src/gateway/serve.py`, `src/gateway/fallback_server.py` | Server bootstrap (`ThreadingHTTPServer`) |
+| `src/gateway/gateway_handler.py` | Endpoints: `GET /v1/models`, `POST /v1/chat/completions`, `GET /healthz`, `GET /stats` |
+| `src/gateway/forwarding.py` | Fallback chain; streamed/chunked response relay |
+| `src/providers/adapter.py` | Upstream provider calls and retry/cooldown policy |
+| `src/ops/config.py` | Env + blacklist validation; provider/model selection (incl. Kilo) |
+| `src/providers/kilo.py` | Kilo free-model discovery (fetched once at startup) |
+| `src/headless/opencode/runner.py` | Headless `opencode run` backend, used when `OPENCODE_API_KEY` is empty |
+| `src/gateway/thought_signatures.py`, `src/gateway/signature_capture.py` | Google `thought_signature` cache per session |
+| `src/gateway/tool_call_repair.py`, `src/gateway/reasoning.py` | Textual tool-call fence repair; `reasoning_effort` floor |
+| `src/gateway/gateway_stats.py` | In-memory per-proxy/model counters behind `GET /stats` |
+| `src/gateway/gateway_errors.py` | `GatewayRequestError` |
+| `src/ops/management.py`, `src/ops/deploy.py` | `./cli deploy\|check\|logs\|stats\|purge`; provisioning and secrets bootstrap |
 
 ## Request flow — invariants not to break
 
@@ -77,7 +77,7 @@ every commit and aborts if any test fails (~30s; requires
 `pip install -r requirements-dev.txt`). Install it once per clone with
 `pre-commit install`. Run format + lint + tests before finishing any change.
 
-Running bare (`python3 -m src.serve`) needs the env config and
+Running bare (`python3 -m src.gateway.serve`) needs the env config and
 `/config/blacklist.json`; the container/CLI path is the realistic way to run.
 
 ## Config and secrets

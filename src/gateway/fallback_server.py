@@ -5,10 +5,10 @@ import threading
 from http.server import ThreadingHTTPServer
 from typing import Any
 
-from .gateway_handler import GatewayHandler
-from .gateway_stats import GatewayStats, provider_family
-from .headless_runner import DEFAULT_HEADLESS_BUDGET_SECONDS
-from .provider_adapter import Provider, ProviderAdapter
+from src.gateway.gateway_handler import GatewayHandler
+from src.gateway.gateway_stats import GatewayStats, provider_family
+from src.headless.opencode.runner import DEFAULT_HEADLESS_BUDGET_SECONDS
+from src.providers.adapter import Provider, ProviderAdapter
 
 
 class FallbackServer(ThreadingHTTPServer):

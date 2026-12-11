@@ -8,7 +8,7 @@ from typing import Any
 DEFAULT_HEADLESS_TIMEOUT_SECONDS = 45.0
 DEFAULT_HEADLESS_BUDGET_SECONDS = 25.0
 DEFAULT_HEADLESS_COOLDOWN_SECONDS = 300.0
-OPENCODE_STDERR_ERROR_RE = re.compile(r'error\.error="((?:[^"\\]|\\.)*)"')
+STDERR_ERROR_RE = re.compile(r'error\.error="((?:[^"\\]|\\.)*)"')
 FATAL_HEADLESS_ERROR_MARKERS = (
     "ai_retryerror",
     "free usage limit",
@@ -94,7 +94,7 @@ def _event_error(event: Mapping[str, Any]) -> str | None:
     return str(error) if error else None
 
 
-def parse_opencode_json_output(stdout: str | None) -> tuple[str | None, str | None]:
+def parse_json_output(stdout: str | None) -> tuple[str | None, str | None]:
     """Extract final assistant text/error from `opencode run --format json` output."""
     text = None
     error_message = None
@@ -130,13 +130,13 @@ def classify_headless_error(message: str | None) -> int:
     return 502
 
 
-def extract_fatal_opencode_stderr_error(line: str | None) -> str | None:
+def extract_fatal_stderr_error(line: str | None) -> str | None:
     """Return an error message if a stderr log line indicates a terminal failure."""
     if not line or "level=ERROR" not in line:
         return None
     if "small=true" in line and "agent=title" in line:
         return None
-    match = OPENCODE_STDERR_ERROR_RE.search(line)
+    match = STDERR_ERROR_RE.search(line)
     if match:
         message = match.group(1).replace('\\"', '"').replace("\\\\", "\\")
     elif 'message="stream error"' in line:

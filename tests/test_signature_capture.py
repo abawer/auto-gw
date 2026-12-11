@@ -2,7 +2,7 @@ import json
 import unittest
 from unittest import mock
 
-from src.signature_capture import GoogleSignatureCapture
+from src.gateway.signature_capture import GoogleSignatureCapture
 
 
 class SignatureCaptureTests(unittest.TestCase):
@@ -60,7 +60,7 @@ class SignatureCaptureTests(unittest.TestCase):
         self.assertTrue(compressed.disabled)
         self.assertEqual(compressed.finalize(), {})
 
-        with mock.patch("src.signature_capture.MAX_SIGNATURE_CAPTURE_BYTES", 4):
+        with mock.patch("src.gateway.signature_capture.MAX_SIGNATURE_CAPTURE_BYTES", 4):
             oversized = GoogleSignatureCapture({"Content-Type": "application/json"})
             oversized.feed(b"12345")
         self.assertTrue(oversized.disabled)

@@ -1,6 +1,6 @@
 import unittest
 
-from src.reasoning import (
+from src.gateway.reasoning import (
     DEFAULT_MINIMUM_REASONING_EFFORT,
     ensure_minimum_reasoning_effort,
 )

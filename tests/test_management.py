@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.error import HTTPError, URLError
 
-from src import management
+from src.ops import management
 
 
 @contextlib.contextmanager
@@ -17,7 +17,7 @@ def captured(run=None, stdin_text=""):
         stack.enter_context(contextlib.redirect_stdout(stdout))
         stack.enter_context(mock.patch("sys.stdin", io.StringIO(stdin_text)))
         if run is not None:
-            stack.enter_context(mock.patch("src.management._run", run))
+            stack.enter_context(mock.patch("src.ops.management._run", run))
         yield stdout
 
 
@@ -35,7 +35,7 @@ class CliTests(unittest.TestCase):
         )
 
         with captured(run=run, stdin_text="n\n") as stdout:
-            with mock.patch("src.deploy.main", return_value=0) as deploy_main:
+            with mock.patch("src.ops.deploy.main", return_value=0) as deploy_main:
                 rc = management.main(["deploy"])
 
         self.assertEqual(rc, 1)
@@ -49,7 +49,7 @@ class CliTests(unittest.TestCase):
         )
 
         with captured(run=run, stdin_text="Y\n") as stdout:
-            with mock.patch("src.deploy.main", return_value=0) as deploy_main:
+            with mock.patch("src.ops.deploy.main", return_value=0) as deploy_main:
                 rc = management.main(["deploy"])
 
         self.assertEqual(rc, 0)
@@ -60,7 +60,7 @@ class CliTests(unittest.TestCase):
         run = mock.Mock(return_value=mock.Mock(returncode=0, stdout="", stderr=""))
 
         with captured(run=run, stdin_text="") as stdout:
-            with mock.patch("src.deploy.main", return_value=0) as deploy_main:
+            with mock.patch("src.ops.deploy.main", return_value=0) as deploy_main:
                 rc = management.main(["deploy"])
 
         self.assertEqual(rc, 0)
@@ -73,7 +73,7 @@ class CliTests(unittest.TestCase):
         )
 
         with captured(run=run, stdin_text="n\n") as stdout:
-            with mock.patch("src.deploy.main", return_value=0) as deploy_main:
+            with mock.patch("src.ops.deploy.main", return_value=0) as deploy_main:
                 rc = management.main(["deploy"])
 
         self.assertEqual(rc, 1)
@@ -133,8 +133,10 @@ class CliTests(unittest.TestCase):
         run = mock.Mock(return_value=mock.Mock(returncode=0, stdout=ps_json, stderr=""))
 
         with captured(run=run) as stdout:
-            with mock.patch("src.management._http_status", return_value=(200, None)):
-                with mock.patch("src.management.urlopen") as urlopen:
+            with mock.patch(
+                "src.ops.management._http_status", return_value=(200, None)
+            ):
+                with mock.patch("src.ops.management.urlopen") as urlopen:
                     response = mock.MagicMock()
                     response.__enter__.return_value.read.return_value = (
                         b'{"data":[{"id":"auto"}]}'
@@ -152,7 +154,8 @@ class CliTests(unittest.TestCase):
 
         with captured(run=run) as stdout:
             with mock.patch(
-                "src.management._http_status", return_value=(None, "connection refused")
+                "src.ops.management._http_status",
+                return_value=(None, "connection refused"),
             ):
                 rc = management.main(["check"])
 
@@ -185,8 +188,10 @@ class CliTests(unittest.TestCase):
         response = mock.MagicMock()
         response.__enter__.return_value.read.return_value = json.dumps(payload).encode()
         with captured() as stdout:
-            with mock.patch("src.management._http_status", return_value=(200, None)):
-                with mock.patch("src.management.urlopen", return_value=response):
+            with mock.patch(
+                "src.ops.management._http_status", return_value=(200, None)
+            ):
+                with mock.patch("src.ops.management.urlopen", return_value=response):
                     rc = management.main(["stats"])
 
         out = stdout.getvalue()
@@ -205,7 +210,7 @@ class CliTests(unittest.TestCase):
 
             run = mock.Mock(return_value=mock.Mock(returncode=0))
 
-            with mock.patch("src.management.Path.home", return_value=home):
+            with mock.patch("src.ops.management.Path.home", return_value=home):
                 with captured(run=run, stdin_text="n\n") as stdout:
                     rc = management.main(["purge"])
 
@@ -229,7 +234,7 @@ class CliTests(unittest.TestCase):
 
             run = mock.Mock(return_value=mock.Mock(returncode=0))
 
-            with mock.patch("src.management.Path.home", return_value=home):
+            with mock.patch("src.ops.management.Path.home", return_value=home):
                 with captured(run=run, stdin_text="yes\n") as stdout:
                     rc = management.main(["purge"])
 
@@ -263,7 +268,7 @@ class CliTests(unittest.TestCase):
 
     def test_main_logs_runs_subprocess_by_default(self):
         with mock.patch(
-            "src.management.subprocess.run",
+            "src.ops.management.subprocess.run",
             return_value=mock.Mock(returncode=0),
         ) as run:
             with captured():
@@ -276,7 +281,7 @@ class CliTests(unittest.TestCase):
             return_value=mock.Mock(returncode=0, stdout="abc123\n", stderr="")
         )
         with captured(run=run, stdin_text="") as stdout:
-            with mock.patch("src.deploy.main", return_value=0) as deploy_main:
+            with mock.patch("src.ops.deploy.main", return_value=0) as deploy_main:
                 rc = management.main(["deploy"])
         self.assertEqual(rc, 1)
         deploy_main.assert_not_called()
@@ -285,13 +290,13 @@ class CliTests(unittest.TestCase):
     def test_http_status_reports_status_and_errors(self):
         ok = mock.MagicMock(status=204)
         ok.__enter__.return_value = ok
-        with mock.patch("src.management.urlopen", return_value=ok):
+        with mock.patch("src.ops.management.urlopen", return_value=ok):
             self.assertEqual(management._http_status("http://x.test"), (204, None))
         http_error = HTTPError("http://x.test", 404, "not found", None, None)
-        with mock.patch("src.management.urlopen", side_effect=http_error):
+        with mock.patch("src.ops.management.urlopen", side_effect=http_error):
             self.assertEqual(management._http_status("http://x.test"), (404, None))
         with mock.patch(
-            "src.management.urlopen", side_effect=URLError("connection refused")
+            "src.ops.management.urlopen", side_effect=URLError("connection refused")
         ):
             status, err = management._http_status("http://x.test")
         self.assertIsNone(status)
@@ -348,8 +353,8 @@ class CliTests(unittest.TestCase):
             (200, None),
         ]
         with captured(run=run) as stdout:
-            with mock.patch("src.management._http_status", side_effect=statuses):
-                with mock.patch("src.management.urlopen", return_value=response):
+            with mock.patch("src.ops.management._http_status", side_effect=statuses):
+                with mock.patch("src.ops.management.urlopen", return_value=response):
                     rc = management.main(["check"])
         out = stdout.getvalue()
         self.assertEqual(rc, 1)
@@ -368,8 +373,12 @@ class CliTests(unittest.TestCase):
         )
         run = mock.Mock(return_value=mock.Mock(returncode=0, stdout=ps_json, stderr=""))
         with captured(run=run) as stdout:
-            with mock.patch("src.management._http_status", return_value=(200, None)):
-                with mock.patch("src.management.urlopen", side_effect=OSError("boom")):
+            with mock.patch(
+                "src.ops.management._http_status", return_value=(200, None)
+            ):
+                with mock.patch(
+                    "src.ops.management.urlopen", side_effect=OSError("boom")
+                ):
                     rc = management.main(["check"])
         self.assertEqual(rc, 1)
         self.assertIn("auto not advertised at", stdout.getvalue())
@@ -381,7 +390,8 @@ class CliTests(unittest.TestCase):
         )
         with captured(run=run) as stdout:
             with mock.patch(
-                "src.management._http_status", return_value=(None, "connection refused")
+                "src.ops.management._http_status",
+                return_value=(None, "connection refused"),
             ):
                 rc = management.main(["check"])
         self.assertEqual(rc, 1)
@@ -393,7 +403,7 @@ class CliTests(unittest.TestCase):
         with self.subTest("connection error"):
             with captured() as stdout:
                 with mock.patch(
-                    "src.management._http_status",
+                    "src.ops.management._http_status",
                     return_value=(None, "connection refused"),
                 ):
                     rc = management.main(["stats"])
@@ -402,7 +412,7 @@ class CliTests(unittest.TestCase):
         with self.subTest("http error"):
             with captured() as stdout:
                 with mock.patch(
-                    "src.management._http_status", return_value=(503, None)
+                    "src.ops.management._http_status", return_value=(503, None)
                 ):
                     rc = management.main(["stats"])
             self.assertEqual(rc, 1)
@@ -410,10 +420,10 @@ class CliTests(unittest.TestCase):
         with self.subTest("read error"):
             with captured() as stdout:
                 with mock.patch(
-                    "src.management._http_status", return_value=(200, None)
+                    "src.ops.management._http_status", return_value=(200, None)
                 ):
                     with mock.patch(
-                        "src.management.urlopen", side_effect=OSError("boom")
+                        "src.ops.management.urlopen", side_effect=OSError("boom")
                     ):
                         rc = management.main(["stats"])
             self.assertEqual(rc, 1)
@@ -431,10 +441,10 @@ class CliTests(unittest.TestCase):
                 ).encode()
                 with captured() as stdout:
                     with mock.patch(
-                        "src.management._http_status", return_value=(200, None)
+                        "src.ops.management._http_status", return_value=(200, None)
                     ):
                         with mock.patch(
-                            "src.management.urlopen", return_value=response
+                            "src.ops.management.urlopen", return_value=response
                         ):
                             rc = management.main(["stats"])
                 self.assertEqual(rc, 0)
@@ -448,7 +458,7 @@ class CliTests(unittest.TestCase):
             env = config_dir / "gateway.env"
             env.write_text("SECRET=1\n")
             run = mock.Mock(return_value=mock.Mock(returncode=1))
-            with mock.patch("src.management.Path.home", return_value=home):
+            with mock.patch("src.ops.management.Path.home", return_value=home):
                 with mock.patch("sys.stderr", io.StringIO()) as stderr:
                     with captured(run=run, stdin_text="yes\n") as stdout:
                         rc = management.main(["purge"])
@@ -461,7 +471,7 @@ class CliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             home = Path(td)
             run = mock.Mock(return_value=mock.Mock(returncode=0))
-            with mock.patch("src.management.Path.home", return_value=home):
+            with mock.patch("src.ops.management.Path.home", return_value=home):
                 with captured(run=run, stdin_text="n\n") as stdout:
                     rc = management.main(["purge"])
             self.assertEqual(rc, 1)
@@ -476,7 +486,7 @@ class CliTests(unittest.TestCase):
             env = config_dir / "gateway.env"
             env.write_text("SECRET=1\n")
             run = mock.Mock(return_value=mock.Mock(returncode=0))
-            with mock.patch("src.management.Path.home", return_value=home):
+            with mock.patch("src.ops.management.Path.home", return_value=home):
                 with mock.patch("sys.stderr", io.StringIO()) as stderr:
                     with mock.patch(
                         "pathlib.Path.unlink", side_effect=OSError("denied")
@@ -512,7 +522,7 @@ class CliTests(unittest.TestCase):
             link = config_dir / "gateway.env"
             link.symlink_to(outside)
             run = mock.Mock(return_value=mock.Mock(returncode=0))
-            with mock.patch("src.management.Path.home", return_value=home):
+            with mock.patch("src.ops.management.Path.home", return_value=home):
                 with captured(run=run, stdin_text="n\n") as stdout:
                     rc = management.main(["purge"])
             self.assertEqual(rc, 1)

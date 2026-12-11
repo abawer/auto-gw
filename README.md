@@ -151,7 +151,7 @@ Nemotron variant. The OpenCode candidate list remains in `gateway.env` as
 
 ### CLI
 
-Use the executable `./cli` (or `python3 -m src.management`) for deploy/management:
+Use the executable `./cli` (or `python3 -m src.ops.management`) for deploy/management:
 
 ```sh
 ./cli deploy   # deploy or replace the stack (asks Y/N if a living setup exists)

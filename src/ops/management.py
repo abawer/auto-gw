@@ -89,7 +89,7 @@ def cmd_deploy(args: argparse.Namespace) -> int:
         if not confirm_replace():
             print("Aborted.")
             return 1
-    from .deploy import main as deploy_main
+    from src.ops.deploy import main as deploy_main
 
     return int(deploy_main())
 

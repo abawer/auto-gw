@@ -1,8 +1,8 @@
 import os
 import sys
 
-from .config import configured_models, configured_providers
-from .fallback_server import FallbackServer
+from src.gateway.fallback_server import FallbackServer
+from src.ops.config import configured_models, configured_providers
 
 
 def create_server() -> FallbackServer:

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest import mock
 from urllib.request import Request, urlopen
 
-from src.forwarding import _ForwardContext
+from src.gateway.forwarding import _ForwardContext
 from tests.gateway_support import GatewayTestCase, UpstreamHandler
 
 
@@ -508,7 +508,7 @@ class ForwardingTests(GatewayTestCase):
             ]
         )
 
-        with mock.patch("src.provider_adapter.STREAM_READ_TIMEOUT_SECONDS", 0.1):
+        with mock.patch("src.providers.adapter.STREAM_READ_TIMEOUT_SECONDS", 0.1):
             status, headers, body = self.request(
                 gateway_url + "/v1",
                 "/chat/completions",
@@ -568,7 +568,7 @@ class ForwardingTests(GatewayTestCase):
 
         try:
             # Timeout covers the stalled read after response was already committed.
-            with mock.patch("src.provider_adapter.STREAM_READ_TIMEOUT_SECONDS", 0.5):
+            with mock.patch("src.providers.adapter.STREAM_READ_TIMEOUT_SECONDS", 0.5):
                 request = Request(
                     gateway_url + "/v1/chat/completions",
                     data=json.dumps(

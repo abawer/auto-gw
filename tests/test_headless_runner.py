@@ -1,9 +1,9 @@
 import unittest
 
-from src.headless_runner import (
+from src.headless.opencode.runner import (
     classify_headless_error,
-    extract_fatal_opencode_stderr_error,
-    parse_opencode_json_output,
+    extract_fatal_stderr_error,
+    parse_json_output,
     render_prompt_for_headless,
 )
 
@@ -45,7 +45,7 @@ class HeadlessRunnerTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            parse_opencode_json_output(stdout),
+            parse_json_output(stdout),
             ("pong", "rate limit"),
         )
 
@@ -65,19 +65,15 @@ class HeadlessRunnerTests(unittest.TestCase):
             'level=ERROR run=1 message="stream error" small=false agent=build '
             'error.error="AI_APICallError: Free usage limit reached."'
         )
-        self.assertIn(
-            "Free usage limit reached", extract_fatal_opencode_stderr_error(fatal)
-        )
-        self.assertIsNone(extract_fatal_opencode_stderr_error("level=INFO message=ok"))
+        self.assertIn("Free usage limit reached", extract_fatal_stderr_error(fatal))
+        self.assertIsNone(extract_fatal_stderr_error("level=INFO message=ok"))
         self.assertIsNone(
-            extract_fatal_opencode_stderr_error(
+            extract_fatal_stderr_error(
                 'level=ERROR small=true agent=title error.error="AI_APICallError: quota"'
             )
         )
         self.assertIsNone(
-            extract_fatal_opencode_stderr_error(
-                'level=ERROR message="unrelated failure"'
-            )
+            extract_fatal_stderr_error('level=ERROR message="unrelated failure"')
         )
 
 

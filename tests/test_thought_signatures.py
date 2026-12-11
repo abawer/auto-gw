@@ -3,11 +3,11 @@ import time
 import unittest
 from unittest import mock
 
-from src.provider_adapter import ProviderAdapter
-from src.thought_signatures import (
+from src.gateway.thought_signatures import (
     ThoughtSignatureCache,
     request_session_key,
 )
+from src.providers.adapter import ProviderAdapter
 from tests.gateway_support import GatewayTestCase
 
 
@@ -15,7 +15,7 @@ class ThoughtSignatureCacheTests(unittest.TestCase):
     def test_cache_enforces_bounds_and_ttl(self):
         clock = {"now": 100.0}
         with mock.patch(
-            "src.thought_signatures.time.monotonic",
+            "src.gateway.thought_signatures.time.monotonic",
             side_effect=lambda: clock["now"],
         ):
             cache = ThoughtSignatureCache(

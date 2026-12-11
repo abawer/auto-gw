@@ -3,7 +3,7 @@ import time
 import unittest
 from unittest import mock
 
-from src.provider_adapter import Provider, ProviderAdapter, cooldown_scope
+from src.providers.adapter import Provider, ProviderAdapter, cooldown_scope
 from tests.gateway_support import fake_popen
 
 
@@ -28,7 +28,7 @@ class ProviderAdapterTests(unittest.TestCase):
             stdout='{"type":"text","part":{"type":"text","text":"pong"}}\n'
         )
         with mock.patch(
-            "src.provider_adapter.subprocess.Popen",
+            "src.providers.adapter.subprocess.Popen",
             return_value=process,
         ) as popen:
             result = adapter.execute(
@@ -71,7 +71,7 @@ class ProviderAdapterTests(unittest.TestCase):
         process = fake_popen(
             stdout='{"type":"text","part":{"type":"text","text":"pong"}}\n'
         )
-        with mock.patch("src.provider_adapter.subprocess.Popen", return_value=process):
+        with mock.patch("src.providers.adapter.subprocess.Popen", return_value=process):
             result = adapter.execute(
                 payload,
                 {},
@@ -105,7 +105,7 @@ class ProviderAdapterTests(unittest.TestCase):
             returncode=1,
             stdout='{"type":"error","error":{"message":"rate limit"}}\n',
         )
-        with mock.patch("src.provider_adapter.subprocess.Popen", return_value=process):
+        with mock.patch("src.providers.adapter.subprocess.Popen", return_value=process):
             result = adapter.execute(
                 payload,
                 {},

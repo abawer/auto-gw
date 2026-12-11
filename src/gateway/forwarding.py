@@ -7,10 +7,10 @@ import uuid
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from .gateway_errors import GatewayRequestError
-from .headless_runner import DEFAULT_HEADLESS_BUDGET_SECONDS
-from .thought_signatures import request_session_key
-from .tool_call_repair import repair_openai_response_body, repair_sse_body
+from src.gateway.gateway_errors import GatewayRequestError
+from src.gateway.thought_signatures import request_session_key
+from src.gateway.tool_call_repair import repair_openai_response_body, repair_sse_body
+from src.headless.opencode.runner import DEFAULT_HEADLESS_BUDGET_SECONDS
 
 MAX_BODY_BYTES = 20 * 1024 * 1024
 RESPONSE_HEADERS = ("Content-Type", "Cache-Control", "Retry-After", "X-Request-Id")

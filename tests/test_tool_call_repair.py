@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from src.tool_call_repair import (
+from src.gateway.tool_call_repair import (
     parse_text_tool_calls,
     repair_openai_message,
     repair_openai_response_body,

@@ -4,14 +4,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-from src.config import (
+from src.ops.config import (
     configured_blacklist,
     configured_models,
     configured_open_code_models,
     configured_providers,
     read_blacklist,
 )
-from src.kilo_catalog import filter_kilo_free_models
+from src.providers.kilo import filter_kilo_free_models
 
 KILO_CATALOG = [
     {
@@ -82,7 +82,7 @@ class ConfigTests(unittest.TestCase):
         self,
     ):
         with mock.patch(
-            "src.config.discover_kilo_free_models",
+            "src.ops.config.discover_kilo_free_models",
             side_effect=lambda base_url, exclusions: filter_kilo_free_models(
                 KILO_CATALOG, exclusions
             ),
@@ -147,14 +147,14 @@ class ConfigTests(unittest.TestCase):
             "FREEBUFF_API_KEY": "test-freebuff-key",
             "OPENCODE_MODELS": "big-pickle",
         }
-        with mock.patch("src.config.discover_kilo_free_models", return_value=[]):
+        with mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]):
             providers = configured_providers({"models": []}, environ)
         self.assertTrue(providers[0]["opencodeHeadless"])
         self.assertNotIn("apiKey", providers[0])
 
     def test_adds_optional_kilo_api_key(self):
         with mock.patch(
-            "src.config.discover_kilo_free_models",
+            "src.ops.config.discover_kilo_free_models",
             side_effect=lambda base_url, exclusions: filter_kilo_free_models(
                 KILO_CATALOG, exclusions
             ),
@@ -188,7 +188,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_kilo_catalog_failure_does_not_break_other_providers(self):
         with mock.patch(
-            "src.config.discover_kilo_free_models",
+            "src.ops.config.discover_kilo_free_models",
             side_effect=RuntimeError("catalog offline"),
         ):
             providers = configured_providers(

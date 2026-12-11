@@ -5,8 +5,8 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 from urllib.parse import urlsplit
 
-from .forwarding import forward, read_request_body, send_json
-from .gateway_errors import GatewayRequestError
+from src.gateway.forwarding import forward, read_request_body, send_json
+from src.gateway.gateway_errors import GatewayRequestError
 
 
 class GatewayHandler(BaseHTTPRequestHandler):

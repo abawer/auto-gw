@@ -11,7 +11,7 @@ from unittest import mock
 from urllib.error import HTTPError
 
 import src
-from src.deploy import (
+from src.ops.deploy import (
     InvalidProviderAPIKey,
     ensure_docker_volumes,
     ensure_freebuff_admin_credentials,
@@ -49,7 +49,7 @@ class DeployTests(unittest.TestCase):
                 )
             return subprocess.CompletedProcess(args, 0)
 
-        with mock.patch("src.deploy.subprocess.run", side_effect=run):
+        with mock.patch("src.ops.deploy.subprocess.run", side_effect=run):
             ensure_docker_volumes()
 
         self.assertEqual(
@@ -148,7 +148,7 @@ class DeployTests(unittest.TestCase):
                 self.assertEqual(timeout, 10)
                 return responses.pop(0)
 
-            with mock.patch("src.deploy.urlopen", side_effect=open_url):
+            with mock.patch("src.ops.deploy.urlopen", side_effect=open_url):
                 ensure_freebuff_gateway_api_key(config_dir, "admin", "admin-secret")
 
             self.assertEqual(
@@ -203,7 +203,7 @@ class DeployTests(unittest.TestCase):
                 requests.append(request)
                 return responses.pop(0)
 
-            with mock.patch("src.deploy.urlopen", side_effect=open_url):
+            with mock.patch("src.ops.deploy.urlopen", side_effect=open_url):
                 ensure_freebuff_gateway_api_key(config_dir, "admin", "admin-secret")
 
             self.assertEqual(len(requests), 2)
@@ -227,9 +227,9 @@ class DeployTests(unittest.TestCase):
                 prompted.append(message)
                 return "new-freebuff-key"
 
-            with mock.patch("src.deploy.getpass.getpass", side_effect=prompt):
+            with mock.patch("src.ops.deploy.getpass.getpass", side_effect=prompt):
                 with mock.patch(
-                    "src.deploy.validate_provider_api_key",
+                    "src.ops.deploy.validate_provider_api_key",
                     side_effect=lambda *_args: None,
                 ):
                     ensure_provider_api_keys(config_dir)
@@ -265,11 +265,11 @@ class DeployTests(unittest.TestCase):
                     raise InvalidProviderAPIKey
 
             with mock.patch(
-                "src.deploy.getpass.getpass",
+                "src.ops.deploy.getpass.getpass",
                 side_effect=lambda _message: next(values),
             ):
                 with mock.patch(
-                    "src.deploy.validate_provider_api_key", side_effect=validate
+                    "src.ops.deploy.validate_provider_api_key", side_effect=validate
                 ):
                     ensure_provider_api_keys(config_dir)
 
@@ -305,9 +305,9 @@ class DeployTests(unittest.TestCase):
         for name, endpoint, header in cases:
             with self.subTest(name=name):
                 with mock.patch(
-                    "src.deploy.urlopen", return_value=response
+                    "src.ops.deploy.urlopen", return_value=response
                 ) as open_url:
-                    src.deploy.validate_provider_api_key(name, "test-secret")
+                    src.ops.deploy.validate_provider_api_key(name, "test-secret")
 
                 request = open_url.call_args.args[0]
                 self.assertEqual(request.full_url, endpoint)
@@ -324,20 +324,20 @@ class DeployTests(unittest.TestCase):
 
     def test_classifies_provider_authorization_failure_as_invalid_key(self):
         error = HTTPError("https://provider.test/models", 403, "forbidden", None, None)
-        with mock.patch("src.deploy.urlopen", side_effect=error):
+        with mock.patch("src.ops.deploy.urlopen", side_effect=error):
             with self.assertRaises(InvalidProviderAPIKey):
-                src.deploy.validate_provider_api_key("GEMINI_API_KEY", "bad-key")
+                src.ops.deploy.validate_provider_api_key("GEMINI_API_KEY", "bad-key")
 
     def test_all_provider_keys_are_optional(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             config_dir = Path(temporary_directory)
             prompts = []
             with mock.patch(
-                "src.deploy.getpass.getpass",
+                "src.ops.deploy.getpass.getpass",
                 side_effect=lambda message: prompts.append(message) or "",
             ):
                 with mock.patch(
-                    "src.deploy.validate_provider_api_key",
+                    "src.ops.deploy.validate_provider_api_key",
                     side_effect=lambda *_args: None,
                 ):
                     ensure_provider_api_keys(config_dir)
@@ -352,11 +352,11 @@ class DeployTests(unittest.TestCase):
             config_dir = Path(temporary_directory)
             values = iter(["", "gemini-key", "freebuff-key"])
             with mock.patch(
-                "src.deploy.getpass.getpass",
+                "src.ops.deploy.getpass.getpass",
                 side_effect=lambda _message: next(values),
             ):
                 with mock.patch(
-                    "src.deploy.validate_provider_api_key",
+                    "src.ops.deploy.validate_provider_api_key",
                     side_effect=lambda *_args: None,
                 ):
                     ensure_provider_api_keys(config_dir)
@@ -392,10 +392,10 @@ class DeployTests(unittest.TestCase):
             def provision_freebuff_key(directory, *_args):
                 env_path = directory / "gateway.env"
                 lines = env_path.read_text().splitlines()
-                src.deploy._write_env_file(
+                src.ops.deploy._write_env_file(
                     env_path,
                     directory,
-                    src.deploy._set_env_value(
+                    src.ops.deploy._set_env_value(
                         lines,
                         "FREEBUFF_API_KEY",
                         "test-freebuff-key",
@@ -404,17 +404,17 @@ class DeployTests(unittest.TestCase):
 
             with (
                 mock.patch.dict(
-                    "src.deploy.os.environ", {"DOCKER_HOST": ""}, clear=False
+                    "src.ops.deploy.os.environ", {"DOCKER_HOST": ""}, clear=False
                 ),
-                mock.patch("src.deploy.Path.home", return_value=home),
+                mock.patch("src.ops.deploy.Path.home", return_value=home),
             ):
-                with mock.patch("src.deploy.ensure_docker_volumes"):
-                    with mock.patch("src.deploy.prepare_freebuff_for_key_setup"):
+                with mock.patch("src.ops.deploy.ensure_docker_volumes"):
+                    with mock.patch("src.ops.deploy.prepare_freebuff_for_key_setup"):
                         with mock.patch(
-                            "src.deploy.ensure_freebuff_gateway_api_key",
+                            "src.ops.deploy.ensure_freebuff_gateway_api_key",
                             side_effect=provision_freebuff_key,
                         ):
-                            with mock.patch("src.deploy.validate_provider_api_key"):
+                            with mock.patch("src.ops.deploy.validate_provider_api_key"):
 
                                 def fake_prompt(message):
                                     if "OpenCode" in message:
@@ -424,15 +424,15 @@ class DeployTests(unittest.TestCase):
                                     return "test-freebuff-key"
 
                                 with mock.patch(
-                                    "src.deploy.getpass.getpass",
+                                    "src.ops.deploy.getpass.getpass",
                                     side_effect=fake_prompt,
                                 ) as prompt:
                                     with mock.patch(
-                                        "src.deploy.subprocess.run",
+                                        "src.ops.deploy.subprocess.run",
                                         return_value=subprocess.CompletedProcess([], 1),
                                     ):
                                         with contextlib.redirect_stdout(output):
-                                            self.assertEqual(src.deploy.main(), 1)
+                                            self.assertEqual(src.ops.deploy.main(), 1)
 
                                 self.assertEqual(output.getvalue(), "")
                                 self.assertNotIn(
@@ -441,11 +441,11 @@ class DeployTests(unittest.TestCase):
                                 )
 
                                 with mock.patch(
-                                    "src.deploy.subprocess.run",
+                                    "src.ops.deploy.subprocess.run",
                                     return_value=subprocess.CompletedProcess([], 0),
                                 ):
                                     with contextlib.redirect_stdout(output):
-                                        self.assertEqual(src.deploy.main(), 0)
+                                        self.assertEqual(src.ops.deploy.main(), 0)
 
                                 self.assertEqual(prompt.call_count, 3)
 
@@ -485,10 +485,10 @@ class DeployTests(unittest.TestCase):
             def reprovision(directory, *_args):
                 reprovisioned.append(directory)
                 env_path = directory / "gateway.env"
-                src.deploy._write_env_file(
+                src.ops.deploy._write_env_file(
                     env_path,
                     directory,
-                    src.deploy._set_env_value(
+                    src.ops.deploy._set_env_value(
                         env_path.read_text().splitlines(),
                         "FREEBUFF_API_KEY",
                         "fresh-freebuff-key",
@@ -496,30 +496,32 @@ class DeployTests(unittest.TestCase):
                 )
 
             with mock.patch.dict(
-                "src.deploy.os.environ", {"DOCKER_HOST": ""}, clear=False
+                "src.ops.deploy.os.environ", {"DOCKER_HOST": ""}, clear=False
             ):
-                with mock.patch("src.deploy.Path.home", return_value=home):
-                    with mock.patch("src.deploy.ensure_docker_volumes"):
-                        with mock.patch("src.deploy.prepare_freebuff_for_key_setup"):
+                with mock.patch("src.ops.deploy.Path.home", return_value=home):
+                    with mock.patch("src.ops.deploy.ensure_docker_volumes"):
+                        with mock.patch(
+                            "src.ops.deploy.prepare_freebuff_for_key_setup"
+                        ):
                             with mock.patch(
-                                "src.deploy.validate_provider_api_key",
+                                "src.ops.deploy.validate_provider_api_key",
                                 side_effect=validate,
                             ):
                                 with mock.patch(
-                                    "src.deploy.ensure_freebuff_gateway_api_key",
+                                    "src.ops.deploy.ensure_freebuff_gateway_api_key",
                                     side_effect=reprovision,
                                 ):
                                     with mock.patch(
-                                        "src.deploy.getpass.getpass",
+                                        "src.ops.deploy.getpass.getpass",
                                         side_effect=["test-opencode-key"],
                                     ):
                                         with mock.patch(
-                                            "src.deploy.subprocess.run",
+                                            "src.ops.deploy.subprocess.run",
                                             return_value=subprocess.CompletedProcess(
                                                 [], 0
                                             ),
                                         ):
-                                            self.assertEqual(src.deploy.main(), 0)
+                                            self.assertEqual(src.ops.deploy.main(), 0)
 
             self.assertEqual(reprovisioned, [config_dir])
             self.assertIn(
@@ -531,25 +533,27 @@ class DeployTests(unittest.TestCase):
         for docker_host in ("", "unix:///var/run/docker.sock", "ssh://127.0.0.1"):
             with self.subTest(docker_host=docker_host):
                 with mock.patch.dict(os.environ, {"DOCKER_HOST": docker_host}):
-                    self.assertIsNone(src.deploy.remote_docker_target())
+                    self.assertIsNone(src.ops.deploy.remote_docker_target())
         with mock.patch.dict(
             os.environ, {"DOCKER_HOST": "ssh://amit@192.168.1.241:2222"}
         ):
             self.assertEqual(
-                src.deploy.remote_docker_target(),
+                src.ops.deploy.remote_docker_target(),
                 ("amit@192.168.1.241", "2222"),
             )
         with mock.patch.dict(os.environ, {"DOCKER_HOST": "tcp://192.168.1.241:2375"}):
             with self.assertRaisesRegex(RuntimeError, "Remote non-SSH DOCKER_HOST"):
-                src.deploy.remote_docker_target()
+                src.ops.deploy.remote_docker_target()
 
         with mock.patch.dict(
-            "src.deploy.os.environ",
+            "src.ops.deploy.os.environ",
             {"DOCKER_HOST": "ssh://amit@192.168.1.241"},
             clear=False,
         ):
-            with mock.patch("src.deploy.deploy_over_ssh", return_value=0) as remote_run:
-                self.assertEqual(src.deploy.main(), 0)
+            with mock.patch(
+                "src.ops.deploy.deploy_over_ssh", return_value=0
+            ) as remote_run:
+                self.assertEqual(src.ops.deploy.main(), 0)
         remote_run.assert_called_once()
         self.assertEqual(remote_run.call_args.args[1:], ("amit@192.168.1.241", None))
 

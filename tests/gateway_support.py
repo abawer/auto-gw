@@ -7,7 +7,7 @@ from unittest import mock
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from src.fallback_server import FallbackServer
+from src.gateway.fallback_server import FallbackServer
 
 
 class UpstreamHandler(BaseHTTPRequestHandler):

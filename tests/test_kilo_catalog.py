@@ -3,7 +3,7 @@ import unittest
 from unittest import mock
 from urllib.error import URLError
 
-from src.kilo_catalog import (
+from src.providers.kilo import (
     discover_kilo_free_models,
     fetch_kilo_models,
     filter_kilo_free_models,
@@ -121,7 +121,9 @@ class KiloCatalogTests(unittest.TestCase):
         response.__enter__.return_value = response
         response.read.return_value = json.dumps({"data": CATALOG}).encode()
 
-        with mock.patch("src.kilo_catalog.urlopen", return_value=response) as open_url:
+        with mock.patch(
+            "src.providers.kilo.urlopen", return_value=response
+        ) as open_url:
             entries = fetch_kilo_models("https://kilo.test/api/v1")
 
         self.assertEqual(len(entries), len(CATALOG))
@@ -131,7 +133,7 @@ class KiloCatalogTests(unittest.TestCase):
 
     def test_discovery_fetches_and_filters_the_catalog(self):
         with mock.patch(
-            "src.kilo_catalog.fetch_kilo_models", return_value=CATALOG
+            "src.providers.kilo.fetch_kilo_models", return_value=CATALOG
         ) as fetch:
             models = discover_kilo_free_models(
                 base_url="https://kilo.test/api/v1",
@@ -151,7 +153,7 @@ class KiloCatalogTests(unittest.TestCase):
 
     def test_discovery_surfaces_fetch_failures(self):
         with mock.patch(
-            "src.kilo_catalog.urlopen",
+            "src.providers.kilo.urlopen",
             side_effect=URLError("offline"),
         ):
             with self.assertRaisesRegex(

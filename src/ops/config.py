@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from .kilo_catalog import (
+from src.providers.kilo import (
     DEFAULT_KILO_BASE_URL,
     ROUTER_PREFIXES,
     discover_kilo_free_models,
