@@ -8,4 +8,4 @@ RUN apt-get update \
 COPY src ./src
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV OPENCODE_COMMAND=/usr/local/bin/opencode
-CMD ["python3", "-m", "src.serve"]
+CMD ["python3", "-m", "src.gateway.serve"]

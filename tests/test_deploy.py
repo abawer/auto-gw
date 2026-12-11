@@ -545,6 +545,28 @@ class DeployTests(unittest.TestCase):
         remote_run.assert_called_once()
         self.assertEqual(remote_run.call_args.args[1:], ("amit@192.168.1.241", None))
 
+    def test_sync_tar_clears_remote_project_dir_before_extracting(self):
+        tar_process = mock.MagicMock()
+        tar_process.stdout = io.BytesIO()
+        tar_process.wait.return_value = 0
+        with mock.patch(
+            "src.ops.deploy.subprocess.run",
+            return_value=subprocess.CompletedProcess([], 0),
+        ) as run:
+            src.ops.deploy._sync_tar(tar_process, "amit@example", None)
+        remote_command = run.call_args.args[0][-1]
+        # The wipe must happen before the tar extract, or stale files
+        # deleted/renamed locally would survive on the Docker host.
+        self.assertLess(
+            remote_command.index("-delete"), remote_command.index("tar -xf")
+        )
+        self.assertIn("~/model-fallback-gateway", remote_command)
+
+    def test_dockerfile_cmd_runs_the_current_serve_module(self):
+        dockerfile = (Path(__file__).resolve().parent.parent / "Dockerfile").read_text()
+        self.assertIn('"src.gateway.serve"', dockerfile)
+        self.assertNotIn('"src.serve"', dockerfile)
+
 
 def _read_named_key(env_path, name):
     return next(

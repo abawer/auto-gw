@@ -517,8 +517,13 @@ def _tar_project(project_dir: Path | str) -> subprocess.Popen[Any]:
 def _sync_tar(
     tar_process: subprocess.Popen[Any], destination: str, port: str | None
 ) -> None:
+    # Clear the sync dir first: a plain tar overlay would keep files that
+    # were renamed/deleted locally (e.g. the pre-reorganization flat
+    # src/*.py modules), resurrecting stale code in the Docker build.
     remote_command = (
-        "mkdir -p ~/model-fallback-gateway && tar -xf - -C ~/model-fallback-gateway"
+        "mkdir -p ~/model-fallback-gateway && "
+        "find ~/model-fallback-gateway -mindepth 1 -delete && "
+        "tar -xf - -C ~/model-fallback-gateway"
     )
     try:
         sync_result = subprocess.run(
