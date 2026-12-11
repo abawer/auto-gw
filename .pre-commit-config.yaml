@@ -6,3 +6,13 @@ repos:
         files: ^(src/.*|tests/.*|cli)$
       - id: ruff-format
         files: ^(src/.*|tests/.*|cli)$
+  - repo: local
+    hooks:
+      # Fail the commit unless the full test suite passes (~30s).
+      # Requires dev deps installed: pip install -r requirements-dev.txt
+      - id: pytest
+        name: pytest (full suite)
+        entry: python3 -m pytest -q
+        language: system
+        pass_filenames: false
+        always_run: true

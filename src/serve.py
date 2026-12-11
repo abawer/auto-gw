@@ -5,7 +5,7 @@ from .config import configured_models, configured_providers
 from .fallback_server import FallbackServer
 
 
-def create_server():
+def create_server() -> FallbackServer:
     environ = os.environ
     host = environ.get("GATEWAY_HOST") or environ.get("HOST", "0.0.0.0")
     port = int(environ.get("PORT", "8790"))
@@ -14,7 +14,7 @@ def create_server():
     return FallbackServer((host, port), providers, models)
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> int:
     server = create_server()
     host, port = server.server_address[:2]
     print(f"model fallback gateway listening on {host}:{port}", flush=True)

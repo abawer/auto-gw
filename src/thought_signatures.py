@@ -1,13 +1,17 @@
+from __future__ import annotations
+
 import hashlib
 import json
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Iterable, Mapping, MutableMapping
+from typing import Any
 
 SKIP_THOUGHT_SIGNATURE_VALIDATOR = "skip_thought_signature_validator"
 
 
-def extract_google_thought_signature(call):
+def extract_google_thought_signature(call: Any) -> str | None:
     if not isinstance(call, dict):
         return None
     metadata = call.get("extra_content")
@@ -19,7 +23,7 @@ def extract_google_thought_signature(call):
     return direct if isinstance(direct, str) and direct else None
 
 
-def extract_signatures_from_message(message):
+def extract_signatures_from_message(message: Any) -> dict[str, str]:
     if not isinstance(message, dict):
         return {}
     tool_calls = message.get("tool_calls")
@@ -34,7 +38,7 @@ def extract_signatures_from_message(message):
     return extracted
 
 
-def _valid_signature(call_id, signature):
+def _valid_signature(call_id: Any, signature: Any) -> bool:
     return (
         isinstance(call_id, str)
         and bool(call_id)
@@ -47,21 +51,24 @@ class ThoughtSignatureCache:
     """Thread-safe, bounded, session-scoped cache of Google thought signatures."""
 
     @classmethod
-    def from_config(cls, config):
+    def from_config(cls, config: Mapping[str, Any]) -> ThoughtSignatureCache | None:
         if config.get("addMissingGoogleThoughtSignatures"):
             return cls()
         return None
 
     def __init__(
-        self, max_sessions=64, max_signatures_per_session=256, ttl_seconds=3600
-    ):
+        self,
+        max_sessions: int = 64,
+        max_signatures_per_session: int = 256,
+        ttl_seconds: float = 3600,
+    ) -> None:
         self.max_sessions = max_sessions
         self.max_signatures_per_session = max_signatures_per_session
         self.ttl_seconds = ttl_seconds
         self._lock = threading.Lock()
         self._sessions = OrderedDict()
 
-    def _prune_expired(self, now):
+    def _prune_expired(self, now: float) -> None:
         expired = [
             key
             for key, entry in self._sessions.items()
@@ -70,18 +77,18 @@ class ThoughtSignatureCache:
         for key in expired:
             del self._sessions[key]
 
-    def flush_session(self, session_key):
+    def flush_session(self, session_key: str) -> None:
         with self._lock:
             self._sessions.pop(session_key, None)
 
-    def flush_all(self):
+    def flush_all(self) -> None:
         with self._lock:
             self._sessions.clear()
 
-    def clear(self):
+    def clear(self) -> None:
         self.flush_all()
 
-    def get_session_signatures(self, session_key):
+    def get_session_signatures(self, session_key: str) -> dict[str, str]:
         now = time.monotonic()
         with self._lock:
             self._prune_expired(now)
@@ -92,7 +99,7 @@ class ThoughtSignatureCache:
             self._sessions.move_to_end(session_key)
             return dict(entry["signatures"])
 
-    def put(self, session_key, signatures):
+    def put(self, session_key: str, signatures: Mapping[str, Any]) -> None:
         if not session_key or not signatures:
             return
         now = time.monotonic()
@@ -103,7 +110,7 @@ class ThoughtSignatureCache:
             while len(self._sessions) > self.max_sessions:
                 self._sessions.popitem(last=False)
 
-    def fill_missing(self, payload, session_key):
+    def fill_missing(self, payload: dict[str, Any], session_key: str) -> bool:
         messages = payload.get("messages")
         if not isinstance(messages, list):
             return False
@@ -119,7 +126,7 @@ class ThoughtSignatureCache:
         payload["messages"] = copied
         return used_cached
 
-    def _session_entry(self, session_key, now):
+    def _session_entry(self, session_key: str, now: float) -> dict[str, Any]:
         entry = self._sessions.get(session_key)
         if entry is None:
             entry = {"last_used": now, "signatures": OrderedDict()}
@@ -129,7 +136,9 @@ class ThoughtSignatureCache:
             self._sessions.move_to_end(session_key)
         return entry
 
-    def _store_signatures(self, session_sigs, signatures):
+    def _store_signatures(
+        self, session_sigs: MutableMapping[str, str], signatures: Mapping[str, Any]
+    ) -> None:
         for call_id, signature in signatures.items():
             if not _valid_signature(call_id, signature):
                 continue
@@ -139,7 +148,7 @@ class ThoughtSignatureCache:
                 session_sigs.popitem(last=False)
 
 
-def has_assistant_history(payload):
+def has_assistant_history(payload: Mapping[str, Any]) -> bool:
     messages = payload.get("messages")
     if not isinstance(messages, list):
         return False
@@ -148,7 +157,7 @@ def has_assistant_history(payload):
     )
 
 
-def _header_lookup(headers, name):
+def _header_lookup(headers: Any, name: str) -> Any:
     getter = getattr(headers, "get", None)
     if callable(getter):
         value = getter(name)
@@ -162,7 +171,7 @@ def _header_lookup(headers, name):
     return None
 
 
-def _conversation_prefix(messages):
+def _conversation_prefix(messages: Iterable[Any]) -> list[dict[str, Any]]:
     prefix = []
     for message in messages:
         if not isinstance(message, dict):
@@ -176,7 +185,7 @@ def _conversation_prefix(messages):
     return prefix
 
 
-def request_session_key(headers, payload):
+def request_session_key(headers: Any, payload: Mapping[str, Any]) -> str:
     """Derive a stable session key from request headers or conversation prefix."""
     for header_name in ("X-OpenCode-Session", "X-Session-Id"):
         value = _header_lookup(headers, header_name)
@@ -194,13 +203,15 @@ def request_session_key(headers, payload):
     return "conv:" + hashlib.sha256(encoded).hexdigest()[:24]
 
 
-def _has_google_signature(call):
+def _has_google_signature(call: Mapping[str, Any]) -> bool:
     metadata = call.get("extra_content")
     google = metadata.get("google") if isinstance(metadata, dict) else None
     return isinstance(google, dict) and bool(google.get("thought_signature"))
 
 
-def _resolve_signature(call, cached, position):
+def _resolve_signature(
+    call: Mapping[str, Any], cached: Mapping[str, str], position: int
+) -> tuple[Any, bool]:
     signature = call.get("thought_signature")
     if not signature and cached:
         call_id = call.get("id")
@@ -211,7 +222,7 @@ def _resolve_signature(call, cached, position):
     return signature, False
 
 
-def _with_google_signature(call, signature):
+def _with_google_signature(call: dict[str, Any], signature: Any) -> dict[str, Any]:
     updated = dict(call)
     metadata = call.get("extra_content")
     google = metadata.get("google") if isinstance(metadata, dict) else None
@@ -223,7 +234,9 @@ def _with_google_signature(call, signature):
     return updated
 
 
-def _fill_message_signatures(message, cached):
+def _fill_message_signatures(
+    message: dict[str, Any], cached: Mapping[str, str]
+) -> tuple[dict[str, Any], bool]:
     tool_calls = message.get("tool_calls")
     if not isinstance(tool_calls, list):
         return message, False
@@ -244,7 +257,7 @@ def _fill_message_signatures(message, cached):
     return _updated_message(message, calls), used_cached
 
 
-def _updated_message(message, calls):
+def _updated_message(message: dict[str, Any], calls: list[Any]) -> dict[str, Any]:
     updated = dict(message)
     updated["tool_calls"] = calls
     return updated

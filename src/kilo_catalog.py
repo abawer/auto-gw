@@ -1,4 +1,8 @@
+from __future__ import annotations
+
 import json
+from collections.abc import Iterable, Mapping
+from typing import Any
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
@@ -8,30 +12,30 @@ ROUTER_PREFIXES = ("kilo-auto/", "openrouter/")
 TOOLS_ONLY_PARAMETERS = frozenset({"tools", "tool_choice"})
 
 
-def _catalog_entries(value):
+def _catalog_entries(value: Any) -> list[Any]:
     if isinstance(value, dict):
         value = value.get("data")
     return value if isinstance(value, list) else []
 
 
-def _is_free_entry(entry):
+def _is_free_entry(entry: Mapping[str, Any]) -> bool:
     if entry.get("isFree") is True:
         return True
     model_id = entry.get("id")
     return isinstance(model_id, str) and model_id.endswith(":free")
 
 
-def _is_blacklisted(model_id, exclusions):
+def _is_blacklisted(model_id: str, exclusions: Iterable[str]) -> bool:
     lowered = model_id.lower()
     return any(exclusion in lowered for exclusion in exclusions)
 
 
-def _is_router_model(model_id):
+def _is_router_model(model_id: str) -> bool:
     lowered = model_id.lower()
     return any(lowered.startswith(prefix) for prefix in ROUTER_PREFIXES)
 
 
-def _supports_agent_tools(entry):
+def _supports_agent_tools(entry: Mapping[str, Any]) -> bool:
     parameters = entry.get("supported_parameters")
     if not isinstance(parameters, list):
         return False
@@ -43,7 +47,7 @@ def _supports_agent_tools(entry):
     return True
 
 
-def filter_kilo_free_models(entries, exclusions=()):
+def filter_kilo_free_models(entries: Any, exclusions: Iterable[Any] = ()) -> list[str]:
     """Return unique free, tool-capable Kilo model IDs in catalog order."""
     lowered_exclusions = [
         exclusion.strip().lower()
@@ -75,9 +79,9 @@ def filter_kilo_free_models(entries, exclusions=()):
 
 
 def fetch_kilo_models(
-    base_url=DEFAULT_KILO_BASE_URL,
-    timeout=DEFAULT_KILO_CATALOG_TIMEOUT_SECONDS,
-):
+    base_url: str = DEFAULT_KILO_BASE_URL,
+    timeout: float = DEFAULT_KILO_CATALOG_TIMEOUT_SECONDS,
+) -> list[Any]:
     """Fetch the public Kilo model catalog without authentication."""
     request = Request(
         base_url.rstrip("/") + "/models",
@@ -93,10 +97,10 @@ def fetch_kilo_models(
 
 
 def discover_kilo_free_models(
-    base_url=DEFAULT_KILO_BASE_URL,
-    exclusions=(),
-    timeout=DEFAULT_KILO_CATALOG_TIMEOUT_SECONDS,
-):
+    base_url: str = DEFAULT_KILO_BASE_URL,
+    exclusions: Iterable[str] = (),
+    timeout: float = DEFAULT_KILO_CATALOG_TIMEOUT_SECONDS,
+) -> list[str]:
     """Fetch and filter Kilo free models, raising RuntimeError on fetch failures."""
     try:
         entries = fetch_kilo_models(base_url, timeout)

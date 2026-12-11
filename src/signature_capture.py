@@ -1,4 +1,8 @@
+from __future__ import annotations
+
 import json
+from collections.abc import Mapping
+from typing import Any
 
 from .thought_signatures import (
     extract_google_thought_signature,
@@ -8,7 +12,7 @@ from .thought_signatures import (
 MAX_SIGNATURE_CAPTURE_BYTES = 4 * 1024 * 1024
 
 
-def _tool_calls_of(choice):
+def _tool_calls_of(choice: Mapping[str, Any]) -> Any:
     container = choice.get("delta")
     if not isinstance(container, dict):
         container = choice.get("message")
@@ -18,7 +22,7 @@ def _tool_calls_of(choice):
 class GoogleSignatureCapture:
     """Incrementally extract tool-call thought signatures from JSON or SSE payloads."""
 
-    def __init__(self, headers):
+    def __init__(self, headers: Any) -> None:
         content_type = (headers.get("Content-Type") or "").lower()
         encoding = (headers.get("Content-Encoding") or "").strip().lower()
         self.is_sse = "text/event-stream" in content_type
@@ -28,7 +32,7 @@ class GoogleSignatureCapture:
         self._body_buffer = bytearray()
         self._pending = {}
 
-    def feed(self, chunk):
+    def feed(self, chunk: bytes) -> None:
         if self.disabled or not chunk:
             return
         self._captured_bytes += len(chunk)
@@ -40,13 +44,13 @@ class GoogleSignatureCapture:
         self._line_buffer.extend(chunk)
         self._drain_lines()
 
-    def _disable(self):
+    def _disable(self) -> None:
         self.disabled = True
         self._line_buffer.clear()
         self._body_buffer.clear()
         self._pending.clear()
 
-    def _drain_lines(self):
+    def _drain_lines(self) -> None:
         while True:
             newline = self._line_buffer.find(b"\n")
             if newline < 0:
@@ -55,7 +59,7 @@ class GoogleSignatureCapture:
             del self._line_buffer[: newline + 1]
             self._process_sse_line(raw_line)
 
-    def _process_sse_line(self, raw_line):
+    def _process_sse_line(self, raw_line: bytes) -> None:
         line = raw_line.decode("utf-8", errors="replace").strip()
         if not line.startswith("data:"):
             return
@@ -69,7 +73,7 @@ class GoogleSignatureCapture:
         if isinstance(event, dict):
             self._capture_event(event)
 
-    def _capture_event(self, event):
+    def _capture_event(self, event: dict[str, Any]) -> None:
         choices = event.get("choices")
         if not isinstance(choices, list):
             return
@@ -77,7 +81,7 @@ class GoogleSignatureCapture:
             if isinstance(choice, dict):
                 self._capture_choice(choice, choice_pos)
 
-    def _capture_choice(self, choice, choice_pos):
+    def _capture_choice(self, choice: dict[str, Any], choice_pos: int) -> None:
         tool_calls = _tool_calls_of(choice)
         if not isinstance(tool_calls, list):
             return
@@ -86,7 +90,7 @@ class GoogleSignatureCapture:
             if isinstance(call, dict):
                 self._capture_call(call, choice_idx, tc_pos)
 
-    def _capture_call(self, call, choice_idx, tc_pos):
+    def _capture_call(self, call: dict[str, Any], choice_idx: Any, tc_pos: int) -> None:
         slot = self._pending.setdefault((choice_idx, call.get("index", tc_pos)), {})
         call_id = call.get("id")
         if isinstance(call_id, str) and call_id:
@@ -95,14 +99,14 @@ class GoogleSignatureCapture:
         if signature:
             slot["sig"] = signature
 
-    def finalize(self):
+    def finalize(self) -> dict[str, str]:
         if self.disabled:
             return {}
         if self.is_sse:
             return self._finalize_sse()
         return self._finalize_body()
 
-    def _finalize_sse(self):
+    def _finalize_sse(self) -> dict[str, str]:
         if self._line_buffer:
             self._process_sse_line(bytes(self._line_buffer))
             self._line_buffer.clear()
@@ -112,7 +116,7 @@ class GoogleSignatureCapture:
             if slot.get("id") and slot.get("sig")
         }
 
-    def _finalize_body(self):
+    def _finalize_body(self) -> dict[str, str]:
         try:
             parsed = json.loads(bytes(self._body_buffer).decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):

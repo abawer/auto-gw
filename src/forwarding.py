@@ -1,7 +1,11 @@
+from __future__ import annotations
+
 import http.client
 import json
 import time
 import uuid
+from collections.abc import Callable, Mapping
+from typing import Any
 
 from .gateway_errors import GatewayRequestError
 from .headless_runner import DEFAULT_HEADLESS_BUDGET_SECONDS
@@ -13,13 +17,13 @@ RESPONSE_HEADERS = ("Content-Type", "Cache-Control", "Retry-After", "X-Request-I
 FORWARD_TIMEOUT_SECONDS = 180
 
 
-def read_request_body(handler):
+def read_request_body(handler: Any) -> bytes:
     if "chunked" in handler.headers.get("Transfer-Encoding", "").lower():
         return _read_chunked_body(handler)
     return _read_sized_body(handler)
 
 
-def _read_chunked_body(handler):
+def _read_chunked_body(handler: Any) -> bytes:
     chunks = []
     total = 0
     while True:
@@ -34,7 +38,7 @@ def _read_chunked_body(handler):
     return b"".join(chunks)
 
 
-def _read_chunk_size(handler):
+def _read_chunk_size(handler: Any) -> int:
     line = handler.rfile.readline(8192)
     if not line:
         raise GatewayRequestError(400, "Invalid request body")
@@ -44,19 +48,19 @@ def _read_chunk_size(handler):
         raise GatewayRequestError(400, "Invalid request body") from error
 
 
-def _read_chunk(handler, size):
+def _read_chunk(handler: Any, size: int) -> bytes:
     chunk = handler.rfile.read(size)
     if len(chunk) != size or handler.rfile.read(2) != b"\r\n":
         raise GatewayRequestError(400, "Invalid request body")
     return chunk
 
 
-def _consume_trailers(handler):
+def _consume_trailers(handler: Any) -> None:
     while handler.rfile.readline(8192) not in (b"\r\n", b"\n", b""):
         pass
 
 
-def _read_sized_body(handler):
+def _read_sized_body(handler: Any) -> bytes:
     try:
         size = int(handler.headers.get("Content-Length", "0"))
     except ValueError as error:
@@ -71,7 +75,7 @@ def _read_sized_body(handler):
     return body
 
 
-def relay_headers(headers):
+def relay_headers(headers: Any) -> dict[str, Any]:
     return {
         name.lower(): headers.get(name)
         for name in RESPONSE_HEADERS
@@ -79,7 +83,7 @@ def relay_headers(headers):
     }
 
 
-def send_json(handler, status, value):
+def send_json(handler: Any, status: int, value: Any) -> None:
     body = json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     handler.send_response(status)
     handler.send_header("Content-Type", "application/json; charset=utf-8")
@@ -88,7 +92,7 @@ def send_json(handler, status, value):
     handler.wfile.write(body)
 
 
-def write_chunk(handler, data):
+def write_chunk(handler: Any, data: bytes) -> None:
     handler.wfile.write(f"{len(data):X}\r\n".encode("ascii"))
     handler.wfile.write(data)
     handler.wfile.write(b"\r\n")
@@ -98,7 +102,7 @@ def write_chunk(handler, data):
 class _ForwardContext:
     """Per-request fallback state: attempt deadlines, deferred cooldowns, capture."""
 
-    def __init__(self, handler, server, payload):
+    def __init__(self, handler: Any, server: Any, payload: dict[str, Any]) -> None:
         self.handler = handler
         self.server = server
         self.payload = payload
@@ -115,7 +119,7 @@ class _ForwardContext:
         self.session_id = handler.headers.get("X-OpenCode-Session") or str(uuid.uuid4())
         self.session_key = request_session_key(handler.headers, payload)
 
-    def attempt_deadline(self, index, adapter):
+    def attempt_deadline(self, index: int, adapter: Any) -> float | None:
         if not adapter.opencode_headless:
             return self.deadline
         if self.headless_deadline is None:
@@ -132,7 +136,7 @@ class _ForwardContext:
             return min(self.deadline, self.headless_deadline)
         return self.deadline
 
-    def _log_skipped_budget(self):
+    def _log_skipped_budget(self) -> None:
         if not self.skipped_budget_logged:
             print(
                 "[fallback] opencode headless budget exhausted; "
@@ -141,12 +145,14 @@ class _ForwardContext:
             )
             self.skipped_budget_logged = True
 
-    def _record(self, adapter, outcome):
+    def _record(self, adapter: Any, outcome: str) -> None:
         stats = getattr(self.server, "stats", None)
         if stats is not None:
             getattr(stats, f"record_{outcome}")(adapter.name, adapter.model)
 
-    def _relay_attempt(self, index, adapter, result):
+    def _relay_attempt(
+        self, index: int, adapter: Any, result: dict[str, Any]
+    ) -> bool | None:
         """Relay an attempt; None means a pre-response timeout was noted as retryable."""
         try:
             return self.relay(index, result)
@@ -165,7 +171,7 @@ class _ForwardContext:
             )
             return None
 
-    def run_attempt(self, index, adapter):
+    def run_attempt(self, index: int, adapter: Any) -> bool:
         attempt_deadline = self.attempt_deadline(index, adapter)
         if attempt_deadline is None:
             return False
@@ -194,7 +200,7 @@ class _ForwardContext:
             self._record(adapter, "failure")
         return True
 
-    def _log_served(self, adapter, result):
+    def _log_served(self, adapter: Any, result: dict[str, Any]) -> None:
         mode = "stream" if self.payload.get("stream") else "buffered"
         print(
             f"[gateway] served by {adapter.name} ({adapter.model}) "
@@ -202,7 +208,7 @@ class _ForwardContext:
             flush=True,
         )
 
-    def _note_retry(self, result):
+    def _note_retry(self, result: dict[str, Any]) -> None:
         self.last_retryable = result
         if result.get("network_error"):
             print(
@@ -210,13 +216,13 @@ class _ForwardContext:
                 flush=True,
             )
 
-    def relay(self, index, result):
+    def relay(self, index: int, result: dict[str, Any]) -> bool:
         if "body" in result and "upstream" not in result:
             self._send_buffered(result)
             return True
         return self._relay_stream(result)
 
-    def _send_buffered(self, result):
+    def _send_buffered(self, result: dict[str, Any]) -> None:
         body = result.get("body") or b""
         repaired, changed = repair_openai_response_body(body)
         if changed:
@@ -230,14 +236,18 @@ class _ForwardContext:
         self.handler.end_headers()
         self.handler.wfile.write(body)
 
-    def _send_headers(self, headers, provider, buffered=None):
+    def _send_headers(
+        self, headers: Mapping[str, Any], provider: str, buffered: int | None = None
+    ) -> None:
         for header, value in headers.items():
             self.handler.send_header(header, value)
         self.handler.send_header("X-Fallback-Provider", provider)
         if buffered is not None:
             self.handler.send_header("Content-Length", str(buffered))
 
-    def _relay_repaired_stream(self, result, upstream, capture):
+    def _relay_repaired_stream(
+        self, result: dict[str, Any], upstream: Any, capture: Any
+    ) -> bool:
         body = self._read_upstream_body(upstream, capture)
         repaired, changed = repair_sse_body(body)
         if changed:
@@ -256,7 +266,7 @@ class _ForwardContext:
         )
         return True
 
-    def _relay_stream(self, result):
+    def _relay_stream(self, result: dict[str, Any]) -> bool:
         upstream = result["upstream"]
         capture = result.get("capture")
         status = result["status"]
@@ -285,7 +295,9 @@ class _ForwardContext:
             )
         return completed
 
-    def _start_stream(self, status, headers, provider):
+    def _start_stream(
+        self, status: int, headers: Mapping[str, Any], provider: str
+    ) -> None:
         self.handler.send_response(status)
         self._send_headers(headers, provider)
         self.handler.send_header("Connection", "close")
@@ -294,7 +306,7 @@ class _ForwardContext:
         self.handler.end_headers()
         self.handler.close_connection = True
 
-    def _should_buffer_for_tool_repair(self, result):
+    def _should_buffer_for_tool_repair(self, result: dict[str, Any]) -> bool:
         headers = result.get("headers") or {}
         content_type = headers.get("Content-Type") or headers.get("content-type") or ""
         if "text/event-stream" not in content_type.lower():
@@ -311,7 +323,7 @@ class _ForwardContext:
             for message in messages
         )
 
-    def _read_upstream_body(self, upstream, capture):
+    def _read_upstream_body(self, upstream: Any, capture: Any) -> bytes:
         chunks = []
         read_chunk = getattr(upstream, "read1", upstream.read)
         while True:
@@ -323,7 +335,7 @@ class _ForwardContext:
             chunks.append(chunk)
         return b"".join(chunks)
 
-    def _pump_stream(self, upstream, capture):
+    def _pump_stream(self, upstream: Any, capture: Any) -> None:
         read_chunk = getattr(upstream, "read1", upstream.read)
         while True:
             chunk = read_chunk(64 * 1024)
@@ -334,11 +346,11 @@ class _ForwardContext:
             write_chunk(self.handler, chunk)
         self._finish_chunked()
 
-    def _finish_chunked(self):
+    def _finish_chunked(self) -> None:
         self.handler.wfile.write(b"0\r\n\r\n")
         self.handler.wfile.flush()
 
-    def _handle_stream_timeout(self, response_started, provider):
+    def _handle_stream_timeout(self, response_started: bool, provider: str) -> None:
         if not response_started:
             return
         print(
@@ -350,14 +362,19 @@ class _ForwardContext:
         # back or pretending success.
         self.handler.close_connection = True
 
-    def _store_captured(self, capture, session_key, store_signatures=None):
+    def _store_captured(
+        self,
+        capture: Any,
+        session_key: Any,
+        store_signatures: Callable[..., None] | None = None,
+    ) -> None:
         if capture is None:
             return
         captured = capture.finalize()
         if captured and store_signatures is not None:
             store_signatures(session_key, captured)
 
-    def retry_deferred(self):
+    def retry_deferred(self) -> bool:
         if self.last_retryable is not None or not self.deferred:
             return False
         for index, adapter in self.deferred:
@@ -368,7 +385,7 @@ class _ForwardContext:
         return False
 
 
-def _send_last_retryable(handler, result):
+def _send_last_retryable(handler: Any, result: dict[str, Any]) -> None:
     handler.send_response(result["status"])
     for header, value in result["headers"].items():
         handler.send_header(header, value)
@@ -378,7 +395,7 @@ def _send_last_retryable(handler, result):
     handler.wfile.write(result["body"])
 
 
-def forward(handler, server, payload):
+def forward(handler: Any, server: Any, payload: dict[str, Any]) -> None:
     """Try providers in server order, promoting the first 2xx responder to index 0."""
     context = _ForwardContext(handler, server, payload)
     for index, adapter in enumerate(context.snapshot):

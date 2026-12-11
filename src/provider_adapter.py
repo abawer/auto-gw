@@ -1,9 +1,13 @@
+from __future__ import annotations
+
 import json
 import os
 import subprocess
 import threading
 import time
 import uuid
+from collections.abc import Iterable, Mapping
+from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -36,7 +40,7 @@ PROVIDER_COOLDOWN_MARKERS = (
 )
 
 
-def cooldown_scope(status, body=b"", headless=False):
+def cooldown_scope(status: int, body: Any = b"", headless: bool = False) -> str | None:
     """Classify a retryable failure as provider-wide, model-only, or none.
 
     Quota/rate-limit/auth failures are scoped to the whole provider family:
@@ -66,7 +70,12 @@ class Provider:
     cache. Model candidates (:class:`ProviderAdapter`) delegate to it.
     """
 
-    def __init__(self, family, cooldown_seconds, signature_cache):
+    def __init__(
+        self,
+        family: str,
+        cooldown_seconds: float,
+        signature_cache: ThoughtSignatureCache | None,
+    ) -> None:
         self.family = family
         self.cooldown_seconds = float(cooldown_seconds)
         self.signature_cache = signature_cache
@@ -75,7 +84,7 @@ class Provider:
         self._model_cooldown_until = {}
 
     @classmethod
-    def from_config(cls, config):
+    def from_config(cls, config: Mapping[str, Any]) -> Provider:
         family = config.get("providerFamily") or provider_family(
             config.get("name", "provider")
         )
@@ -85,7 +94,7 @@ class Provider:
             ThoughtSignatureCache.from_config(config),
         )
 
-    def in_cooldown(self, model=None):
+    def in_cooldown(self, model: str | None = None) -> bool:
         if self.cooldown_seconds <= 0:
             return False
         now = time.monotonic()
@@ -96,7 +105,9 @@ class Provider:
                 model, 0.0
             )
 
-    def mark_cooldown(self, scope="provider", model=None):
+    def mark_cooldown(
+        self, scope: str | None = "provider", model: str | None = None
+    ) -> None:
         if self.cooldown_seconds <= 0 or scope is None:
             return
         until = time.monotonic() + self.cooldown_seconds
@@ -106,14 +117,14 @@ class Provider:
             elif model is not None:
                 self._model_cooldown_until[model] = until
 
-    def clear_cooldown(self, model=None):
+    def clear_cooldown(self, model: str | None = None) -> None:
         with self._lock:
             self._provider_cooldown_until = 0.0
             if model is not None:
                 self._model_cooldown_until.pop(model, None)
 
 
-def _provider_cooldown_seconds(config, family):
+def _provider_cooldown_seconds(config: Mapping[str, Any], family: str) -> float:
     configured = config.get("providerCooldownSeconds")
     if configured is None:
         configured = config.get("headlessCooldownSeconds")
@@ -130,17 +141,17 @@ def _provider_cooldown_seconds(config, family):
     return DEFAULT_PROVIDER_COOLDOWN_SECONDS
 
 
-def _header(headers, name):
+def _header(headers: Any, name: str) -> Any:
     return headers.get(name) if hasattr(headers, "get") else None
 
 
 def _retry_response(
-    provider,
-    status,
-    body=b'{"error":"Provider unavailable"}',
-    headers=None,
-    network_error=False,
-):
+    provider: str,
+    status: int,
+    body: bytes = b'{"error":"Provider unavailable"}',
+    headers: Mapping[str, Any] | None = None,
+    network_error: bool = False,
+) -> dict[str, Any]:
     return {
         "kind": "retry",
         "provider": provider,
@@ -159,7 +170,9 @@ class ProviderAdapter:
     :class:`Provider`, so sibling models under one family share it.
     """
 
-    def __init__(self, config, provider=None):
+    def __init__(
+        self, config: Mapping[str, Any], provider: Provider | None = None
+    ) -> None:
         self.config = dict(config)
         self.provider = (
             provider if provider is not None else Provider.from_config(self.config)
@@ -170,20 +183,20 @@ class ProviderAdapter:
         self._load_headless()
 
     @property
-    def signature_cache(self):
+    def signature_cache(self) -> ThoughtSignatureCache | None:
         return self.provider.signature_cache
 
     @signature_cache.setter
-    def signature_cache(self, cache):
+    def signature_cache(self, cache: ThoughtSignatureCache | None) -> None:
         self.provider.signature_cache = cache
 
-    def _load_identity(self):
+    def _load_identity(self) -> None:
         self.name = self.config.get("name", "provider")
         self.base_url = self.config.get("baseUrl", "")
         self.model = self.config.get("model")
         self.api_key = self.config.get("apiKey")
 
-    def _load_behavior(self):
+    def _load_behavior(self) -> None:
         self.retry_statuses = list(self.config.get("retryStatuses", [429, 404]))
         self.retry_on_network_error = bool(self.config.get("retryOnNetworkError"))
         self.omit_body_fields = list(self.config.get("omitBodyFields", []))
@@ -193,35 +206,39 @@ class ProviderAdapter:
             self.config.get("forwardClientAuthorization")
         )
 
-    def _load_headless(self):
+    def _load_headless(self) -> None:
         self.opencode_headless = bool(self.config.get("opencodeHeadless"))
         self.opencode_command = self.config.get("opencodeCommand", "opencode")
         self.headless_timeout_seconds = self._timeout_setting()
         self.headless_cooldown_seconds = self.provider.cooldown_seconds
 
-    def _timeout_setting(self):
+    def _timeout_setting(self) -> float:
         return float(
             self.config.get("headlessTimeoutSeconds")
             or os.environ.get("OPENCODE_HEADLESS_TIMEOUT_SECONDS")
             or DEFAULT_HEADLESS_TIMEOUT_SECONDS
         )
 
-    def in_cooldown(self):
+    def in_cooldown(self) -> bool:
         return self.provider.in_cooldown(self.model)
 
-    def mark_cooldown(self, scope="provider"):
+    def mark_cooldown(self, scope: str = "provider") -> None:
         self.provider.mark_cooldown(scope, self.model)
 
-    def clear_cooldown(self):
+    def clear_cooldown(self) -> None:
         self.provider.clear_cooldown(self.model)
 
-    def _apply_cooldown(self, status, body=b"", headless=False):
+    def _apply_cooldown(
+        self, status: int, body: Any = b"", headless: bool = False
+    ) -> str | None:
         scope = cooldown_scope(status, body, headless=headless)
         if scope is not None:
             self.provider.mark_cooldown(scope, self.model)
         return scope
 
-    def _build_body(self, payload, session_key):
+    def _build_body(
+        self, payload: Mapping[str, Any], session_key: str
+    ) -> tuple[dict[str, Any], bool]:
         body = dict(payload)
         body.update(self.extra_body)
         body["model"] = self.model
@@ -233,7 +250,7 @@ class ProviderAdapter:
             body.pop(field, None)
         return body, used_cached
 
-    def _build_headers(self, incoming_headers, session_id):
+    def _build_headers(self, incoming_headers: Any, session_id: str) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
         accept_header = _header(incoming_headers, "Accept")
         if accept_header:
@@ -249,7 +266,14 @@ class ProviderAdapter:
                 headers["Authorization"] = authorization
         return headers
 
-    def execute(self, payload, headers, deadline, session_id=None, session_key=None):
+    def execute(
+        self,
+        payload: dict[str, Any],
+        headers: Any,
+        deadline: float,
+        session_id: str | None = None,
+        session_key: str | None = None,
+    ) -> dict[str, Any]:
         """Execute one upstream request and return a success/retry result dict."""
         session_id = session_id or str(uuid.uuid4())
         if session_key is None:
@@ -264,8 +288,14 @@ class ProviderAdapter:
         )
 
     def _execute_http(
-        self, body, headers, deadline, session_id, session_key, used_cached
-    ):
+        self,
+        body: dict[str, Any],
+        headers: Any,
+        deadline: float,
+        session_id: str,
+        session_key: str,
+        used_cached: bool,
+    ) -> dict[str, Any]:
         request = self._build_request(body, headers, session_id)
         try:
             upstream = self._open_upstream(request, deadline)
@@ -282,7 +312,9 @@ class ProviderAdapter:
             return self._retry_result(upstream)
         return self._success_result(upstream, session_key, used_cached)
 
-    def _build_request(self, body, headers, session_id):
+    def _build_request(
+        self, body: dict[str, Any], headers: Any, session_id: str
+    ) -> Request:
         return Request(
             self.base_url.rstrip("/") + "/chat/completions",
             data=json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode(
@@ -292,13 +324,13 @@ class ProviderAdapter:
             method="POST",
         )
 
-    def _open_upstream(self, request, deadline):
+    def _open_upstream(self, request: Request, deadline: float) -> Any:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("Fallback request timed out")
         return urlopen(request, timeout=min(remaining, STREAM_READ_TIMEOUT_SECONDS))
 
-    def _retry_result(self, upstream):
+    def _retry_result(self, upstream: Any) -> dict[str, Any]:
         body = upstream.read()
         upstream.close()
         self._apply_cooldown(upstream.status, body)
@@ -309,7 +341,9 @@ class ProviderAdapter:
             relay_headers(upstream.headers),
         )
 
-    def _success_result(self, upstream, session_key, used_cached):
+    def _success_result(
+        self, upstream: Any, session_key: str, used_cached: bool
+    ) -> dict[str, Any]:
         status = upstream.status
         if 200 <= status < 300:
             self.clear_cooldown()
@@ -328,18 +362,24 @@ class ProviderAdapter:
             "store_signatures": self.store_captured_signatures,
         }
 
-    def _sync_signature_cache(self, status, session_key, used_cached):
+    def _sync_signature_cache(
+        self, status: int, session_key: str, used_cached: bool
+    ) -> None:
         if self.signature_cache is None:
             return
         if status >= 400 and used_cached:
             self.signature_cache.flush_session(session_key)
 
-    def store_captured_signatures(self, session_key, signatures):
+    def store_captured_signatures(
+        self, session_key: str, signatures: Mapping[str, Any]
+    ) -> None:
         if self.signature_cache is None or not signatures:
             return
         self.signature_cache.put(session_key, signatures)
 
-    def _execute_headless(self, body, session_key, deadline):
+    def _execute_headless(
+        self, body: dict[str, Any], session_key: str, deadline: float
+    ) -> dict[str, Any]:
         prompt = render_prompt_for_headless(body)
         command = self._headless_command(body, prompt)
         remaining = deadline - time.monotonic()
@@ -353,7 +393,7 @@ class ProviderAdapter:
         output = self._run_process(process, attempt_timeout)
         return self._interpret_headless(output, body, session_key)
 
-    def _headless_command(self, body, prompt):
+    def _headless_command(self, body: Mapping[str, Any], prompt: str) -> list[str]:
         command = [
             self.opencode_command,
             "run",
@@ -370,7 +410,7 @@ class ProviderAdapter:
         command.append(prompt)
         return command
 
-    def _spawn(self, command):
+    def _spawn(self, command: list[str]) -> subprocess.Popen[str]:
         return subprocess.Popen(
             command,
             stdin=subprocess.DEVNULL,
@@ -381,13 +421,15 @@ class ProviderAdapter:
             errors="replace",
         )
 
-    def _headless_give_up(self, error=None):
+    def _headless_give_up(self, error: BaseException | None = None) -> dict[str, Any]:
         if not self.retry_on_network_error and error is not None:
             raise error
         self.mark_cooldown()
         return _retry_response(self.name, 502, network_error=True)
 
-    def _run_process(self, process, attempt_timeout):
+    def _run_process(
+        self, process: subprocess.Popen[str], attempt_timeout: float
+    ) -> dict[str, Any]:
         stdout_lines = []
         stderr_lines = []
         fatal = {"message": None}
@@ -405,7 +447,14 @@ class ProviderAdapter:
             "returncode": process.returncode,
         }
 
-    def _start_readers(self, process, stdout_lines, stderr_lines, fatal, fatal_lock):
+    def _start_readers(
+        self,
+        process: subprocess.Popen[str],
+        stdout_lines: list[str],
+        stderr_lines: list[str],
+        fatal: dict[str, Any],
+        fatal_lock: threading.Lock,
+    ) -> tuple[threading.Thread, threading.Thread]:
         out_reader = threading.Thread(
             target=self._read_stdout, args=(process, stdout_lines), daemon=True
         )
@@ -418,7 +467,7 @@ class ProviderAdapter:
         err_reader.start()
         return out_reader, err_reader
 
-    def _read_stdout(self, process, lines):
+    def _read_stdout(self, process: subprocess.Popen[str], lines: list[str]) -> None:
         if process.stdout is None:
             return
         try:
@@ -427,7 +476,13 @@ class ProviderAdapter:
         except (OSError, ValueError):
             pass
 
-    def _read_stderr(self, process, lines, fatal, fatal_lock):
+    def _read_stderr(
+        self,
+        process: subprocess.Popen[str],
+        lines: list[str],
+        fatal: dict[str, Any],
+        fatal_lock: threading.Lock,
+    ) -> None:
         if process.stderr is None:
             return
         try:
@@ -439,19 +494,27 @@ class ProviderAdapter:
         except (OSError, ValueError):
             pass
 
-    def _record_fatal(self, process, fatal, fatal_lock, error):
+    def _record_fatal(
+        self,
+        process: subprocess.Popen[str],
+        fatal: dict[str, Any],
+        fatal_lock: threading.Lock,
+        error: str,
+    ) -> None:
         with fatal_lock:
             if fatal["message"] is None:
                 fatal["message"] = error
         self._kill(process)
 
-    def _kill(self, process):
+    def _kill(self, process: subprocess.Popen[str]) -> None:
         try:
             process.kill()
         except OSError:
             pass
 
-    def _wait_process(self, process, attempt_timeout):
+    def _wait_process(
+        self, process: subprocess.Popen[str], attempt_timeout: float
+    ) -> bool:
         try:
             process.wait(timeout=attempt_timeout)
             return False
@@ -460,7 +523,9 @@ class ProviderAdapter:
             process.wait()
             return True
 
-    def _join_readers(self, process, readers):
+    def _join_readers(
+        self, process: subprocess.Popen[str], readers: Iterable[threading.Thread]
+    ) -> None:
         for reader in readers:
             reader.join(timeout=1)
         for pipe in (process.stdout, process.stderr):
@@ -470,7 +535,9 @@ class ProviderAdapter:
                 except OSError:
                     pass
 
-    def _interpret_headless(self, output, body, session_key):
+    def _interpret_headless(
+        self, output: Mapping[str, Any], body: dict[str, Any], session_key: str
+    ) -> dict[str, Any]:
         if output["timed_out"] and not output["early_error"]:
             timeout_error = subprocess.TimeoutExpired(self.opencode_command, 0)
             return self._headless_give_up(timeout_error)
@@ -480,7 +547,9 @@ class ProviderAdapter:
         self.clear_cooldown()
         return self._headless_success(text, body, session_key)
 
-    def _headless_failure(self, output, error_message):
+    def _headless_failure(
+        self, output: Mapping[str, Any], error_message: str | None
+    ) -> dict[str, Any]:
         message = output["early_error"] or error_message
         combined = message or output["stderr"] or output["stdout"]
         status = classify_headless_error(combined)
@@ -503,11 +572,13 @@ class ProviderAdapter:
             "body": self._error_body(message),
         }
 
-    def _error_body(self, message):
+    def _error_body(self, message: Any) -> bytes:
         text = str(message or "OpenCode headless request failed")[:500]
         return json.dumps({"error": {"message": text}}).encode("utf-8")
 
-    def _headless_success(self, text, body, session_key):
+    def _headless_success(
+        self, text: str, body: Mapping[str, Any], session_key: str
+    ) -> dict[str, Any]:
         created = int(time.time())
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
         if body.get("stream"):
@@ -528,7 +599,13 @@ class ProviderAdapter:
             "session_key": session_key,
         }
 
-    def _chunk(self, completion_id, created, delta, finish_reason=None):
+    def _chunk(
+        self,
+        completion_id: str,
+        created: int,
+        delta: Mapping[str, Any],
+        finish_reason: str | None = None,
+    ) -> dict[str, Any]:
         return {
             "id": completion_id,
             "object": "chat.completion.chunk",
@@ -537,7 +614,7 @@ class ProviderAdapter:
             "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
         }
 
-    def _sse_body(self, completion_id, created, text):
+    def _sse_body(self, completion_id: str, created: int, text: str) -> bytes:
         chunks = [
             self._chunk(completion_id, created, {"role": "assistant", "content": text}),
             self._chunk(completion_id, created, {}, "stop"),
@@ -548,7 +625,7 @@ class ProviderAdapter:
         )
         return (events + "data: [DONE]\n\n").encode("utf-8")
 
-    def _json_body(self, completion_id, created, text):
+    def _json_body(self, completion_id: str, created: int, text: str) -> bytes:
         response = {
             "id": completion_id,
             "object": "chat.completion",

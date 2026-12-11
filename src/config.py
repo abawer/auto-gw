@@ -1,6 +1,11 @@
+from __future__ import annotations
+
 import json
 import os
 import re
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+from typing import Any
 
 from .kilo_catalog import (
     DEFAULT_KILO_BASE_URL,
@@ -15,7 +20,7 @@ KILO_DISABLED_VALUES = {"0", "false", "no", "off"}
 KILO_SLUG_SEPARATOR_PATTERN = re.compile(r"[^a-z0-9]+")
 
 
-def _valid_model(value, separators):
+def _valid_model(value: str | None, separators: str) -> bool:
     return (
         bool(value)
         and len(value) <= 128
@@ -28,7 +33,7 @@ def _valid_model(value, separators):
     )
 
 
-def configured_models(configured=None):
+def configured_models(configured: str | None = None) -> list[str]:
     configured = (
         os.environ.get("GATEWAY_MODELS", "auto") if configured is None else configured
     )
@@ -41,12 +46,14 @@ def configured_models(configured=None):
     return values
 
 
-def _exclusions(excluded):
+def _exclusions(excluded: str | Iterable[str]) -> list[str]:
     values = excluded.split(",") if isinstance(excluded, str) else excluded
     return [value.strip().lower() for value in values if value.strip()]
 
 
-def configured_open_code_models(configured=None, excluded=()):
+def configured_open_code_models(
+    configured: str | None = None, excluded: str | Iterable[str] = ()
+) -> list[str]:
     configured = (
         os.environ.get("OPENCODE_MODELS", "") if configured is None else configured
     )
@@ -64,11 +71,11 @@ def configured_open_code_models(configured=None, excluded=()):
     ]
 
 
-def _valid_blacklist_entry(entry):
+def _valid_blacklist_entry(entry: Any) -> bool:
     return isinstance(entry, str) and len(entry) <= 128 and _valid_model(entry, "._:-/")
 
 
-def configured_blacklist(value):
+def configured_blacklist(value: Any) -> dict[str, list[str]]:
     if (
         not isinstance(value, dict)
         or not isinstance(value.get("models"), list)
@@ -81,24 +88,26 @@ def configured_blacklist(value):
     return {"models": [entry.lower() for entry in value["models"]]}
 
 
-def read_blacklist(path=BLACKLIST_PATH):
+def read_blacklist(path: str | Path = BLACKLIST_PATH) -> dict[str, list[str]]:
     with open(path, encoding="utf-8") as blacklist_file:
         return configured_blacklist(json.load(blacklist_file))
 
 
-def _kilo_enabled(environ):
+def _kilo_enabled(environ: Mapping[str, str]) -> bool:
     configured = environ.get("KILO_ENABLED")
     if configured is None or not configured.strip():
         return True
     return configured.strip().lower() not in KILO_DISABLED_VALUES
 
 
-def _kilo_slug(model):
+def _kilo_slug(model: str) -> str:
     slug = KILO_SLUG_SEPARATOR_PATTERN.sub("-", model.lower()).strip("-")
     return slug or "model"
 
 
-def _configured_kilo_models(environ, exclusions):
+def _configured_kilo_models(
+    environ: Mapping[str, str], exclusions: str | Iterable[str]
+) -> list[str]:
     configured = environ.get("KILO_MODELS", "").strip()
     lowered_exclusions = _exclusions(exclusions)
     if configured and configured.lower() != "auto":
@@ -129,7 +138,7 @@ def _configured_kilo_models(environ, exclusions):
         return []
 
 
-def _kilo_provider(base_url, model, api_key):
+def _kilo_provider(base_url: str, model: str, api_key: str | None) -> dict[str, Any]:
     provider = {
         "name": f"kilo-{_kilo_slug(model)}",
         "providerFamily": "kilo",
@@ -144,7 +153,9 @@ def _kilo_provider(base_url, model, api_key):
     return provider
 
 
-def _kilo_providers(environ, exclusions):
+def _kilo_providers(
+    environ: Mapping[str, str], exclusions: str | Iterable[str]
+) -> list[dict[str, Any]]:
     if not _kilo_enabled(environ):
         return []
     base_url = (
@@ -156,13 +167,15 @@ def _kilo_providers(environ, exclusions):
     return [_kilo_provider(base_url, model, api_key) for model in models]
 
 
-def _provider_credentials(environ):
+def _provider_credentials(environ: Mapping[str, str]) -> dict[str, str | None]:
     gemini_api_key = (environ.get("GEMINI_API_KEY") or "").strip() or None
     freebuff_api_key = (environ.get("FREEBUFF_API_KEY") or "").strip() or None
     return {"gemini": gemini_api_key, "freebuff": freebuff_api_key}
 
 
-def _open_code_provider(base_url, command, model, api_key):
+def _open_code_provider(
+    base_url: str, command: str, model: str, api_key: str | None
+) -> dict[str, Any]:
     provider = {
         "name": f"opencode-{model}",
         "providerFamily": "opencode",
@@ -180,14 +193,16 @@ def _open_code_provider(base_url, command, model, api_key):
     return provider
 
 
-def _open_code_providers(environ, exclusions, api_key):
+def _open_code_providers(
+    environ: Mapping[str, str], exclusions: str | Iterable[str], api_key: str | None
+) -> list[dict[str, Any]]:
     base_url = environ.get("OPENCODE_BASE_URL", DEFAULT_OPEN_CODE_BASE_URL)
     command = environ.get("OPENCODE_COMMAND", "opencode")
     models = configured_open_code_models(environ.get("OPENCODE_MODELS", ""), exclusions)
     return [_open_code_provider(base_url, command, model, api_key) for model in models]
 
 
-def _google_provider(gemini_api_key):
+def _google_provider(gemini_api_key: str | None) -> dict[str, Any]:
     return {
         "name": "google-native",
         "providerFamily": "google-native",
@@ -202,7 +217,7 @@ def _google_provider(gemini_api_key):
     }
 
 
-def _gemini_proxy_provider():
+def _gemini_proxy_provider() -> dict[str, Any]:
     return {
         "name": "gemini-proxy",
         "providerFamily": "gemini-proxy",
@@ -214,7 +229,7 @@ def _gemini_proxy_provider():
     }
 
 
-def _g4f_provider():
+def _g4f_provider() -> dict[str, Any]:
     return {
         "name": "g4f",
         "providerFamily": "g4f",
@@ -227,7 +242,7 @@ def _g4f_provider():
     }
 
 
-def _freebuff_provider(freebuff_api_key):
+def _freebuff_provider(freebuff_api_key: str | None) -> dict[str, Any]:
     return {
         "name": "freebuff",
         "providerFamily": "freebuff",
@@ -240,7 +255,11 @@ def _freebuff_provider(freebuff_api_key):
     }
 
 
-def _static_providers(credentials, environ, exclusions):
+def _static_providers(
+    credentials: Mapping[str, Any],
+    environ: Mapping[str, str],
+    exclusions: str | Iterable[str],
+) -> list[dict[str, Any]]:
     providers = [*_kilo_providers(environ, exclusions)]
     if credentials["gemini"]:
         providers.append(_google_provider(credentials["gemini"]))
@@ -251,7 +270,10 @@ def _static_providers(credentials, environ, exclusions):
     return providers
 
 
-def configured_providers(blacklist=None, environ=None):
+def configured_providers(
+    blacklist: Mapping[str, Any] | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> list[dict[str, Any]]:
     environ = os.environ if environ is None else environ
     blacklist = (
         read_blacklist() if blacklist is None else configured_blacklist(blacklist)

@@ -1,8 +1,12 @@
+from __future__ import annotations
+
 import threading
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
+from typing import Any
 
 
-def utc_now_iso():
+def utc_now_iso() -> str:
     return (
         datetime.now(timezone.utc)
         .replace(microsecond=0)
@@ -11,7 +15,7 @@ def utc_now_iso():
     )
 
 
-def provider_family(name):
+def provider_family(name: str | None) -> str:
     name = str(name or "unknown")
     if name.startswith("opencode-"):
         return "opencode"
@@ -20,12 +24,12 @@ def provider_family(name):
     return name
 
 
-def _empty_counter():
+def _empty_counter() -> dict[str, int]:
     return {"total": 0, "succeeded": 0, "failed": 0}
 
 
 class GatewayStats:
-    def __init__(self, providers=None):
+    def __init__(self, providers: Iterable[Any] | None = None) -> None:
         self._lock = threading.Lock()
         self._now = utc_now_iso
         self._started_at = self._now()
@@ -37,13 +41,13 @@ class GatewayStats:
             model = getattr(provider, "model", None) or provider.get("model")
             self._entry(name, model)
 
-    def record_attempt(self, provider, model):
+    def record_attempt(self, provider: str, model: str | None) -> None:
         with self._lock:
             self._totals["total"] += 1
             entry = self._entry(provider, model)
             entry["requests"]["total"] += 1
 
-    def record_success(self, provider, model):
+    def record_success(self, provider: str, model: str | None) -> None:
         now = self._now()
         with self._lock:
             self._totals["succeeded"] += 1
@@ -52,13 +56,13 @@ class GatewayStats:
             entry["requests"]["succeeded"] += 1
             entry["last_used_at"] = now
 
-    def record_failure(self, provider, model):
+    def record_failure(self, provider: str, model: str | None) -> None:
         with self._lock:
             self._totals["failed"] += 1
             entry = self._entry(provider, model)
             entry["requests"]["failed"] += 1
 
-    def _entry(self, provider, model):
+    def _entry(self, provider: str | None, model: str | None) -> dict[str, Any]:
         provider = provider_family(provider)
         model = str(model or "unknown")
         proxy = self._proxies.setdefault(provider, {})
@@ -70,7 +74,7 @@ class GatewayStats:
             }
         return proxy[model]
 
-    def snapshot(self):
+    def snapshot(self) -> dict[str, Any]:
         with self._lock:
             started_at = self._started_at
             last_used_at = self._last_used_at
@@ -89,12 +93,18 @@ class GatewayStats:
         return self._sorted_snapshot(started_at, last_used_at, totals, proxies)
 
     @staticmethod
-    def _model_sort_key(item):
+    def _model_sort_key(item: Mapping[str, Any]) -> tuple[int, str, str]:
         # Most recent first; nulls last. Tie-break by model name for stability.
         last_used_at = item.get("last_used_at")
         return (0 if last_used_at else 1, last_used_at or "", item.get("model", ""))
 
-    def _sorted_snapshot(self, started_at, last_used_at, totals, proxies):
+    def _sorted_snapshot(
+        self,
+        started_at: str,
+        last_used_at: str | None,
+        totals: dict[str, int],
+        proxies: dict[str, list[dict[str, Any]]],
+    ) -> dict[str, Any]:
         proxy_items = []
         for provider, models in proxies.items():
             models.sort(key=lambda item: item.get("model", ""))

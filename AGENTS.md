@@ -72,7 +72,9 @@ pre-commit run --all-files               # same checks as the commit hook
 
 A pre-commit hook (`.pre-commit-config.yaml`) runs Ruff at commit time and
 aborts the commit if anything needs fixing — re-`git add` the formatted
-files and commit again. Install it once per clone with
+files and commit again. It also runs the full test suite (`pytest`) on
+every commit and aborts if any test fails (~30s; requires
+`pip install -r requirements-dev.txt`). Install it once per clone with
 `pre-commit install`. Run format + lint + tests before finishing any change.
 
 Running bare (`python3 -m src.serve`) needs the env config and
@@ -107,10 +109,17 @@ Running bare (`python3 -m src.serve`) needs the env config and
 
 - No new runtime dependencies. Dev-only tools go in `requirements-dev.txt`
   (pinned), never in the image.
-- Ruff config lives in `pyproject.toml` (line length 88, rules `E`/`F`/`I`).
+- Ruff config lives in `pyproject.toml` (line length 88, rules
+  `E`/`F`/`I`/`ANN`).
   `E501` is deliberately ignored: the formatter wraps code, but long string
   literals (mostly in tests) can't be split safely — don't manually split
-  them or re-enable the rule.
+  them or re-enable the rule. `ANN401` is ignored because untyped JSON
+  payloads legitimately use `Any`.
+- Annotate every function in `src/` (parameters and return types) — Ruff's
+  `ANN` rules enforce this via `ruff check`/pre-commit, but the formatter
+  (`ruff format`) cannot add or infer types. Tests are exempt
+  (`tests/**` per-file ignore). Use `from __future__ import annotations`
+  where annotations reference types not yet defined or avoid import cycles.
 - Format only `src/`, `tests/`, and `cli` — not `freebuff/`, `exerciser.sh`,
   or log files.
 - Small single-purpose modules; private helpers prefixed `_`. Pass explicit

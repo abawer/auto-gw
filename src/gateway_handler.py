@@ -1,5 +1,8 @@
+from __future__ import annotations
+
 import json
 from http.server import BaseHTTPRequestHandler
+from typing import Any
 from urllib.parse import urlsplit
 
 from .forwarding import forward, read_request_body, send_json
@@ -9,7 +12,7 @@ from .gateway_errors import GatewayRequestError
 class GatewayHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         path = urlsplit(self.path).path
         if path == "/healthz":
             self._healthz()
@@ -22,14 +25,14 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return
         self._not_found()
 
-    def _healthz(self):
+    def _healthz(self) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.send_header("Content-Length", "2")
         self.end_headers()
         self.wfile.write(b"ok")
 
-    def _models(self):
+    def _models(self) -> None:
         send_json(
             self,
             200,
@@ -47,10 +50,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
             },
         )
 
-    def _stats(self):
+    def _stats(self) -> None:
         send_json(self, 200, self.server.stats.snapshot())
 
-    def do_POST(self):
+    def do_POST(self) -> None:
         if urlsplit(self.path).path != "/v1/chat/completions":
             self._not_found()
             return
@@ -59,7 +62,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return
         self._forward(payload)
 
-    def _read_payload(self):
+    def _read_payload(self) -> dict[str, Any] | None:
         try:
             payload = json.loads(read_request_body(self).decode("utf-8"))
         except GatewayRequestError as error:
@@ -73,7 +76,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return None
         return payload
 
-    def _model_enabled(self, payload):
+    def _model_enabled(self, payload: dict[str, Any]) -> bool:
         if payload.get("model") in self.server.models:
             return True
         send_json(
@@ -81,7 +84,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         )
         return False
 
-    def _forward(self, payload):
+    def _forward(self, payload: dict[str, Any]) -> None:
         try:
             forward(self, self.server, payload)
         except (BrokenPipeError, ConnectionResetError):
@@ -98,8 +101,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     {"error": {"message": "Fallback upstream request failed"}},
                 )
 
-    def _not_found(self):
+    def _not_found(self) -> None:
         send_json(self, 404, {"error": {"message": "Not found"}})
 
-    def log_message(self, fmt, *args):
+    def log_message(self, fmt: str, *args: Any) -> None:
         print("[gateway] " + (fmt % args), flush=True)

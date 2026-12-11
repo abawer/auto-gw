@@ -209,9 +209,14 @@ The gateway mounts the blacklist read-only.
 python3 -m pytest
 ```
 
-Development tooling (Ruff formatting/linting, pinned in
-`requirements-dev.txt`) is enforced by a pre-commit hook — install it once
-per clone. Formatting/lint rules are configured in `pyproject.toml`:
+Development tooling (Ruff formatting/linting and the full test suite,
+pinned in `requirements-dev.txt`) is enforced by a pre-commit hook — a
+commit is aborted unless Ruff passes and all tests pass (~30s) — install
+it once per clone. Formatting/lint rules are configured in
+`pyproject.toml`; note
+that `ruff format` cannot add type hints, so missing annotations in `src/`
+are rejected by Ruff's `ANN` lint rules during `ruff check`/pre-commit
+(tests are exempt):
 
 ```sh
 pip install -r requirements-dev.txt

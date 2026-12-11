@@ -1,9 +1,13 @@
+from __future__ import annotations
+
 import argparse
 import json
 import os
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
@@ -22,19 +26,19 @@ INSTALL_CONFIG_NAMES = (
 )
 
 
-def project_dir():
+def project_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-def _run(args, **kwargs):
+def _run(args: Any, **kwargs: Any) -> subprocess.CompletedProcess[Any]:
     return subprocess.run(args, **kwargs)
 
 
-def _docker_host():
+def _docker_host() -> str:
     return os.environ.get("DOCKER_TEST_HOST") or "localhost"
 
 
-def living_setup():
+def living_setup() -> list[str] | None:
     """Return container IDs for the compose project, or None if unknown."""
     result = _run(
         ["docker", "compose", "ps", "-aq"],
@@ -48,7 +52,7 @@ def living_setup():
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
-def _confirm(prompt):
+def _confirm(prompt: str) -> bool:
     print(prompt, end="", flush=True)
     answer = sys.stdin.readline()
     if not answer:
@@ -56,21 +60,21 @@ def _confirm(prompt):
     return answer.strip().lower() in {"y", "yes"}
 
 
-def confirm_replace():
+def confirm_replace() -> bool:
     return _confirm(
         "A living setup already exists on this system. "
         "Deploy will replace it. Continue? [Y/N]: ",
     )
 
 
-def confirm_purge():
+def confirm_purge() -> bool:
     return _confirm(
         "Purge will stop/remove services and delete configs in the installation folder. "
         "This cannot be undone. Continue? [Y/N]: ",
     )
 
 
-def cmd_deploy(args):
+def cmd_deploy(args: argparse.Namespace) -> int:
     existing = living_setup()
     if existing is None:
         print(
@@ -90,7 +94,7 @@ def cmd_deploy(args):
     return int(deploy_main())
 
 
-def _http_status(url, timeout=5):
+def _http_status(url: str, timeout: float = 5) -> tuple[int | None, str | None]:
     try:
         with urlopen(url, timeout=timeout) as response:
             return response.status, None
@@ -101,7 +105,7 @@ def _http_status(url, timeout=5):
         return None, str(reason)
 
 
-def _compose_ps():
+def _compose_ps() -> subprocess.CompletedProcess[str]:
     return _run(
         ["docker", "compose", "ps", "--format", "json"],
         cwd=project_dir(),
@@ -111,7 +115,7 @@ def _compose_ps():
     )
 
 
-def _parse_compose_ps(output):
+def _parse_compose_ps(output: str) -> list[Any]:
     """Parse docker compose ps --format json output (JSON lines or array)."""
     output = output.strip()
     if not output:
@@ -137,14 +141,14 @@ def _parse_compose_ps(output):
     return []
 
 
-def _service_statuses():
+def _service_statuses() -> tuple[list[Any] | None, str | None]:
     result = _compose_ps()
     if result.returncode != 0:
         return None, (result.stderr or result.stdout or "").strip()
     return _parse_compose_ps(result.stdout), None
 
 
-def _service_detail(item):
+def _service_detail(item: Mapping[str, Any]) -> tuple[bool, str]:
     state = item.get("State") or "unknown"
     health = item.get("Health") or ""
     detail = f"state={state}"
@@ -154,13 +158,13 @@ def _service_detail(item):
     return ok, detail
 
 
-def _print_service(description, item):
+def _print_service(description: str, item: Mapping[str, Any]) -> bool:
     ok, detail = _service_detail(item)
     print(f"{'OK' if ok else 'FAIL':4}  {description}: {detail}")
     return ok
 
 
-def _find_service(by_service, service):
+def _find_service(by_service: Mapping[str, Any], service: str) -> Any:
     item = by_service.get(service)
     if item is not None:
         return item
@@ -171,7 +175,7 @@ def _find_service(by_service, service):
     )
 
 
-def _check_compose_services():
+def _check_compose_services() -> bool:
     print("== docker compose services ==")
     statuses, error = _service_statuses()
     if statuses is None:
@@ -201,7 +205,7 @@ def _check_compose_services():
     return ok
 
 
-def _check_reachability(host):
+def _check_reachability(host: str) -> bool:
     print(f"== reachability (host={host}) ==")
     ok = True
     for name, path, port in HEALTH_ENDPOINTS:
@@ -219,7 +223,7 @@ def _check_reachability(host):
     return ok
 
 
-def _check_gateway_models(host):
+def _check_gateway_models(host: str) -> bool:
     """True when the gateway still advertises `auto`; failures were already reported."""
     models_url = f"http://{host}:8790/v1/models"
     status, err = _http_status(models_url)
@@ -239,7 +243,7 @@ def _check_gateway_models(host):
     return False
 
 
-def cmd_check(args):
+def cmd_check(args: argparse.Namespace) -> int:
     host = _docker_host()
     ok = _check_compose_services()
     ok = _check_reachability(host) and ok
@@ -252,7 +256,7 @@ def cmd_check(args):
     return 1
 
 
-def _fetch_stats_payload(url):
+def _fetch_stats_payload(url: str) -> dict[str, Any] | None:
     status, err = _http_status(url)
     if status != 200:
         detail = err if err else f"HTTP {status}"
@@ -266,7 +270,7 @@ def _fetch_stats_payload(url):
         return None
 
 
-def _print_stats_proxies(proxies):
+def _print_stats_proxies(proxies: Mapping[str, Any]) -> None:
     if not proxies:
         print("proxies: (none)")
         return
@@ -287,7 +291,7 @@ def _print_stats_proxies(proxies):
             )
 
 
-def cmd_stats(args):
+def cmd_stats(args: argparse.Namespace) -> int:
     url = f"http://{_docker_host()}:8790/stats"
     payload = _fetch_stats_payload(url)
     if payload is None:
@@ -306,7 +310,7 @@ def cmd_stats(args):
     return 0
 
 
-def _logs_command(args):
+def _logs_command(args: argparse.Namespace) -> list[str]:
     if getattr(args, "all", False):
         cmd = ["docker", "compose", "logs"]
     else:
@@ -321,17 +325,17 @@ def _logs_command(args):
     return cmd
 
 
-def cmd_logs(args):
+def cmd_logs(args: argparse.Namespace) -> int:
     result = _run(_logs_command(args), cwd=project_dir(), check=False)
     return result.returncode
 
 
-def _install_config_dir():
+def _install_config_dir() -> Path:
     # Runtime install config folder created by deploy (only this folder is purged).
     return Path.home() / ".config" / "model-fallback-gateway"
 
 
-def _purge_targets(config_dir):
+def _purge_targets(config_dir: Path) -> list[Path]:
     targets = []
     base = config_dir.resolve()
     for name in INSTALL_CONFIG_NAMES:
@@ -354,7 +358,7 @@ def _purge_targets(config_dir):
     return targets
 
 
-def _print_purge_plan(cwd, config_dir, targets):
+def _print_purge_plan(cwd: Path, config_dir: Path, targets: list[Path]) -> None:
     print("Purge plan:")
     print(f"- stop/remove compose services in {cwd}")
     if targets:
@@ -365,7 +369,7 @@ def _print_purge_plan(cwd, config_dir, targets):
         print(f"- no install-folder configs to delete in {config_dir}")
 
 
-def _run_compose_down(cwd):
+def _run_compose_down(cwd: Path) -> bool:
     result = _run(
         ["docker", "compose", "down", "--remove-orphans"], cwd=cwd, check=False
     )
@@ -374,7 +378,9 @@ def _run_compose_down(cwd):
     return result.returncode == 0
 
 
-def _delete_purge_targets(config_dir, targets):
+def _delete_purge_targets(
+    config_dir: Path, targets: list[Path]
+) -> tuple[list[Path], bool]:
     deleted = []
     ok = True
     for path in targets:
@@ -395,7 +401,7 @@ def _delete_purge_targets(config_dir, targets):
     return deleted, ok
 
 
-def cmd_purge(args):
+def cmd_purge(args: argparse.Namespace) -> int:
     cwd = project_dir()
     config_dir = _install_config_dir()
     targets = _purge_targets(config_dir)
@@ -415,7 +421,7 @@ def cmd_purge(args):
     return 1
 
 
-def build_parser():
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="gateway",
         description="Deploy and manage the model-fallback-gateway.",
@@ -450,7 +456,7 @@ def build_parser():
     return parser
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     return args.func(args)

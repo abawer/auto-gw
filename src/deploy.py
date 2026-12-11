@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+from __future__ import annotations
+
 import getpass
 import json
 import os
@@ -7,7 +9,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -38,7 +42,7 @@ class InvalidProviderAPIKey(ValueError):
     pass
 
 
-def _env_value(line, name):
+def _env_value(line: str, name: str) -> str | None:
     stripped = line.strip()
     if not stripped or stripped.startswith("#") or "=" not in stripped:
         return None
@@ -51,7 +55,7 @@ def _env_value(line, name):
     return value
 
 
-def _configured_env_value(env_path, name):
+def _configured_env_value(env_path: Path, name: str) -> str | None:
     value = None
     if env_path.exists():
         for line in env_path.read_text(encoding="utf-8").splitlines():
@@ -63,14 +67,14 @@ def _configured_env_value(env_path, name):
     return value
 
 
-def _is_env_assignment(line, name):
+def _is_env_assignment(line: str, name: str) -> bool:
     stripped = line.strip()
     if not stripped or stripped.startswith("#"):
         return False
     return stripped.split("=", 1)[0].strip() == name
 
 
-def _set_env_value(lines, name, value):
+def _set_env_value(lines: Iterable[str], name: str, value: str) -> list[str]:
     updated = []
     replaced = False
     for line in lines:
@@ -85,7 +89,7 @@ def _set_env_value(lines, name, value):
     return updated
 
 
-def _write_private_file(path, parent_dir, content):
+def _write_private_file(path: Path, parent_dir: Path | str, content: str) -> None:
     descriptor, temporary_name = tempfile.mkstemp(
         prefix=f".{path.name}.", dir=parent_dir, text=True
     )
@@ -99,11 +103,13 @@ def _write_private_file(path, parent_dir, content):
             os.unlink(temporary_name)
 
 
-def _write_env_file(env_path, config_dir, lines):
+def _write_env_file(
+    env_path: Path, config_dir: Path | str, lines: Iterable[str]
+) -> None:
     _write_private_file(env_path, config_dir, "\n".join(lines) + "\n")
 
 
-def _ensure_directory(path, mode=0o700):
+def _ensure_directory(path: Path | str, mode: int = 0o700) -> None:
     path = Path(path)
     if path.is_symlink():
         raise ValueError(f"{path} must not be a symlink")
@@ -115,7 +121,7 @@ def _ensure_directory(path, mode=0o700):
     path.chmod(mode)
 
 
-def _ensure_example(example, target, config_dir):
+def _ensure_example(example: Path, target: Path, config_dir: Path | str) -> None:
     if target.is_symlink():
         raise ValueError(f"{target} must not be a symlink")
     if target.exists():
@@ -130,7 +136,7 @@ def _ensure_example(example, target, config_dir):
     _write_private_file(target, config_dir, example.read_text(encoding="utf-8"))
 
 
-def _ensure_config_examples(project_dir, config_dir):
+def _ensure_config_examples(project_dir: Path, config_dir: Path) -> None:
     examples = (
         ("gateway.env.example", "gateway.env"),
         ("freebuff.env.example", "freebuff.env"),
@@ -144,12 +150,14 @@ def _ensure_config_examples(project_dir, config_dir):
         )
 
 
-def _ensure_aux_dirs(home_dir):
+def _ensure_aux_dirs(home_dir: Path) -> None:
     _ensure_directory(home_dir / "gemini-web-to-openai-proxy" / "deploy" / "config")
     _ensure_directory(home_dir / "gemini-web-to-openai-proxy" / "gwop-data")
 
 
-def ensure_local_files(project_dir, config_dir, home_dir):
+def ensure_local_files(
+    project_dir: Path | str, config_dir: Path | str, home_dir: Path | str
+) -> None:
     project_dir = Path(project_dir)
     config_dir = Path(config_dir)
     home_dir = Path(home_dir)
@@ -159,14 +167,14 @@ def ensure_local_files(project_dir, config_dir, home_dir):
     _ensure_aux_dirs(home_dir)
 
 
-def _current_env_value(lines, name):
+def _current_env_value(lines: Iterable[str], name: str) -> str | None:
     return next(
         (value for line in lines if (value := _env_value(line, name)) is not None),
         None,
     )
 
 
-def _provider_key_is_configured(name, configured):
+def _provider_key_is_configured(name: str, configured: str | None) -> bool:
     if configured is None or configured.startswith(PLACEHOLDER_PREFIX):
         return False
     if configured == "" and name in OPTIONAL_PROVIDER_API_KEYS:
@@ -174,7 +182,7 @@ def _provider_key_is_configured(name, configured):
     return configured != ""
 
 
-def _parse_env_file(env_path):
+def _parse_env_file(env_path: Path) -> list[str]:
     if env_path.is_symlink():
         raise ValueError(f"{env_path} must not be a symlink")
     if not env_path.exists():
@@ -182,7 +190,12 @@ def _parse_env_file(env_path):
     return env_path.read_text(encoding="utf-8").splitlines()
 
 
-def _prompt_provider_key(name, label, prompt, validator):
+def _prompt_provider_key(
+    name: str,
+    label: str,
+    prompt: Callable[[str], str],
+    validator: Callable[[str, str], None],
+) -> str | None:
     while True:
         value = prompt(f"{label} ({name}): ").strip()
         if not value:
@@ -202,7 +215,13 @@ def _prompt_provider_key(name, label, prompt, validator):
         return value
 
 
-def _ensure_provider_key(lines, name, label, prompt, validator):
+def _ensure_provider_key(
+    lines: list[str],
+    name: str,
+    label: str,
+    prompt: Callable[[str], str],
+    validator: Callable[[str, str], None],
+) -> tuple[list[str], bool]:
     configured = _current_env_value(lines, name)
     if _provider_key_is_configured(name, configured):
         return lines, False
@@ -218,7 +237,7 @@ def _ensure_provider_key(lines, name, label, prompt, validator):
     return _set_env_value(lines, name, value), True
 
 
-def ensure_provider_api_keys(config_dir):
+def ensure_provider_api_keys(config_dir: Path | str) -> None:
     config_dir = Path(config_dir)
     config_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     config_dir.chmod(0o700)
@@ -234,7 +253,7 @@ def ensure_provider_api_keys(config_dir):
         _write_env_file(env_path, config_dir, lines)
 
 
-def _env_last_value(lines, name):
+def _env_last_value(lines: Iterable[str], name: str) -> str | None:
     value = None
     for line in lines:
         candidate = _env_value(line, name)
@@ -243,7 +262,9 @@ def _env_last_value(lines, name):
     return value
 
 
-def _persist_if_changed(env_path, config_dir, lines, updated):
+def _persist_if_changed(
+    env_path: Path, config_dir: Path | str, lines: list[str], updated: list[str]
+) -> None:
     if updated != lines:
         _write_env_file(env_path, config_dir, updated)
     elif env_path.exists():
@@ -252,7 +273,7 @@ def _persist_if_changed(env_path, config_dir, lines, updated):
         _write_env_file(env_path, config_dir, updated)
 
 
-def ensure_freebuff_admin_credentials(config_dir):
+def ensure_freebuff_admin_credentials(config_dir: Path | str) -> tuple[str, str]:
     config_dir = Path(config_dir)
     env_path = config_dir / "freebuff.env"
     lines = _parse_env_file(env_path)
@@ -268,7 +289,7 @@ def ensure_freebuff_admin_credentials(config_dir):
     return username, password
 
 
-def _freebuff_request(path, method, body, cookie):
+def _freebuff_request(path: str, method: str, body: Any, cookie: str | None) -> Request:
     headers = {}
     data = None
     if body is not None:
@@ -281,7 +302,9 @@ def _freebuff_request(path, method, body, cookie):
     return Request(FREEBUFF_BASE_URL + path, data=data, headers=headers, method=method)
 
 
-def _freebuff_json_request(path, method="GET", body=None, cookie=None):
+def _freebuff_json_request(
+    path: str, method: str = "GET", body: Any = None, cookie: str | None = None
+) -> tuple[Any, Any]:
     request = _freebuff_request(path, method, body, cookie)
     try:
         with urlopen(request, timeout=10) as response:
@@ -292,14 +315,14 @@ def _freebuff_json_request(path, method="GET", body=None, cookie=None):
         ) from None
 
 
-def _session_cookie(headers):
+def _session_cookie(headers: Any) -> str:
     set_cookie = headers.get("Set-Cookie")
     if not set_cookie:
         raise RuntimeError("Freebuff admin login did not return a session cookie")
     return set_cookie.split(";", 1)[0]
 
 
-def _freebuff_admin_session(username, password):
+def _freebuff_admin_session(username: str, password: str) -> str:
     login, headers = _freebuff_json_request(
         "/api/auth/login",
         method="POST",
@@ -310,7 +333,7 @@ def _freebuff_admin_session(username, password):
     return _session_cookie(headers)
 
 
-def _existing_gateway_user(users):
+def _existing_gateway_user(users: Iterable[Any]) -> dict[str, Any] | None:
     return next(
         (
             user
@@ -322,7 +345,7 @@ def _existing_gateway_user(users):
     )
 
 
-def _freebuff_gateway_user(cookie):
+def _freebuff_gateway_user(cookie: str) -> Any:
     users_response, _ = _freebuff_json_request("/api/users", cookie=cookie)
     users = users_response.get("data")
     if not isinstance(users, list):
@@ -343,7 +366,9 @@ def _freebuff_gateway_user(cookie):
     return created.get("user")
 
 
-def ensure_freebuff_gateway_api_key(config_dir, username, password):
+def ensure_freebuff_gateway_api_key(
+    config_dir: Path | str, username: str, password: str
+) -> None:
     cookie = _freebuff_admin_session(username, password)
     gateway_user = _freebuff_gateway_user(cookie)
     if not isinstance(gateway_user, dict) or gateway_user.get("role") != "user":
@@ -360,7 +385,7 @@ def ensure_freebuff_gateway_api_key(config_dir, username, password):
     )
 
 
-def _key_validation_request(name, value):
+def _key_validation_request(name: str, value: str) -> Request:
     if name == "OPENCODE_API_KEY":
         return Request(
             OPENCODE_MODELS_URL, headers={"Authorization": f"Bearer {value}"}
@@ -374,7 +399,7 @@ def _key_validation_request(name, value):
     raise ValueError(f"Unknown provider API key: {name}")
 
 
-def validate_provider_api_key(name, value):
+def validate_provider_api_key(name: str, value: str) -> None:
     request = _key_validation_request(name, value)
     try:
         with urlopen(request, timeout=10) as response:
@@ -397,7 +422,7 @@ def validate_provider_api_key(name, value):
         )
 
 
-def _freebuff_health():
+def _freebuff_health() -> str | None:
     try:
         with urlopen("http://127.0.0.1:8787/healthz", timeout=2) as response:
             return None if response.status == 200 else f"HTTP {response.status}"
@@ -407,7 +432,7 @@ def _freebuff_health():
         return str(error.reason)
 
 
-def _wait_for_freebuff(deadline):
+def _wait_for_freebuff(deadline: float) -> None:
     last_error = "service did not become ready"
     while time.monotonic() < deadline:
         last_error = _freebuff_health()
@@ -417,7 +442,7 @@ def _wait_for_freebuff(deadline):
     raise RuntimeError(f"Freebuff did not become ready: {last_error}")
 
 
-def prepare_freebuff_for_key_setup(project_dir):
+def prepare_freebuff_for_key_setup(project_dir: Path | str) -> None:
     result = subprocess.run(
         ["docker", "compose", "up", "-d", "freebuff-proxy"],
         cwd=project_dir,
@@ -428,7 +453,7 @@ def prepare_freebuff_for_key_setup(project_dir):
     _wait_for_freebuff(time.monotonic() + 180)
 
 
-def remove_client_key(config_dir):
+def remove_client_key(config_dir: Path | str) -> None:
     config_dir = Path(config_dir)
     env_path = config_dir / "gateway.env"
     if env_path.is_symlink():
@@ -446,7 +471,7 @@ def remove_client_key(config_dir):
         _write_env_file(env_path, config_dir, updated)
 
 
-def _ensure_volume(volume_name):
+def _ensure_volume(volume_name: str) -> None:
     inspected = subprocess.run(
         ["docker", "volume", "inspect", volume_name],
         stdout=subprocess.DEVNULL,
@@ -465,12 +490,12 @@ def _ensure_volume(volume_name):
         raise RuntimeError(f"Unable to create Docker volume {volume_name}")
 
 
-def ensure_docker_volumes():
+def ensure_docker_volumes() -> None:
     for volume_name in DATA_VOLUMES:
         _ensure_volume(volume_name)
 
 
-def remote_docker_target():
+def remote_docker_target() -> tuple[str, str | None] | None:
     """Return (ssh_destination, port) when DOCKER_HOST targets a remote SSH host."""
     docker_host = os.environ.get("DOCKER_HOST", "").strip()
     if not docker_host or docker_host.startswith("unix://"):
@@ -488,11 +513,11 @@ def remote_docker_target():
     return destination, port
 
 
-def _ssh_base(port=None):
+def _ssh_base(port: str | None = None) -> list[str]:
     return ["ssh", "-p", port] if port else ["ssh"]
 
 
-def _tar_project(project_dir):
+def _tar_project(project_dir: Path | str) -> subprocess.Popen[Any]:
     return subprocess.Popen(
         [
             "tar",
@@ -509,7 +534,9 @@ def _tar_project(project_dir):
     )
 
 
-def _sync_tar(tar_process, destination, port):
+def _sync_tar(
+    tar_process: subprocess.Popen[Any], destination: str, port: str | None
+) -> None:
     remote_command = (
         "mkdir -p ~/model-fallback-gateway && tar -xf - -C ~/model-fallback-gateway"
     )
@@ -530,11 +557,11 @@ def _sync_tar(tar_process, destination, port):
         raise RuntimeError(f"Unable to sync project files to {destination}")
 
 
-def _sync_project(project_dir, destination, port):
+def _sync_project(project_dir: Path | str, destination: str, port: str | None) -> None:
     _sync_tar(_tar_project(project_dir), destination, port)
 
 
-def _run_remote_deploy(destination, port):
+def _run_remote_deploy(destination: str, port: str | None) -> int:
     command = [*_ssh_base(port)]
     if sys.stdin.isatty():
         command.append("-t")
@@ -547,13 +574,15 @@ def _run_remote_deploy(destination, port):
     return subprocess.run(command, check=False).returncode
 
 
-def deploy_over_ssh(project_dir, destination, port=None):
+def deploy_over_ssh(
+    project_dir: Path | str, destination: str, port: str | None = None
+) -> int:
     """Sync the project directory and run deploy on the remote Docker host."""
     _sync_project(project_dir, destination, port)
     return _run_remote_deploy(destination, port)
 
 
-def _freebuff_key_is_valid(api_key):
+def _freebuff_key_is_valid(api_key: str | None) -> bool:
     if not api_key:
         return False
     try:
@@ -563,7 +592,7 @@ def _freebuff_key_is_valid(api_key):
     return True
 
 
-def _ensure_freebuff_access(project_dir, config_dir):
+def _ensure_freebuff_access(project_dir: Path, config_dir: Path) -> None:
     freebuff_key = _configured_env_value(config_dir / "gateway.env", "FREEBUFF_API_KEY")
     if not freebuff_key:
         return
@@ -573,7 +602,7 @@ def _ensure_freebuff_access(project_dir, config_dir):
         ensure_freebuff_gateway_api_key(config_dir, admin_username, admin_password)
 
 
-def _compose_up(project_dir):
+def _compose_up(project_dir: Path | str) -> int:
     result = subprocess.run(
         ["docker", "compose", "up", "-d", "--build", "--remove-orphans"],
         cwd=project_dir,
@@ -582,7 +611,7 @@ def _compose_up(project_dir):
     return 0 if result.returncode == 0 else result.returncode
 
 
-def _local_deploy(project_dir):
+def _local_deploy(project_dir: Path) -> int:
     home_dir = Path.home()
     config_dir = home_dir / ".config" / "model-fallback-gateway"
     ensure_local_files(project_dir, config_dir, home_dir)
@@ -593,7 +622,7 @@ def _local_deploy(project_dir):
     return _compose_up(project_dir)
 
 
-def main():
+def main() -> int:
     project_dir = Path(__file__).resolve().parent.parent
     remote_target = remote_docker_target()
     if remote_target is not None:

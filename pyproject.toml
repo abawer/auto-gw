@@ -3,11 +3,13 @@ line-length = 88
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "I"]
+select = ["E", "F", "I", "ANN"]
 # The formatter wraps code to line-length; long string literals (mostly in
 # tests) may still exceed it and are not safely splittable.
-ignore = ["E501"]
+ignore = ["E501", "ANN401"]
 
 [tool.ruff.lint.per-file-ignores]
 # cli bootstraps sys.path before importing src.management.
 "cli" = ["E402"]
+# Tests use unittest/mock fixtures; annotations are enforced on src only.
+"tests/**" = ["ANN"]

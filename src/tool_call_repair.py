@@ -1,13 +1,17 @@
+from __future__ import annotations
+
 import json
 import re
 import uuid
+from collections.abc import Iterable, Mapping
+from typing import Any
 
 _TOOL_CALL_START_RE = re.compile(r"```[ \t]*tool_call\b", re.IGNORECASE)
 _TOOL_CALL_END_RE = re.compile(r"\s*```")
 _JSON_DECODER = json.JSONDecoder()
 
 
-def _normalize_tool_call(value):
+def _normalize_tool_call(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
     # Accept both flat {"name": ..., "arguments": ...} and nested
@@ -37,7 +41,7 @@ def _normalize_tool_call(value):
     }
 
 
-def _decode_fence_value(text, start):
+def _decode_fence_value(text: str, start: int) -> tuple[Any, int | None]:
     """Decode the JSON value after a ```tool_call marker.
 
     A regex match up to the next ``` truncates calls whose arguments contain
@@ -53,7 +57,9 @@ def _decode_fence_value(text, start):
         return None, None
 
 
-def _scan_text_tool_calls(text):
+def _scan_text_tool_calls(
+    text: str,
+) -> tuple[list[dict[str, Any]], list[tuple[int, int]]]:
     """Return (calls, spans) for ```tool_call fences in text."""
     calls = []
     spans = []
@@ -80,7 +86,7 @@ def _scan_text_tool_calls(text):
     return calls, spans
 
 
-def parse_text_tool_calls(text):
+def parse_text_tool_calls(text: Any) -> list[dict[str, Any]]:
     """Parse textual tool calls emitted as ```tool_call fences."""
     if not isinstance(text, str) or "tool_call" not in text.lower():
         return []
@@ -88,7 +94,7 @@ def parse_text_tool_calls(text):
     return calls
 
 
-def _strip_tool_call_text(text):
+def _strip_tool_call_text(text: Any) -> Any:
     if not isinstance(text, str):
         return text
     _, spans = _scan_text_tool_calls(text)
@@ -103,7 +109,7 @@ def _strip_tool_call_text(text):
     return "".join(pieces).strip()
 
 
-def repair_openai_message(message):
+def repair_openai_message(message: Any) -> tuple[Any, bool]:
     """Convert textual tool_call blocks in assistant content into tool_calls."""
     if not isinstance(message, dict):
         return message, False
@@ -121,7 +127,7 @@ def repair_openai_message(message):
     return updated, True
 
 
-def repair_openai_response_body(body):
+def repair_openai_response_body(body: bytes) -> tuple[bytes, bool]:
     """Repair a non-stream OpenAI chat completion JSON body."""
     try:
         payload = json.loads(body)
@@ -148,7 +154,7 @@ def repair_openai_response_body(body):
     ), True
 
 
-def _extract_sse_payloads(body_text):
+def _extract_sse_payloads(body_text: str) -> list[str]:
     events = []
     for block in body_text.replace("\r\n", "\n").split("\n\n"):
         data_lines = [
@@ -159,7 +165,7 @@ def _extract_sse_payloads(body_text):
     return events
 
 
-def _choice_content(choice):
+def _choice_content(choice: Mapping[str, Any]) -> str:
     for key in ("delta", "message"):
         part = choice.get(key)
         if isinstance(part, dict) and isinstance(part.get("content"), str):
@@ -167,7 +173,13 @@ def _choice_content(choice):
     return ""
 
 
-def _sse_chunk(completion_id, created, model, delta, finish_reason=None):
+def _sse_chunk(
+    completion_id: str,
+    created: Any,
+    model: Any,
+    delta: Mapping[str, Any],
+    finish_reason: str | None = None,
+) -> dict[str, Any]:
     return {
         "id": completion_id,
         "object": "chat.completion.chunk",
@@ -177,7 +189,7 @@ def _sse_chunk(completion_id, created, model, delta, finish_reason=None):
     }
 
 
-def _sse_payloads_or_none(body):
+def _sse_payloads_or_none(body: bytes) -> list[str] | None:
     """Decoded SSE payloads from body, or None when it cannot be repaired."""
     try:
         text = body.decode("utf-8")
@@ -188,7 +200,9 @@ def _sse_payloads_or_none(body):
     return _extract_sse_payloads(text) or None
 
 
-def _collect_sse_content(payloads):
+def _collect_sse_content(
+    payloads: Iterable[str],
+) -> tuple[dict[str, Any] | None, str] | None:
     """(template, content) from SSE payloads, or None on malformed JSON."""
     template = None
     content_parts = []
@@ -208,7 +222,9 @@ def _collect_sse_content(payloads):
     return template, "".join(content_parts)
 
 
-def _tool_call_chunks(template, calls):
+def _tool_call_chunks(
+    template: Mapping[str, Any] | None, calls: Iterable[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
     template = template or {}
     model = template.get("model")
     created = template.get("created", 0)
@@ -240,7 +256,7 @@ def _tool_call_chunks(template, calls):
     return chunks
 
 
-def _render_sse_chunks(chunks):
+def _render_sse_chunks(chunks: Iterable[Mapping[str, Any]]) -> bytes:
     out = "".join(
         f"data: {json.dumps(chunk, ensure_ascii=False, separators=(',', ':'))}\n\n"
         for chunk in chunks
@@ -248,7 +264,7 @@ def _render_sse_chunks(chunks):
     return (out + "data: [DONE]\n\n").encode("utf-8")
 
 
-def repair_sse_body(body):
+def repair_sse_body(body: bytes) -> tuple[bytes, bool]:
     """Repair an SSE chat completion stream where tool calls were emitted as text."""
     payloads = _sse_payloads_or_none(body)
     if payloads is None:

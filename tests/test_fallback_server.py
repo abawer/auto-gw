@@ -77,6 +77,17 @@ class FallbackServerTests(GatewayTestCase):
             self.assertIn(b"from-backup", body)
             self.assertLess(elapsed, 5.0)
             self.assertEqual(len(backup.calls), 1)
+            # Promotion happens on the handler thread after the response is
+            # relayed, so the client can observe the pre-promotion order.
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if server.provider_snapshot()[0].name == "google-native":
+                    break
+                time.sleep(0.05)
+            self.assertEqual(
+                [p.name for p in server.provider_snapshot()],
+                ["google-native", "opencode-big-pickle", "opencode-second"],
+            )
             self.assertTrue(server.provider_snapshot()[1].in_cooldown())
             self.assertTrue(server.provider_snapshot()[2].in_cooldown())
 

@@ -1,5 +1,9 @@
+from __future__ import annotations
+
 import json
 import re
+from collections.abc import Mapping
+from typing import Any
 
 DEFAULT_HEADLESS_TIMEOUT_SECONDS = 45.0
 DEFAULT_HEADLESS_BUDGET_SECONDS = 25.0
@@ -24,7 +28,7 @@ FATAL_HEADLESS_ERROR_MARKERS = (
 )
 
 
-def _content_chunks(content):
+def _content_chunks(content: Any) -> list[str]:
     chunks = []
     for item in content:
         if (
@@ -38,7 +42,7 @@ def _content_chunks(content):
     return chunks
 
 
-def _content_text(content):
+def _content_text(content: Any) -> str:
     if isinstance(content, str):
         return content
     if content is None:
@@ -48,13 +52,13 @@ def _content_text(content):
     return json.dumps(content, ensure_ascii=False)
 
 
-def _message_text(message):
+def _message_text(message: Mapping[str, Any]) -> str | None:
     role = str(message.get("role") or "user")
     text = _content_text(message.get("content"))
     return f"{role.upper()}:\n{text}" if text else None
 
 
-def render_prompt_for_headless(payload):
+def render_prompt_for_headless(payload: Mapping[str, Any]) -> str:
     """Flatten OpenAI-style messages into a single prompt for `opencode run`."""
     messages = payload.get("messages")
     if not isinstance(messages, list):
@@ -68,7 +72,7 @@ def render_prompt_for_headless(payload):
     return "\n\n".join(parts).strip()
 
 
-def _parse_event(line):
+def _parse_event(line: str) -> dict[str, Any] | None:
     try:
         event = json.loads(line)
     except json.JSONDecodeError:
@@ -76,21 +80,21 @@ def _parse_event(line):
     return event if isinstance(event, dict) else None
 
 
-def _event_text(event):
+def _event_text(event: Mapping[str, Any]) -> str | None:
     part = event.get("part")
     if isinstance(part, dict) and isinstance(part.get("text"), str):
         return part["text"]
     return None
 
 
-def _event_error(event):
+def _event_error(event: Mapping[str, Any]) -> str | None:
     error = event.get("error")
     if isinstance(error, dict):
         return error.get("message") or error.get("name") or str(error)
     return str(error) if error else None
 
 
-def parse_opencode_json_output(stdout):
+def parse_opencode_json_output(stdout: str | None) -> tuple[str | None, str | None]:
     """Extract final assistant text/error from `opencode run --format json` output."""
     text = None
     error_message = None
@@ -105,7 +109,7 @@ def parse_opencode_json_output(stdout):
     return text, error_message
 
 
-def classify_headless_error(message):
+def classify_headless_error(message: str | None) -> int:
     msg = (message or "").lower()
     if (
         "rate limit" in msg
@@ -126,7 +130,7 @@ def classify_headless_error(message):
     return 502
 
 
-def extract_fatal_opencode_stderr_error(line):
+def extract_fatal_opencode_stderr_error(line: str | None) -> str | None:
     """Return an error message if a stderr log line indicates a terminal failure."""
     if not line or "level=ERROR" not in line:
         return None
