@@ -148,12 +148,8 @@ def _kilo_providers(environ, exclusions, kilo_catalog=None):
 
 
 def _provider_credentials(environ):
-    gemini_api_key = environ.get("GEMINI_API_KEY")
-    freebuff_api_key = environ.get("FREEBUFF_API_KEY")
-    if not gemini_api_key:
-        raise ValueError("GEMINI_API_KEY is required")
-    if not freebuff_api_key:
-        raise ValueError("FREEBUFF_API_KEY is required")
+    gemini_api_key = (environ.get("GEMINI_API_KEY") or "").strip() or None
+    freebuff_api_key = (environ.get("FREEBUFF_API_KEY") or "").strip() or None
     return {"gemini": gemini_api_key, "freebuff": freebuff_api_key}
 
 
@@ -226,13 +222,14 @@ def _freebuff_provider(freebuff_api_key):
 
 
 def _static_providers(credentials, environ, exclusions, kilo_catalog=None):
-    return [
-        *_kilo_providers(environ, exclusions, kilo_catalog=kilo_catalog),
-        _google_provider(credentials["gemini"]),
-        _gemini_proxy_provider(),
-        _g4f_provider(),
-        _freebuff_provider(credentials["freebuff"]),
-    ]
+    providers = [*_kilo_providers(environ, exclusions, kilo_catalog=kilo_catalog)]
+    if credentials["gemini"]:
+        providers.append(_google_provider(credentials["gemini"]))
+    providers.append(_gemini_proxy_provider())
+    providers.append(_g4f_provider())
+    if credentials["freebuff"]:
+        providers.append(_freebuff_provider(credentials["freebuff"]))
+    return providers
 
 
 def configured_providers(blacklist=None, environ=None, kilo_catalog=None):

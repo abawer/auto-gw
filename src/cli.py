@@ -1,25 +1,18 @@
-import os
 import sys
 
-from .config import configured_models, configured_providers
-from .fallback_server import FallbackServer
+from .management import main as management_main
 
 
-def create_server(environ=None):
-    environ = os.environ if environ is None else environ
-    host = environ.get("GATEWAY_HOST") or environ.get("HOST", "0.0.0.0")
-    port = int(environ.get("PORT", "8790"))
-    models = configured_models(environ.get("GATEWAY_MODELS"))
-    providers = configured_providers(environ=environ)
-    return FallbackServer((host, port), providers, models)
-
-
-def main(argv=None):
-    server = create_server()
-    host, port = server.server_address[:2]
-    print(f"model fallback gateway listening on {host}:{port}", flush=True)
-    server.serve_forever()
-    return 0
+def main(argv=None, run=None, stdin=None, stdout=None, deploy_main=None, home_dir=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    return management_main(
+        argv,
+        run=run,
+        stdin=stdin,
+        stdout=stdout,
+        deploy_main=deploy_main,
+        home_dir=home_dir,
+    )
 
 
 if __name__ == "__main__":

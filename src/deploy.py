@@ -15,10 +15,10 @@ from urllib.request import Request, urlopen
 PLACEHOLDER_PREFIX = "replace-with-"
 PROVIDER_API_KEYS = (
     ("OPENCODE_API_KEY", "OpenCode API key (optional; press Enter for free-tier headless mode)"),
-    ("GEMINI_API_KEY", "Gemini API key"),
-    ("FREEBUFF_API_KEY", "Freebuff API key"),
+    ("GEMINI_API_KEY", "Gemini API key (optional; press Enter to skip)"),
+    ("FREEBUFF_API_KEY", "Freebuff API key (optional; press Enter to skip)"),
 )
-OPTIONAL_PROVIDER_API_KEYS = {"OPENCODE_API_KEY"}
+OPTIONAL_PROVIDER_API_KEYS = {"OPENCODE_API_KEY", "GEMINI_API_KEY", "FREEBUFF_API_KEY"}
 DATA_VOLUMES = (
     "freebuff-proxy-data",
     "g4f_har_cookies",
@@ -203,7 +203,10 @@ def _ensure_provider_key(lines, name, label, prompt, validator):
         return lines, False
     value = _prompt_provider_key(name, label, prompt, validator)
     if value is None:
-        print(f"{name} not set; using free-tier headless OpenCode mode.")
+        if name == "OPENCODE_API_KEY":
+            print(f"{name} not set; using free-tier headless OpenCode mode.")
+        else:
+            print(f"{name} not set; skipping {name.replace('_API_KEY', '').title()} provider.")
         value = ""
     return _set_env_value(lines, name, value), True
 
@@ -543,9 +546,11 @@ def _freebuff_key_is_valid(api_key):
 
 
 def _ensure_freebuff_access(project_dir, config_dir):
+    freebuff_key = _configured_env_value(config_dir / "gateway.env", "FREEBUFF_API_KEY")
+    if not freebuff_key:
+        return
     admin_username, admin_password = ensure_freebuff_admin_credentials(config_dir)
     prepare_freebuff_for_key_setup(project_dir)
-    freebuff_key = _configured_env_value(config_dir / "gateway.env", "FREEBUFF_API_KEY")
     if not _freebuff_key_is_valid(freebuff_key):
         ensure_freebuff_gateway_api_key(config_dir, admin_username, admin_password)
 
@@ -565,8 +570,8 @@ def _local_deploy(project_dir):
     ensure_local_files(project_dir, config_dir, home_dir)
     remove_client_key(config_dir)
     ensure_docker_volumes()
-    _ensure_freebuff_access(project_dir, config_dir)
     ensure_provider_api_keys(config_dir)
+    _ensure_freebuff_access(project_dir, config_dir)
     return _compose_up(project_dir)
 
 

@@ -216,7 +216,7 @@ class DeployTests(unittest.TestCase):
 
             ensure_provider_api_keys(config_dir, prompt, lambda *_args: None)
 
-            self.assertEqual(prompted, ["OpenCode API key (optional; press Enter for free-tier headless mode) (OPENCODE_API_KEY): ", "Freebuff API key (FREEBUFF_API_KEY): "])
+            self.assertEqual(prompted, ["OpenCode API key (optional; press Enter for free-tier headless mode) (OPENCODE_API_KEY): ", "Freebuff API key (optional; press Enter to skip) (FREEBUFF_API_KEY): "])
             self.assertIn("GEMINI_API_KEY=existing-gemini-key", env_path.read_text())
             self.assertIn("FREEBUFF_API_KEY=new-freebuff-key", env_path.read_text())
             self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
@@ -291,15 +291,20 @@ class DeployTests(unittest.TestCase):
             with self.assertRaises(InvalidProviderAPIKey):
                 src.deploy.validate_provider_api_key("GEMINI_API_KEY", "bad-key")
 
-    def test_requires_provider_api_keys(self):
+    def test_all_provider_keys_are_optional(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
-            # OPENCODE key is optional (blank => headless mode), but Gemini is still required.
-            with self.assertRaisesRegex(ValueError, "GEMINI_API_KEY is required"):
-                ensure_provider_api_keys(
-                    Path(temporary_directory),
-                    prompt=lambda _: "",
-                    validator=lambda *_args: None,
-                )
+            config_dir = Path(temporary_directory)
+            prompts = []
+            ensure_provider_api_keys(
+                config_dir,
+                prompt=lambda message: prompts.append(message) or "",
+                validator=lambda *_args: None,
+            )
+            env_text = (config_dir / "gateway.env").read_text()
+            self.assertIn("OPENCODE_API_KEY=", env_text)
+            self.assertIn("GEMINI_API_KEY=", env_text)
+            self.assertIn("FREEBUFF_API_KEY=", env_text)
+            self.assertEqual(len(prompts), 3)
 
     def test_blank_opencode_key_selects_headless_mode(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -362,7 +367,9 @@ class DeployTests(unittest.TestCase):
                                 def fake_prompt(message):
                                     if "OpenCode" in message:
                                         return "test-opencode-key"
-                                    return "test-gemini-key"
+                                    if "Gemini" in message:
+                                        return "test-gemini-key"
+                                    return "test-freebuff-key"
                                 with mock.patch(
                                     "src.deploy.getpass.getpass",
                                     side_effect=fake_prompt,
@@ -387,7 +394,7 @@ class DeployTests(unittest.TestCase):
                                     with contextlib.redirect_stdout(output):
                                         self.assertEqual(src.deploy.main(), 0)
 
-                                self.assertEqual(prompt.call_count, 2)
+                                self.assertEqual(prompt.call_count, 3)
 
             self.assertEqual(output.getvalue(), "")
             gateway_env = (config_dir / "gateway.env").read_text()
