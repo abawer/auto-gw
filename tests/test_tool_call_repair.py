@@ -175,6 +175,40 @@ class ToolCallRepairTests(unittest.TestCase):
         self.assertTrue(changed)
         self.assertIn('"name":"write"', repaired.decode())
 
+    def test_leaves_sse_body_without_tool_call_untouched(self):
+        body = b"data: hello\n\n"
+        repaired, changed = repair_sse_body(body)
+        self.assertFalse(changed)
+        self.assertEqual(repaired, body)
+
+    def test_leaves_non_utf8_sse_body_untouched(self):
+        body = b"\xff\xfe tool_call"
+        repaired, changed = repair_sse_body(body)
+        self.assertFalse(changed)
+        self.assertEqual(repaired, body)
+
+    def test_leaves_sse_stream_with_malformed_json_untouched(self):
+        body = b"data: {not-json tool_call}\n\n"
+        repaired, changed = repair_sse_body(body)
+        self.assertFalse(changed)
+        self.assertEqual(repaired, body)
+
+    def test_skips_non_object_sse_payloads_when_repairing(self):
+        body = b"data: 123\n\n" + sse_body(write_call("hi"))
+        repaired, changed = repair_sse_body(body)
+        self.assertTrue(changed)
+        self.assertIn('"name":"write"', repaired.decode())
+
+    def test_repaired_sse_stream_defaults_missing_template_fields(self):
+        event = {"choices": [{"delta": {"content": write_call("hi")}}]}
+        body = f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n".encode()
+        repaired, changed = repair_sse_body(body)
+        self.assertTrue(changed)
+        first = json.loads(repaired.decode().splitlines()[0][len("data: ") :])
+        self.assertTrue(first["id"].startswith("chatcmpl-"))
+        self.assertIsNone(first["model"])
+        self.assertEqual(first["created"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

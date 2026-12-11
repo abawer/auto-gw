@@ -141,33 +141,19 @@ class _ForwardContext:
             )
             self.skipped_budget_logged = True
 
-    def run_attempt(self, index, adapter):
-        attempt_deadline = self.attempt_deadline(index, adapter)
-        if attempt_deadline is None:
-            return False
+    def _record(self, adapter, outcome):
         stats = getattr(self.server, "stats", None)
         if stats is not None:
-            stats.record_attempt(adapter.name, adapter.model)
-        result = adapter.execute(
-            self.payload,
-            self.handler.headers,
-            attempt_deadline,
-            session_id=self.session_id,
-            session_key=self.session_key,
-        )
-        if result["kind"] == "retry":
-            if stats is not None:
-                stats.record_failure(adapter.name, adapter.model)
-            self._note_retry(result)
-            return False
-        self._log_served(adapter, result)
+            getattr(stats, f"record_{outcome}")(adapter.name, adapter.model)
+
+    def _relay_attempt(self, index, adapter, result):
+        """Relay an attempt; None means a pre-response timeout was noted as retryable."""
         try:
-            completed = self.relay(index, result)
+            return self.relay(index, result)
         except TimeoutError:
             # Pre-response-commit timeout during relay (e.g. while buffering for
             # tool-call repair). No bytes sent to client, so fallback is safe.
-            if stats is not None:
-                stats.record_failure(adapter.name, adapter.model)
+            self._record(adapter, "failure")
             self._note_retry(
                 {
                     "provider": result["provider"],
@@ -177,15 +163,35 @@ class _ForwardContext:
                     "network_error": True,
                 }
             )
+            return None
+
+    def run_attempt(self, index, adapter):
+        attempt_deadline = self.attempt_deadline(index, adapter)
+        if attempt_deadline is None:
+            return False
+        self._record(adapter, "attempt")
+        result = adapter.execute(
+            self.payload,
+            self.handler.headers,
+            attempt_deadline,
+            session_id=self.session_id,
+            session_key=self.session_key,
+        )
+        if result["kind"] == "retry":
+            self._record(adapter, "failure")
+            self._note_retry(result)
+            return False
+        self._log_served(adapter, result)
+        completed = self._relay_attempt(index, adapter, result)
+        if completed is None:
             return False
         if 200 <= result["status"] < 300:
-            if stats is not None:
-                stats.record_success(adapter.name, adapter.model)
+            self._record(adapter, "success")
             if completed:
                 self.server.promote_provider(index)
-        elif stats is not None:
+        else:
             # Response was relayed but not a clean success.
-            stats.record_failure(adapter.name, adapter.model)
+            self._record(adapter, "failure")
         return True
 
     def _log_served(self, adapter, result):
@@ -231,6 +237,25 @@ class _ForwardContext:
         if buffered is not None:
             self.handler.send_header("Content-Length", str(buffered))
 
+    def _relay_repaired_stream(self, result, upstream, capture):
+        body = self._read_upstream_body(upstream, capture)
+        repaired, changed = repair_sse_body(body)
+        if changed:
+            body = repaired
+            print(
+                f"[gateway] repaired textual tool_call stream from {result['provider']}",
+                flush=True,
+            )
+        self._send_buffered(
+            {
+                "status": result["status"],
+                "headers": result["headers"],
+                "provider": result["provider"],
+                "body": body,
+            }
+        )
+        return True
+
     def _relay_stream(self, result):
         upstream = result["upstream"]
         capture = result.get("capture")
@@ -239,23 +264,7 @@ class _ForwardContext:
         completed = False
         try:
             if self._should_buffer_for_tool_repair(result):
-                body = self._read_upstream_body(upstream, capture)
-                repaired, changed = repair_sse_body(body)
-                if changed:
-                    body = repaired
-                    print(
-                        f"[gateway] repaired textual tool_call stream from {result['provider']}",
-                        flush=True,
-                    )
-                self._send_buffered(
-                    {
-                        "status": status,
-                        "headers": result["headers"],
-                        "provider": result["provider"],
-                        "body": body,
-                    }
-                )
-                return True
+                return self._relay_repaired_stream(result, upstream, capture)
             self._start_stream(status, result["headers"], result["provider"])
             response_started = True
             if status not in (204, 304):

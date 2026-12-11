@@ -177,17 +177,19 @@ def _sse_chunk(completion_id, created, model, delta, finish_reason=None):
     }
 
 
-def repair_sse_body(body):
-    """Repair an SSE chat completion stream where tool calls were emitted as text."""
+def _sse_payloads_or_none(body):
+    """Decoded SSE payloads from body, or None when it cannot be repaired."""
     try:
         text = body.decode("utf-8")
     except Exception:
-        return body, False
+        return None
     if "tool_call" not in text.lower():
-        return body, False
-    payloads = _extract_sse_payloads(text)
-    if not payloads:
-        return body, False
+        return None
+    return _extract_sse_payloads(text) or None
+
+
+def _collect_sse_content(payloads):
+    """(template, content) from SSE payloads, or None on malformed JSON."""
     template = None
     content_parts = []
     for raw in payloads:
@@ -196,19 +198,21 @@ def repair_sse_body(body):
         try:
             event = json.loads(raw)
         except Exception:
-            return body, False
+            return None
         if not isinstance(event, dict):
             continue
         template = template or event
         for choice in event.get("choices") or []:
             if isinstance(choice, dict):
                 content_parts.append(_choice_content(choice))
-    calls = parse_text_tool_calls("".join(content_parts))
-    if not calls:
-        return body, False
-    model = (template or {}).get("model")
-    created = (template or {}).get("created", 0)
-    completion_id = (template or {}).get("id") or f"chatcmpl-{uuid.uuid4().hex[:24]}"
+    return template, "".join(content_parts)
+
+
+def _tool_call_chunks(template, calls):
+    template = template or {}
+    model = template.get("model")
+    created = template.get("created", 0)
+    completion_id = template.get("id") or f"chatcmpl-{uuid.uuid4().hex[:24]}"
     chunks = [
         _sse_chunk(
             completion_id, created, model, {"role": "assistant", "content": None}
@@ -233,8 +237,27 @@ def repair_sse_body(body):
             )
         )
     chunks.append(_sse_chunk(completion_id, created, model, {}, "tool_calls"))
+    return chunks
+
+
+def _render_sse_chunks(chunks):
     out = "".join(
         f"data: {json.dumps(chunk, ensure_ascii=False, separators=(',', ':'))}\n\n"
         for chunk in chunks
     )
-    return (out + "data: [DONE]\n\n").encode("utf-8"), True
+    return (out + "data: [DONE]\n\n").encode("utf-8")
+
+
+def repair_sse_body(body):
+    """Repair an SSE chat completion stream where tool calls were emitted as text."""
+    payloads = _sse_payloads_or_none(body)
+    if payloads is None:
+        return body, False
+    collected = _collect_sse_content(payloads)
+    if collected is None:
+        return body, False
+    template, content = collected
+    calls = parse_text_tool_calls(content)
+    if not calls:
+        return body, False
+    return _render_sse_chunks(_tool_call_chunks(template, calls)), True

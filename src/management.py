@@ -144,101 +144,106 @@ def _service_statuses():
     return _parse_compose_ps(result.stdout), None
 
 
-def cmd_check(args):
-    ok = True
+def _service_detail(item):
+    state = item.get("State") or "unknown"
+    health = item.get("Health") or ""
+    detail = f"state={state}"
+    if health:
+        detail += f" health={health}"
+    ok = state == "running" and health in {"", "healthy"}
+    return ok, detail
 
-    statuses, error = _service_statuses()
+
+def _print_service(description, item):
+    ok, detail = _service_detail(item)
+    print(f"{'OK' if ok else 'FAIL':4}  {description}: {detail}")
+    return ok
+
+
+def _find_service(by_service, service):
+    item = by_service.get(service)
+    if item is not None:
+        return item
+    # fall back to matching by container/service name fragment
+    return next(
+        (v for k, v in by_service.items() if service in k or k in service),
+        None,
+    )
+
+
+def _check_compose_services():
     print("== docker compose services ==")
+    statuses, error = _service_statuses()
     if statuses is None:
         print(f"FAIL  unable to query docker compose: {error}")
-        ok = False
-        statuses = []
-    else:
-        by_service = {}
-        for item in statuses:
-            name = item.get("Service") or item.get("Name") or ""
-            by_service[name] = item
-        # report known services
-        seen = set()
-        for service in COMPOSE_SERVICES:
-            item = by_service.get(service)
-            if item is None:
-                # try to match by container name fragment
-                item = next(
-                    (v for k, v in by_service.items() if service in k or k in service),
-                    None,
-                )
-            if item is None:
-                print(f"FAIL  {service}: not found")
-                ok = False
-                continue
-            seen.add(item.get("Service") or item.get("Name") or service)
-            state = item.get("State") or "unknown"
-            health = item.get("Health") or ""
-            name = item.get("Name") or service
-            detail = f"state={state}"
-            if health:
-                detail += f" health={health}"
-            service_ok = state == "running" and health in {"", "healthy"}
-            label = "OK" if service_ok else "FAIL"
-            if not service_ok:
-                ok = False
-            print(f"{label:4}  {service} ({name}): {detail}")
-        # report any extra compose services
-        for name, item in by_service.items():
-            key = item.get("Service") or item.get("Name") or name
-            if key in seen or name in COMPOSE_SERVICES:
-                continue
-            state = item.get("State") or "unknown"
-            health = item.get("Health") or ""
-            detail = f"state={state}" + (f" health={health}" if health else "")
-            service_ok = state == "running" and health in {"", "healthy"}
-            label = "OK" if service_ok else "FAIL"
-            if not service_ok:
-                ok = False
-            print(f"{label:4}  {name}: {detail}")
+        return False
+    by_service = {}
+    for item in statuses:
+        by_service[item.get("Service") or item.get("Name") or ""] = item
+    ok = True
+    seen = set()
+    for service in COMPOSE_SERVICES:
+        item = _find_service(by_service, service)
+        if item is None:
+            print(f"FAIL  {service}: not found")
+            ok = False
+            continue
+        seen.add(item.get("Service") or item.get("Name") or service)
+        name = item.get("Name") or service
+        if not _print_service(f"{service} ({name})", item):
+            ok = False
+    for name, item in by_service.items():
+        key = item.get("Service") or item.get("Name") or name
+        if key in seen or name in COMPOSE_SERVICES:
+            continue
+        if not _print_service(name, item):
+            ok = False
+    return ok
 
-    host = _docker_host()
+
+def _check_reachability(host):
     print(f"== reachability (host={host}) ==")
+    ok = True
     for name, path, port in HEALTH_ENDPOINTS:
         url = f"http://{host}:{port}{path}"
         status, err = _http_status(url)
-        if status is not None and 200 <= status < 500:
-            # 4xx still means reachable; but for health endpoints prefer 2xx.
-            if 200 <= status < 300:
-                print(f"OK    {name}: {url} (HTTP {status})")
-            else:
-                print(f"FAIL  {name}: {url} (HTTP {status})")
-                ok = False
+        if status is not None and 200 <= status < 300:
+            print(f"OK    {name}: {url} (HTTP {status})")
         elif status is not None:
+            # 4xx means reachable but health endpoints prefer 2xx; 5xx is a failure.
             print(f"FAIL  {name}: {url} (HTTP {status})")
             ok = False
         else:
             print(f"FAIL  {name}: {url} ({err})")
             ok = False
+    return ok
 
-    # Also confirm gateway serves the expected model.
+
+def _check_gateway_models(host):
+    """True when the gateway still advertises `auto`; failures were already reported."""
     models_url = f"http://{host}:8790/v1/models"
     status, err = _http_status(models_url)
-    if status == 200:
-        try:
-            with urlopen(models_url, timeout=5) as response:
-                payload = json.loads(response.read().decode("utf-8"))
-            ids = [m.get("id") for m in payload.get("data", []) if isinstance(m, dict)]
-        except Exception as e:
-            ids = None
-            err = str(e)
-        if ids and "auto" in ids:
-            print(f"OK    gateway-models: auto advertised ({models_url})")
-        else:
-            print(
-                f"FAIL  gateway-models: auto not advertised at {models_url} ({ids or err})",
-            )
-            ok = False
-    else:
-        # already reported above as gateway reachability failure; don't double-count confusingly
-        pass
+    if status != 200:
+        return True
+    try:
+        with urlopen(models_url, timeout=5) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        ids = [m.get("id") for m in payload.get("data", []) if isinstance(m, dict)]
+    except Exception as error:
+        ids = None
+        err = str(error)
+    if ids and "auto" in ids:
+        print(f"OK    gateway-models: auto advertised ({models_url})")
+        return True
+    print(f"FAIL  gateway-models: auto not advertised at {models_url} ({ids or err})")
+    return False
 
+
+def cmd_check(args):
+    host = _docker_host()
+    ok = _check_compose_services()
+    ok = _check_reachability(host) and ok
+    ok = _check_gateway_models(host) and ok
     print("== result ==")
     if ok:
         print("OK    all checks passed")
@@ -247,35 +252,24 @@ def cmd_check(args):
     return 1
 
 
-def cmd_stats(args):
-    host = _docker_host()
-    url = f"http://{host}:8790/stats"
+def _fetch_stats_payload(url):
     status, err = _http_status(url)
     if status != 200:
         detail = err if err else f"HTTP {status}"
         print(f"FAIL  stats: {url} ({detail})")
-        return 1
+        return None
     try:
         with urlopen(url, timeout=5) as response:
-            payload = json.loads(response.read().decode("utf-8"))
+            return json.loads(response.read().decode("utf-8"))
     except Exception as error:
         print(f"FAIL  stats: {url} ({error})")
-        return 1
+        return None
 
-    print(f"== gateway stats ({url}) ==")
-    print(f"started_at: {payload.get('started_at')}")
-    print(f"last_used_at: {payload.get('last_used_at')}")
-    totals = payload.get("totals") or {}
-    print(
-        "totals: "
-        f"total={totals.get('total', 0)} "
-        f"succeeded={totals.get('succeeded', 0)} "
-        f"failed={totals.get('failed', 0)}",
-    )
-    proxies = payload.get("proxies") or {}
+
+def _print_stats_proxies(proxies):
     if not proxies:
         print("proxies: (none)")
-        return 0
+        return
     for provider, models in proxies.items():
         print(f"[{provider}]")
         if not models:
@@ -291,31 +285,44 @@ def cmd_stats(args):
                 f"succeeded={req.get('succeeded', 0)} "
                 f"failed={req.get('failed', 0)}",
             )
+
+
+def cmd_stats(args):
+    url = f"http://{_docker_host()}:8790/stats"
+    payload = _fetch_stats_payload(url)
+    if payload is None:
+        return 1
+    print(f"== gateway stats ({url}) ==")
+    print(f"started_at: {payload.get('started_at')}")
+    print(f"last_used_at: {payload.get('last_used_at')}")
+    totals = payload.get("totals") or {}
+    print(
+        "totals: "
+        f"total={totals.get('total', 0)} "
+        f"succeeded={totals.get('succeeded', 0)} "
+        f"failed={totals.get('failed', 0)}",
+    )
+    _print_stats_proxies(payload.get("proxies") or {})
     return 0
 
 
-def cmd_logs(args):
-    cwd = project_dir()
-    follow = bool(getattr(args, "follow", False))
-    all_services = bool(getattr(args, "all", False))
-    tail = getattr(args, "tail", None)
-
-    if all_services:
+def _logs_command(args):
+    if getattr(args, "all", False):
         cmd = ["docker", "compose", "logs"]
-        if follow:
-            cmd.append("-f")
-        if tail is not None:
-            cmd.extend(["--tail", str(tail)])
-        result = _run(cmd, cwd=cwd, check=False)
-        return result.returncode
-
-    cmd = ["docker", "logs"]
-    if follow:
+    else:
+        cmd = ["docker", "logs"]
+    if getattr(args, "follow", False):
         cmd.append("-f")
+    tail = getattr(args, "tail", None)
     if tail is not None:
         cmd.extend(["--tail", str(tail)])
-    cmd.append(MAIN_CONTAINER)
-    result = _run(cmd, cwd=cwd, check=False)
+    if not getattr(args, "all", False):
+        cmd.append(MAIN_CONTAINER)
+    return cmd
+
+
+def cmd_logs(args):
+    result = _run(_logs_command(args), cwd=project_dir(), check=False)
     return result.returncode
 
 
@@ -347,11 +354,7 @@ def _purge_targets(config_dir):
     return targets
 
 
-def cmd_purge(args):
-    cwd = project_dir()
-    config_dir = _install_config_dir()
-    targets = _purge_targets(config_dir)
-
+def _print_purge_plan(cwd, config_dir, targets):
     print("Purge plan:")
     print(f"- stop/remove compose services in {cwd}")
     if targets:
@@ -361,18 +364,19 @@ def cmd_purge(args):
     else:
         print(f"- no install-folder configs to delete in {config_dir}")
 
-    if not confirm_purge():
-        print("Aborted.")
-        return 1
 
+def _run_compose_down(cwd):
     result = _run(
         ["docker", "compose", "down", "--remove-orphans"], cwd=cwd, check=False
     )
-    ok = result.returncode == 0
-    if not ok:
+    if result.returncode != 0:
         print("docker compose down failed.", file=sys.stderr)
+    return result.returncode == 0
 
+
+def _delete_purge_targets(config_dir, targets):
     deleted = []
+    ok = True
     for path in targets:
         try:
             # Re-check containment at deletion time.
@@ -388,10 +392,22 @@ def cmd_purge(args):
         except OSError as error:
             print(f"failed to delete {path}: {error}", file=sys.stderr)
             ok = False
+    return deleted, ok
 
+
+def cmd_purge(args):
+    cwd = project_dir()
+    config_dir = _install_config_dir()
+    targets = _purge_targets(config_dir)
+    _print_purge_plan(cwd, config_dir, targets)
+    if not confirm_purge():
+        print("Aborted.")
+        return 1
+    ok = _run_compose_down(cwd)
+    deleted, deleted_ok = _delete_purge_targets(config_dir, targets)
+    ok = ok and deleted_ok
     for path in deleted:
         print(f"deleted {path}")
-
     if ok:
         print("Purge complete.")
         return 0

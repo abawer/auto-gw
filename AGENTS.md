@@ -116,6 +116,10 @@ Running bare (`python3 -m src.serve`) needs the env config and
 - Small single-purpose modules; private helpers prefixed `_`. Pass explicit
   values production callers actually supply (an `environ` mapping, a config
   path, provider dicts) rather than reading globals/env deep in logic.
+- Keep functions short — aim for no more than ~40 lines of code. Extract a
+  helper for each distinct step, and a shared utility when logic repeats,
+  instead of letting a function grow or copy-pasting blocks. When touching
+  a longer function, split it rather than adding to it.
 - Don't add test-only hooks, flags, or branches to production code to make
   testing easier. Keep production code clean and patch/mock from the tests
   instead (`unittest.mock.patch` on module attributes, `SimpleNamespace`

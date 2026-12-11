@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.error import HTTPError, URLError
 
 from src import management
 
@@ -242,6 +243,282 @@ class CliTests(unittest.TestCase):
             self.assertFalse((config_dir / ".client-key-print-pending").exists())
             self.assertTrue(keep.exists())
             self.assertIn("Purge complete.", stdout.getvalue())
+
+    def test_logs_passes_tail_option(self):
+        run = mock.Mock(return_value=mock.Mock(returncode=0))
+        with captured(run=run):
+            rc = management.main(["logs", "-f", "--tail", "25"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            run.call_args.args[0],
+            ["docker", "logs", "-f", "--tail", "25", "model-fallback-gateway"],
+        )
+        run_all = mock.Mock(return_value=mock.Mock(returncode=0))
+        with captured(run=run_all):
+            management.main(["logs", "-a", "--tail", "5"])
+        self.assertEqual(
+            run_all.call_args.args[0],
+            ["docker", "compose", "logs", "--tail", "5"],
+        )
+
+    def test_main_logs_runs_subprocess_by_default(self):
+        with mock.patch(
+            "src.management.subprocess.run",
+            return_value=mock.Mock(returncode=0),
+        ) as run:
+            with captured():
+                rc = management.main(["logs"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(run.call_args.args[0][:2], ["docker", "logs"])
+
+    def test_deploy_aborts_on_eof_confirmation(self):
+        run = mock.Mock(
+            return_value=mock.Mock(returncode=0, stdout="abc123\n", stderr="")
+        )
+        with captured(run=run, stdin_text="") as stdout:
+            with mock.patch("src.deploy.main", return_value=0) as deploy_main:
+                rc = management.main(["deploy"])
+        self.assertEqual(rc, 1)
+        deploy_main.assert_not_called()
+        self.assertIn("Aborted.", stdout.getvalue())
+
+    def test_http_status_reports_status_and_errors(self):
+        ok = mock.MagicMock(status=204)
+        ok.__enter__.return_value = ok
+        with mock.patch("src.management.urlopen", return_value=ok):
+            self.assertEqual(management._http_status("http://x.test"), (204, None))
+        http_error = HTTPError("http://x.test", 404, "not found", None, None)
+        with mock.patch("src.management.urlopen", side_effect=http_error):
+            self.assertEqual(management._http_status("http://x.test"), (404, None))
+        with mock.patch(
+            "src.management.urlopen", side_effect=URLError("connection refused")
+        ):
+            status, err = management._http_status("http://x.test")
+        self.assertIsNone(status)
+        self.assertEqual(err, "connection refused")
+
+    def test_parse_compose_ps_variants(self):
+        parse = management._parse_compose_ps
+        self.assertEqual(parse("  "), [])
+        self.assertEqual(parse('[{"Service":"a"}]'), [{"Service": "a"}])
+        self.assertEqual(parse('{"Service":"a"}'), [{"Service": "a"}])
+        self.assertEqual(
+            parse('{"Service":"a"}\n\nnot json\n{"Service":"b"}'),
+            [{"Service": "a"}, {"Service": "b"}],
+        )
+        self.assertEqual(parse("123"), [])
+
+    def test_check_reports_failures_across_sections(self):
+        ps_json = json.dumps(
+            [
+                {
+                    "Service": "",
+                    "Name": "model-fallback-gateway",
+                    "State": "running",
+                    "Health": "healthy",
+                },
+                {
+                    "Service": "freebuff-proxy",
+                    "Name": "freebuff-proxy",
+                    "State": "exited",
+                    "Health": "unhealthy",
+                },
+                {
+                    "Service": "g4f",
+                    "Name": "gpt4free",
+                    "State": "running",
+                    "Health": "",
+                },
+                {
+                    "Service": "extra-svc",
+                    "Name": "extra",
+                    "State": "exited",
+                    "Health": "",
+                },
+            ]
+        )
+        run = mock.Mock(return_value=mock.Mock(returncode=0, stdout=ps_json, stderr=""))
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = b'{"data":[{"id":"other"}]}'
+        statuses = [
+            (200, None),
+            (404, None),
+            (500, None),
+            (None, "connection refused"),
+            (200, None),
+        ]
+        with captured(run=run) as stdout:
+            with mock.patch("src.management._http_status", side_effect=statuses):
+                with mock.patch("src.management.urlopen", return_value=response):
+                    rc = management.main(["check"])
+        out = stdout.getvalue()
+        self.assertEqual(rc, 1)
+        self.assertIn("FAIL  freebuff-proxy", out)
+        self.assertIn("FAIL  gemini-web: not found", out)
+        self.assertIn("FAIL  extra-svc", out)
+        self.assertIn("auto not advertised", out)
+        self.assertIn("one or more checks failed", out)
+
+    def test_check_fails_when_gateway_models_read_fails(self):
+        ps_json = json.dumps(
+            [
+                {"Service": service, "Name": service, "State": "running", "Health": ""}
+                for service in ("gateway", "freebuff-proxy", "g4f", "gemini-web")
+            ]
+        )
+        run = mock.Mock(return_value=mock.Mock(returncode=0, stdout=ps_json, stderr=""))
+        with captured(run=run) as stdout:
+            with mock.patch("src.management._http_status", return_value=(200, None)):
+                with mock.patch("src.management.urlopen", side_effect=OSError("boom")):
+                    rc = management.main(["check"])
+        self.assertEqual(rc, 1)
+        self.assertIn("auto not advertised at", stdout.getvalue())
+        self.assertIn("(boom)", stdout.getvalue())
+
+    def test_check_fails_when_compose_query_fails(self):
+        run = mock.Mock(
+            return_value=mock.Mock(returncode=1, stdout="", stderr="docker missing")
+        )
+        with captured(run=run) as stdout:
+            with mock.patch(
+                "src.management._http_status", return_value=(None, "connection refused")
+            ):
+                rc = management.main(["check"])
+        self.assertEqual(rc, 1)
+        self.assertIn(
+            "unable to query docker compose: docker missing", stdout.getvalue()
+        )
+
+    def test_stats_reports_fetch_failures(self):
+        with self.subTest("connection error"):
+            with captured() as stdout:
+                with mock.patch(
+                    "src.management._http_status",
+                    return_value=(None, "connection refused"),
+                ):
+                    rc = management.main(["stats"])
+            self.assertEqual(rc, 1)
+            self.assertIn("(connection refused)", stdout.getvalue())
+        with self.subTest("http error"):
+            with captured() as stdout:
+                with mock.patch(
+                    "src.management._http_status", return_value=(503, None)
+                ):
+                    rc = management.main(["stats"])
+            self.assertEqual(rc, 1)
+            self.assertIn("(HTTP 503)", stdout.getvalue())
+        with self.subTest("read error"):
+            with captured() as stdout:
+                with mock.patch(
+                    "src.management._http_status", return_value=(200, None)
+                ):
+                    with mock.patch(
+                        "src.management.urlopen", side_effect=OSError("boom")
+                    ):
+                        rc = management.main(["stats"])
+            self.assertEqual(rc, 1)
+            self.assertIn("(boom)", stdout.getvalue())
+
+    def test_stats_prints_empty_proxies(self):
+        for payload, expected in (
+            ({"totals": {}, "proxies": {}}, "proxies: (none)"),
+            ({"totals": {}, "proxies": {"empty": []}}, "(no models)"),
+        ):
+            with self.subTest(expected=expected):
+                response = mock.MagicMock()
+                response.__enter__.return_value.read.return_value = json.dumps(
+                    payload
+                ).encode()
+                with captured() as stdout:
+                    with mock.patch(
+                        "src.management._http_status", return_value=(200, None)
+                    ):
+                        with mock.patch(
+                            "src.management.urlopen", return_value=response
+                        ):
+                            rc = management.main(["stats"])
+                self.assertEqual(rc, 0)
+                self.assertIn(expected, stdout.getvalue())
+
+    def test_purge_reports_compose_down_failure(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            config_dir = home / ".config" / "model-fallback-gateway"
+            config_dir.mkdir(parents=True)
+            env = config_dir / "gateway.env"
+            env.write_text("SECRET=1\n")
+            run = mock.Mock(return_value=mock.Mock(returncode=1))
+            with mock.patch("src.management.Path.home", return_value=home):
+                with mock.patch("sys.stderr", io.StringIO()) as stderr:
+                    with captured(run=run, stdin_text="yes\n") as stdout:
+                        rc = management.main(["purge"])
+            self.assertEqual(rc, 1)
+            self.assertIn("docker compose down failed.", stderr.getvalue())
+            self.assertIn("Purge incomplete.", stdout.getvalue())
+            self.assertFalse(env.exists())
+
+    def test_purge_without_targets_aborts_on_decline(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            run = mock.Mock(return_value=mock.Mock(returncode=0))
+            with mock.patch("src.management.Path.home", return_value=home):
+                with captured(run=run, stdin_text="n\n") as stdout:
+                    rc = management.main(["purge"])
+            self.assertEqual(rc, 1)
+            run.assert_not_called()
+            self.assertIn("no install-folder configs to delete", stdout.getvalue())
+
+    def test_purge_delete_failure_is_reported(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            config_dir = home / ".config" / "model-fallback-gateway"
+            config_dir.mkdir(parents=True)
+            env = config_dir / "gateway.env"
+            env.write_text("SECRET=1\n")
+            run = mock.Mock(return_value=mock.Mock(returncode=0))
+            with mock.patch("src.management.Path.home", return_value=home):
+                with mock.patch("sys.stderr", io.StringIO()) as stderr:
+                    with mock.patch(
+                        "pathlib.Path.unlink", side_effect=OSError("denied")
+                    ):
+                        with captured(run=run, stdin_text="yes\n") as stdout:
+                            rc = management.main(["purge"])
+            self.assertEqual(rc, 1)
+            self.assertIn("failed to delete", stderr.getvalue())
+            self.assertIn("Purge incomplete.", stdout.getvalue())
+            self.assertTrue(env.exists())
+
+    def test_delete_purge_targets_skips_paths_outside_config_dir(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            config_dir = home / ".config" / "model-fallback-gateway"
+            config_dir.mkdir(parents=True)
+            outside = home / "outside.env"
+            outside.write_text("SECRET=1\n")
+            with mock.patch("sys.stderr", io.StringIO()) as stderr:
+                deleted, ok = management._delete_purge_targets(config_dir, [outside])
+            self.assertEqual(deleted, [])
+            self.assertFalse(ok)
+            self.assertIn("skipping non-install path", stderr.getvalue())
+            self.assertTrue(outside.exists())
+
+    def test_purge_skips_symlinked_config_targets(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            config_dir = home / ".config" / "model-fallback-gateway"
+            config_dir.mkdir(parents=True)
+            outside = home / "outside.env"
+            outside.write_text("SECRET=1\n")
+            link = config_dir / "gateway.env"
+            link.symlink_to(outside)
+            run = mock.Mock(return_value=mock.Mock(returncode=0))
+            with mock.patch("src.management.Path.home", return_value=home):
+                with captured(run=run, stdin_text="n\n") as stdout:
+                    rc = management.main(["purge"])
+            self.assertEqual(rc, 1)
+            self.assertIn("no install-folder configs to delete", stdout.getvalue())
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(outside.read_text(), "SECRET=1\n")
 
 
 if __name__ == "__main__":

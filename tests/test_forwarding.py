@@ -2,9 +2,11 @@ import json
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from unittest import mock
 from urllib.request import Request, urlopen
 
+from src.forwarding import _ForwardContext
 from tests.gateway_support import GatewayTestCase, UpstreamHandler
 
 
@@ -647,6 +649,34 @@ class ForwardingTests(GatewayTestCase):
         self.assertIn('"name":"write"', text)
         self.assertIn('"finish_reason":"tool_calls"', text)
         self.assertNotIn("```tool_call", text)
+
+    def _forward_context(self, stats):
+        handler = mock.Mock()
+        handler.headers = {}
+        server = mock.Mock()
+        server.provider_snapshot.return_value = []
+        server.stats = stats
+        return _ForwardContext(handler, server, {}), server
+
+    def test_relay_attempt_timeout_is_retryable_and_records_failure(self):
+        context, server = self._forward_context(stats=mock.Mock())
+        adapter = SimpleNamespace(name="p1", model="m1")
+        result = {"provider": "p1", "status": 200, "headers": {}, "body": b""}
+
+        with mock.patch.object(
+            _ForwardContext, "relay", side_effect=TimeoutError("slow")
+        ):
+            completed = context._relay_attempt(0, adapter, result)
+
+        self.assertIsNone(completed)
+        server.stats.record_failure.assert_called_once_with("p1", "m1")
+        self.assertEqual(context.last_retryable["status"], 502)
+        self.assertTrue(context.last_retryable["network_error"])
+
+    def test_record_without_stats_is_noop(self):
+        context, _server = self._forward_context(stats=None)
+        adapter = SimpleNamespace(name="p1", model="m1")
+        context._record(adapter, "attempt")  # must not raise
 
 
 if __name__ == "__main__":
