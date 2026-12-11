@@ -212,20 +212,25 @@ class CliTests(unittest.TestCase):
             "cooled_down": {
                 "name": "opencode-big-pickle",
                 "model": "big-pickle",
-                "scope": "provider",
+                "scope": "model",
             },
-            "next": {"name": "kilo-m1", "model": "m1"},
+            "next": {"name": "opencode-second", "model": "second"},
         }
         response = mock.MagicMock()
         response.__enter__.return_value.read.return_value = json.dumps(payload).encode()
         with captured() as stdout:
-            with mock.patch("src.ops.management.urlopen", return_value=response):
+            with mock.patch(
+                "src.ops.management.urlopen", return_value=response
+            ) as urlopen_mock:
                 rc = management.main(["next"])
 
         out = stdout.getvalue()
         self.assertEqual(rc, 0, out)
-        self.assertIn("opencode-big-pickle", out)
-        self.assertIn("kilo-m1", out)
+        self.assertIn("Rotated opencode-big-pickle (big-pickle) [scope=model]", out)
+        self.assertIn("opencode-second", out)
+        # Default scope is model rotation, not provider-family rotation.
+        req = urlopen_mock.call_args.args[0]
+        self.assertEqual(json.loads(req.data.decode("utf-8")), {"scope": "model"})
 
     def test_next_supports_model_scope_and_reports_http_failure(self):
         payload = {

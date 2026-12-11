@@ -46,7 +46,10 @@ The server blacklist excludes model IDs containing `nemotron`; entries are
 case-insensitive substrings applied to both OpenCode model IDs and Kilo catalog
 IDs, so entries like `nvidia/nemotron` or `lfm-3-1.7b` also work. OpenCode quota,
 unavailable-model, and payment errors are retryable, so the gateway continues
-to the next candidate/provider. The gateway sets `reasoning_effort` to at least
+to the next candidate/provider. On a retryable error the gateway itself
+rotates: the failing candidate is demoted to the back of the queue and the
+request walks on to the next candidate, whose success promotes it to front.
+The gateway sets `reasoning_effort` to at least
 `medium` on forwarded requests (preserving higher client values such as `high`).
 For Google-native requests, the gateway caches returned tool-call
 `thought_signature` values per session (flushing on new sessions or mid-session
@@ -155,6 +158,7 @@ Use the executable `./cli` (or `python3 -m src.ops.management`) for deploy/manag
 ./cli logs -a  # logs for all compose services
 ./cli logs -af # follow all compose service logs (-a -f / -fa also work)
 ./cli stats    # show per-proxy/model usage stats from GET /stats
+./cli next     # rotate away from the current model to the next candidate
 ./cli purge    # stop/remove services and delete install-folder configs (asks Y/N)
 ```
 
@@ -195,6 +199,16 @@ rely on the client's OpenCode auth headers; if the client has no/invalid
 OpenCode auth, the gateway can still fall back to other providers. Kilo free
 models are discovered from Kilo's public catalog when the gateway starts, so
 restart the gateway after deploying to refresh them.
+
+`next` (`POST /cooldown`) durably rotates: the next available candidate is
+promoted to front immediately and the current model is flagged rotated-away,
+so following requests use the successor and repeated `next` calls walk the
+list without an intervening request. The rotated-away model is not revived
+as a last resort — if the successor errors, the gateway walks on to further
+candidates instead — and its flag clears once another candidate succeeds.
+`--scope model` (default) rotates to the next candidate; `--scope provider`
+rotates away from the whole provider family. Rotation is a no-op when no
+other candidate is available.
 
 The gateway mounts the blacklist read-only.
 

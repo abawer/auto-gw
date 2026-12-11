@@ -441,8 +441,11 @@ def cmd_next(args: argparse.Namespace) -> int:
         return 1
     cooled = data.get("cooled_down") or {}
     nxt = data.get("next")
+    if not cooled:
+        print("No rotation: no other candidate available")
+        return 0
     print(
-        f"Cooled down {cooled.get('name')} ({cooled.get('model')}) "
+        f"Rotated {cooled.get('name')} ({cooled.get('model')}) "
         f"[scope={cooled.get('scope')}]"
     )
     if nxt:
@@ -494,13 +497,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     nxt = sub.add_parser(
         "next",
-        help="Intentionally cool down the current model to fall through to the next available one.",
+        help="Rotate away from the current model to the next available one.",
     )
     nxt.add_argument(
         "--scope",
         choices=("provider", "model"),
-        default="provider",
-        help="Cooldown scope (default: provider).",
+        default="model",
+        help="Rotation scope (default: model; provider rotates the whole family).",
     )
     nxt.set_defaults(func=cmd_next)
 

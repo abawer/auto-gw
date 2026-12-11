@@ -51,6 +51,8 @@ class ReasoningGatewayTests(GatewayTestCase):
         )
         # Keep deterministic order; this test validates payload shaping, not promotion.
         server.promote_provider = lambda index: None
+        server.promote_adapter = lambda adapter: None
+        server.demote_provider = lambda adapter: None
 
         for requested, expected in [
             (None, "medium"),

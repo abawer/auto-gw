@@ -118,7 +118,7 @@ class GatewayHandlerTests(GatewayTestCase):
         second_url, second = self.start_upstream(
             lambda _body: {"status": 200, "body": b'{"ok":"second"}'}
         )
-        _, gateway_url = self.start_gateway(
+        server, gateway_url = self.start_gateway(
             [
                 {
                     "name": "opencode-first",
@@ -142,6 +142,12 @@ class GatewayHandlerTests(GatewayTestCase):
         cooldown_info = json.loads(body)
         self.assertEqual(cooldown_info["cooled_down"]["model"], "first-model")
         self.assertEqual(cooldown_info["next"]["model"], "second-model")
+        # Rotation is durable and immediate: the successor is front before
+        # any request succeeds, and the demoted model is flagged.
+        snapshot = server.provider_snapshot()
+        self.assertEqual([p.model for p in snapshot], ["second-model", "first-model"])
+        self.assertTrue(snapshot[1].intentionally_rotated)
+        self.assertFalse(snapshot[0].intentionally_rotated)
 
         status, headers, resp_body = self.request(
             gateway_url + "/v1",
@@ -159,6 +165,8 @@ class GatewayHandlerTests(GatewayTestCase):
         by_model = {m["model"]: m for m in stats["proxies"]["opencode"]}
         self.assertEqual(by_model["first-model"]["rotated"], 1)
         self.assertEqual(by_model["second-model"]["requests"]["succeeded"], 1)
+        # The successor's success lands the rotation: flags are cleared.
+        self.assertFalse(any(p.intentionally_rotated for p in server.providers))
 
     def test_cooldown_endpoint_handles_invalid_scope_and_empty_providers(self):
         _, gateway_url = self.start_gateway(
@@ -189,8 +197,8 @@ class GatewayHandlerTests(GatewayTestCase):
         self.assertEqual(status, 400)
         self.assertIn(b"No providers configured", body)
 
-    def test_cooldown_endpoint_returns_none_next_when_all_others_in_cooldown(self):
-        _, gateway_url = self.start_gateway(
+    def test_cooldown_endpoint_is_noop_when_no_successor_available(self):
+        server, gateway_url = self.start_gateway(
             [
                 {
                     "name": "opencode-first",
@@ -208,14 +216,152 @@ class GatewayHandlerTests(GatewayTestCase):
                 },
             ]
         )
-        status, _, _ = self.request(gateway_url, "/cooldown", {"scope": "provider"})
-        self.assertEqual(status, 200)
+        # Provider scope would cool the whole family, so there is no
+        # successor in another family: rotation is a no-op (twice), with
+        # no state change and no rotated stat recorded.
+        for _ in range(2):
+            status, _, body = self.request(
+                gateway_url, "/cooldown", {"scope": "provider"}
+            )
+            self.assertEqual(status, 200)
+            data = json.loads(body)
+            self.assertIsNone(data["cooled_down"])
+            self.assertIsNone(data["next"])
 
-        status, _, body = self.request(gateway_url, "/cooldown", {"scope": "provider"})
+        self.assertEqual(
+            [p.model for p in server.provider_snapshot()],
+            ["first-model", "second-model"],
+        )
+        self.assertFalse(any(p.intentionally_rotated for p in server.providers))
+        self.assertFalse(any(p.in_cooldown() for p in server.providers))
+        stats = server.stats.snapshot()
+        models = {m["model"]: m for m in stats["proxies"]["opencode"]}
+        self.assertEqual(models["first-model"]["rotated"], 0)
+
+    def test_repeated_cooldown_walks_the_list_without_intervening_request(self):
+        server, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": f"p-{model}",
+                    "providerCooldownSeconds": 60,
+                    "baseUrl": "http://127.0.0.1:1/v1",
+                    "model": model,
+                }
+                for model in ("m1", "m2", "m3")
+            ]
+        )
+
+        status, _, body = self.request(gateway_url, "/cooldown", {})
         self.assertEqual(status, 200)
         data = json.loads(body)
-        self.assertEqual(data["cooled_down"]["model"], "first-model")
-        self.assertIsNone(data["next"])
+        # No scope in payload defaults to model rotation.
+        self.assertEqual(data["cooled_down"]["model"], "m1")
+        self.assertEqual(data["next"]["model"], "m2")
+
+        status, _, body = self.request(gateway_url, "/cooldown", {})
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data["cooled_down"]["model"], "m2")
+        self.assertEqual(data["next"]["model"], "m3")
+
+        snapshot = server.provider_snapshot()
+        self.assertEqual([p.model for p in snapshot], ["m3", "m2", "m1"])
+        by_model = {p.model: p for p in snapshot}
+        self.assertTrue(by_model["m1"].intentionally_rotated)
+        self.assertTrue(by_model["m2"].intentionally_rotated)
+        self.assertFalse(by_model["m3"].intentionally_rotated)
+
+    def test_gateway_rotates_on_error_and_never_revives_rotated_model(self):
+        first_url, first = self.start_upstream(
+            lambda _body: {"status": 200, "body": b'{"ok":"first"}'}
+        )
+        second_url, second = self.start_upstream(
+            lambda _body: {"status": 429, "body": b'{"error":"limited"}'}
+        )
+        third_url, third = self.start_upstream(
+            lambda _body: {"status": 200, "body": b'{"ok":"third"}'}
+        )
+        server, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "first",
+                    "providerCooldownSeconds": 60,
+                    "baseUrl": first_url + "/v1",
+                    "model": "first-model",
+                    "retryStatuses": [429],
+                },
+                {
+                    "name": "second",
+                    "providerCooldownSeconds": 60,
+                    "baseUrl": second_url + "/v1",
+                    "model": "second-model",
+                    "retryStatuses": [429],
+                },
+                {
+                    "name": "third",
+                    "providerCooldownSeconds": 60,
+                    "baseUrl": third_url + "/v1",
+                    "model": "third-model",
+                },
+            ]
+        )
+        status, _, _ = self.request(gateway_url, "/cooldown", {"scope": "model"})
+        self.assertEqual(status, 200)
+
+        status, headers, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        # The successor errored, so the gateway itself rotated onward to
+        # the third candidate instead of reviving the rotated first model.
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("X-Fallback-Provider"), "third")
+        self.assertEqual(body, b'{"ok":"third"}')
+        self.assertEqual(len(first.calls), 0)
+        self.assertEqual(len(second.calls), 1)
+        self.assertEqual(len(third.calls), 1)
+        self.assertEqual(server.provider_snapshot()[0].name, "third")
+        self.assertFalse(any(p.intentionally_rotated for p in server.providers))
+
+    def test_all_candidates_failing_does_not_revive_rotated_model(self):
+        urls = {}
+        calls = {}
+        for name in ("first", "second", "third"):
+            url, upstream = self.start_upstream(
+                lambda _body: {"status": 429, "body": b'{"error":"limited"}'}
+            )
+            urls[name] = url
+            calls[name] = upstream
+        server, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": name,
+                    "providerCooldownSeconds": 60,
+                    "baseUrl": urls[name] + "/v1",
+                    "model": f"{name}-model",
+                    "retryStatuses": [429],
+                }
+                for name in ("first", "second", "third")
+            ]
+        )
+        status, _, _ = self.request(gateway_url, "/cooldown", {"scope": "model"})
+        self.assertEqual(status, 200)
+
+        status, headers, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        self.assertEqual(status, 429)
+        self.assertIn(b"limited", body)
+        self.assertEqual(len(calls["first"].calls), 0)
+        self.assertEqual(len(calls["second"].calls), 1)
+        self.assertEqual(len(calls["third"].calls), 1)
+        # Rotation has not landed (nobody succeeded), so first stays flagged
+        # and a following ./cli next can walk on from the current front.
+        by_name = {p.name: p for p in server.provider_snapshot()}
+        self.assertTrue(by_name["first"].intentionally_rotated)
 
 
 if __name__ == "__main__":

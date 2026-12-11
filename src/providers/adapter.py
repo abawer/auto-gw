@@ -178,6 +178,10 @@ class ProviderAdapter:
             provider if provider is not None else Provider.from_config(self.config)
         )
         self.family = self.provider.family
+        # Set by intentional rotation (POST /cooldown) only, never by a
+        # failure cooldown: forwarding skips flagged adapters and never
+        # revives them as a last resort until another adapter succeeds.
+        self.intentionally_rotated = False
         self._load_identity()
         self._load_behavior()
         self._load_headless()

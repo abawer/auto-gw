@@ -57,35 +57,34 @@ class GatewayHandler(BaseHTTPRequestHandler):
         payload = self._read_payload()
         if payload is None:
             return
-        scope = payload.get("scope", "provider")
+        scope = payload.get("scope", "model")
         if scope not in ("provider", "model"):
             send_json(self, 400, {"error": {"message": "Invalid cooldown scope"}})
             return
-        with self.server.providers_lock:
-            if not self.server.providers:
-                send_json(self, 400, {"error": {"message": "No providers configured"}})
-                return
-            current = self.server.providers[0]
-            current.mark_cooldown(scope=scope)
+        if not self.server.provider_snapshot():
+            send_json(self, 400, {"error": {"message": "No providers configured"}})
+            return
+        demoted, successor = self.server.rotate_front(scope)
+        if demoted is not None:
             stats = getattr(self.server, "stats", None)
             if stats is not None:
-                stats.record_rotated(current.name, current.model)
-            next_adapter = next(
-                (p for p in self.server.providers[1:] if not p.in_cooldown()),
-                None,
-            )
+                stats.record_rotated(demoted.name, demoted.model)
         send_json(
             self,
             200,
             {
-                "cooled_down": {
-                    "name": current.name,
-                    "model": current.model,
-                    "scope": scope,
-                },
+                "cooled_down": (
+                    {
+                        "name": demoted.name,
+                        "model": demoted.model,
+                        "scope": scope,
+                    }
+                    if demoted is not None
+                    else None
+                ),
                 "next": (
-                    {"name": next_adapter.name, "model": next_adapter.model}
-                    if next_adapter is not None
+                    {"name": successor.name, "model": successor.model}
+                    if successor is not None
                     else None
                 ),
             },

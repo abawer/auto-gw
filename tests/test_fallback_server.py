@@ -84,9 +84,11 @@ class FallbackServerTests(GatewayTestCase):
                 if server.provider_snapshot()[0].name == "google-native":
                     break
                 time.sleep(0.05)
+            # The errored big-pickle was demoted to the back by the gateway
+            # itself before google-native was promoted to the front.
             self.assertEqual(
                 [p.name for p in server.provider_snapshot()],
-                ["google-native", "opencode-big-pickle", "opencode-second"],
+                ["google-native", "opencode-second", "opencode-big-pickle"],
             )
             self.assertTrue(server.provider_snapshot()[1].in_cooldown())
             self.assertTrue(server.provider_snapshot()[2].in_cooldown())

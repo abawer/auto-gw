@@ -61,17 +61,133 @@ class FallbackServer(ThreadingHTTPServer):
         with self.providers_lock:
             return list(self.providers)
 
+    def _move_to_front_locked(self, adapter: ProviderAdapter) -> bool:
+        """Move adapter to index 0; caller must hold providers_lock."""
+        try:
+            index = self.providers.index(adapter)
+        except ValueError:
+            return False
+        if index == 0:
+            return True
+        self.providers.pop(index)
+        self.providers.insert(0, adapter)
+        return True
+
+    def _clear_intentional_rotations_locked(self) -> None:
+        """Rotation has landed once some other adapter succeeds."""
+        for provider in self.providers:
+            provider.intentionally_rotated = False
+
+    def _promote_locked(self, adapter: ProviderAdapter) -> bool:
+        """Promote adapter and clear rotation flags; caller holds the lock."""
+        moved = self._move_to_front_locked(adapter)
+        if moved:
+            self._clear_intentional_rotations_locked()
+        return moved
+
+    def promote_adapter(self, adapter: ProviderAdapter) -> None:
+        """Move a successful provider to index 0 by identity, under lock.
+
+        Identity (not snapshot index) matters: demoting failed providers
+        during a request reorders the list, so a snapshot index can point
+        at the wrong adapter by the time the winner is promoted.
+        """
+        with self.providers_lock:
+            try:
+                index = self.providers.index(adapter)
+            except ValueError:
+                return
+            self._promote_locked(adapter)
+            names = [p.name for p in self.providers]
+        if index > 0:
+            print(
+                f"[fallback] promoted provider to front: {names[0]} (order: {names})",
+                flush=True,
+            )
+
     def promote_provider(self, index: int) -> None:
-        """Move a successful provider to index 0 (in-place swap) under lock."""
+        """Move the provider at index to index 0 (in-place swap) under lock."""
         if index <= 0:
+            with self.providers_lock:
+                self._clear_intentional_rotations_locked()
             return
         with self.providers_lock:
             if index >= len(self.providers):
                 return
-            provider = self.providers.pop(index)
-            self.providers.insert(0, provider)
+            adapter = self.providers[index]
+            self._promote_locked(adapter)
             names = [p.name for p in self.providers]
         print(
             f"[fallback] promoted provider to front: {names[0]} (order: {names})",
             flush=True,
         )
+
+    def demote_provider(self, adapter: ProviderAdapter) -> None:
+        """Move a provider that just errored to the end of the queue.
+
+        The gateway rotates on its own errors: the failing candidate stops
+        being tried first, while the caller keeps walking the snapshot for
+        a successor in the same request.
+        """
+        with self.providers_lock:
+            try:
+                index = self.providers.index(adapter)
+            except ValueError:
+                return
+            if index == len(self.providers) - 1:
+                return
+            self.providers.pop(index)
+            self.providers.append(adapter)
+            names = [p.name for p in self.providers]
+        print(
+            f"[fallback] demoted errored provider to back: {adapter.name} "
+            f"(order: {names})",
+            flush=True,
+        )
+
+    def _rotation_successor_locked(
+        self, current: ProviderAdapter, scope: str
+    ) -> ProviderAdapter | None:
+        for provider in self.providers[1:]:
+            if provider.intentionally_rotated or provider.in_cooldown():
+                continue
+            if scope == "provider" and provider.family == current.family:
+                continue
+            return provider
+        return None
+
+    def rotate_front(
+        self, scope: str = "model"
+    ) -> tuple[ProviderAdapter | None, ProviderAdapter | None]:
+        """Intentionally rotate away from the front provider.
+
+        Demotes the front candidate (its whole family for provider scope),
+        promotes the next available candidate to front *immediately* — so
+        repeated rotations walk the list without waiting for a successful
+        request — and flags the demoted adapters so forwarding will not
+        revive them until a successor succeeds.
+
+        Returns (demoted, successor); both None when no successor exists
+        (no state change) or no providers are configured.
+        """
+        with self.providers_lock:
+            if not self.providers:
+                return None, None
+            current = self.providers[0]
+            successor = self._rotation_successor_locked(current, scope)
+            if successor is None:
+                return None, None
+            if scope == "provider":
+                demoted = [p for p in self.providers if p.family == current.family]
+            else:
+                demoted = [current]
+            current.mark_cooldown(scope=scope)
+            for provider in demoted:
+                provider.intentionally_rotated = True
+            self._move_to_front_locked(successor)
+        print(
+            f"[fallback] rotated from {current.name} ({current.model}) "
+            f"to {successor.name} ({successor.model}) [scope={scope}]",
+            flush=True,
+        )
+        return current, successor

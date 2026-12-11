@@ -15,7 +15,7 @@ to one model, `auto`; the server owns provider routing and credentials.
 | Module | Role |
 | --- | --- |
 | `src/gateway/serve.py`, `src/gateway/fallback_server.py` | Server bootstrap (`ThreadingHTTPServer`) |
-| `src/gateway/gateway_handler.py` | Endpoints: `GET /v1/models`, `POST /v1/chat/completions`, `GET /healthz`, `GET /stats` |
+| `src/gateway/gateway_handler.py` | Endpoints: `GET /v1/models`, `POST /v1/chat/completions`, `POST /cooldown` (intentional rotation), `GET /healthz`, `GET /stats` |
 | `src/gateway/forwarding.py` | Fallback chain; streamed/chunked response relay |
 | `src/providers/adapter.py` | Upstream provider calls and retry/cooldown policy |
 | `src/ops/config.py` | Env + blacklist validation; provider/model selection (incl. Kilo) |
@@ -25,7 +25,7 @@ to one model, `auto`; the server owns provider routing and credentials.
 | `src/gateway/tool_call_repair.py`, `src/gateway/reasoning.py` | Textual tool-call fence repair; `reasoning_effort` floor |
 | `src/gateway/gateway_stats.py` | In-memory per-proxy/model counters behind `GET /stats` |
 | `src/gateway/gateway_errors.py` | `GatewayRequestError` |
-| `src/ops/management.py`, `src/ops/deploy.py` | `./cli deploy\|check\|logs\|stats\|purge`; provisioning and secrets bootstrap |
+| `src/ops/management.py`, `src/ops/deploy.py` | `./cli deploy\|check\|logs\|stats\|next\|purge`; provisioning and secrets bootstrap |
 
 ## Request flow — invariants not to break
 
@@ -40,7 +40,14 @@ Fallback order (port `8790`):
 - Blacklist (`/config/blacklist.json`, mounted read-only): `models` entries
   are case-insensitive substrings matched against OpenCode and Kilo IDs.
 - Retryable upstream errors (quota, payment, unavailable model) continue to
-  the next candidate/provider.
+  the next candidate/provider. On error the gateway itself rotates: the
+  failing candidate is demoted to the back of the queue and the first 2xx
+  responder is promoted to front (by identity, not snapshot index).
+- `./cli next` (`POST /cooldown`, default scope `model`) durably rotates:
+  the successor is promoted to front immediately and the demoted candidate
+  is flagged `intentionally_rotated` — skipped, and never revived as a
+  last resort, until another candidate succeeds. Repeated `next` walks
+  the list; no successor means no-op.
 - `reasoning_effort` is floored at `medium`; higher client values are kept.
 - Thought signatures flush on new session or mid-session provider fallback,
   with Google's `skip_thought_signature_validator` marker as last resort.

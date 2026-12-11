@@ -169,7 +169,21 @@ class _ForwardContext:
                     "network_error": True,
                 }
             )
+            self._demote(adapter)
             return None
+
+    def _promote(self, adapter: Any, index: int) -> None:
+        promote_adapter = getattr(self.server, "promote_adapter", None)
+        if callable(promote_adapter):
+            promote_adapter(adapter)
+        else:
+            self.server.promote_provider(index)
+
+    def _demote(self, adapter: Any) -> None:
+        """Rotate an errored candidate to the back; walking continues."""
+        demote_provider = getattr(self.server, "demote_provider", None)
+        if callable(demote_provider):
+            demote_provider(adapter)
 
     def run_attempt(self, index: int, adapter: Any) -> bool:
         attempt_deadline = self.attempt_deadline(index, adapter)
@@ -186,6 +200,9 @@ class _ForwardContext:
         if result["kind"] == "retry":
             self._record(adapter, "failure")
             self._note_retry(result)
+            # The gateway rotates on its own errors: the failed candidate
+            # goes to the back of the queue for subsequent requests.
+            self._demote(adapter)
             return False
         self._log_served(adapter, result)
         completed = self._relay_attempt(index, adapter, result)
@@ -194,7 +211,7 @@ class _ForwardContext:
         if 200 <= result["status"] < 300:
             self._record(adapter, "success")
             if completed:
-                self.server.promote_provider(index)
+                self._promote(adapter, index)
         else:
             # Response was relayed but not a clean success.
             self._record(adapter, "failure")
@@ -398,6 +415,10 @@ class _ForwardContext:
         for index, adapter in self.deferred:
             if time.monotonic() >= self.deadline:
                 break
+            # Intentionally rotated-away adapters are never revived as a
+            # last resort; failure-cooled ones still are.
+            if getattr(adapter, "intentionally_rotated", False):
+                continue
             if self.run_attempt(index, adapter):
                 return True
         return False
@@ -417,7 +438,7 @@ def forward(handler: Any, server: Any, payload: dict[str, Any]) -> None:
     """Try providers in server order, promoting the first 2xx responder to index 0."""
     context = _ForwardContext(handler, server, payload)
     for index, adapter in enumerate(context.snapshot):
-        if adapter.in_cooldown():
+        if adapter.in_cooldown() or getattr(adapter, "intentionally_rotated", False):
             if adapter.family not in context._cooldown_logged:
                 print(
                     f"[fallback] skipping in-cooldown candidates for "
@@ -429,7 +450,9 @@ def forward(handler: Any, server: Any, payload: dict[str, Any]) -> None:
             continue
         if context.run_attempt(index, adapter):
             return
-    if context.retry_deferred() or context.last_retryable is not None:
+    if context.retry_deferred():
+        return
+    if context.last_retryable is not None:
         _send_last_retryable(handler, context.last_retryable)
         return
     raise RuntimeError("No providers configured")
