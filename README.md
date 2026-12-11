@@ -72,7 +72,7 @@ data.
 ### Which model served a request?
 
 Pi and OpenCode only show the requested `fallback/auto`. The gateway reports
-the resolved provider and upstream model in two places:
+the resolved provider and upstream model in a few places:
 
 - The response header `X-Fallback-Provider` (for example
   `kilo-stealth-tinsel-alpha`) and the upstream `model` field in the response
@@ -80,11 +80,15 @@ the resolved provider and upstream model in two places:
 - One log line per served request:
 
 ```sh
-docker logs -f model-fallback-gateway | grep 'served by'
+./cli logs -f | grep 'served by'
 # [gateway] served by kilo-stealth-tinsel-alpha (stealth/tinsel-alpha) status=200 mode=stream
 ```
 
 `mode=stream` marks streamed responses; `mode=buffered` marks buffered ones.
+
+- `GET /stats` (and `./cli stats`) returns in-memory usage counters and
+  `last_used_at` timestamps per proxy/model, sorted by most recent use (reset on
+  restart).
 
 ## Deployment layout
 
@@ -98,10 +102,7 @@ docker logs -f model-fallback-gateway | grep 'served by'
 
 ## Client configuration
 
-On the server, run `python3 -m src.deploy`.
-On first setup, the deploy script also securely prompts for the Gemini and
-Freebuff provider API keys and stores them in that same protected file. Existing
-provider keys are kept on subsequent runs.
+Deploy the server first (see [Server configuration](#server-configuration)). Then configure clients to point at the gateway.
 
 Use the server's reachable hostname or IP in place of `<server-host>` in the
 examples. Merge these settings into the existing files if they already exist:
@@ -148,24 +149,46 @@ Nemotron variant. The OpenCode candidate list remains in `gateway.env` as
   `auto`) to discover free models from the catalog.
 - `KILO_API_KEY` is optional and only raises anonymous rate limits.
 
-Deploy or update the stack on the server from this directory:
+### CLI
+
+Use the executable `./cli` (or `python3 -m src.cli`) for deploy/management:
 
 ```sh
-python3 -m src.deploy
+./cli deploy   # deploy or replace the stack (asks Y/N if a living setup exists)
+./cli check    # check compose service state/health and gateway reachability
+./cli logs     # docker logs for the gateway container
+./cli logs -f  # follow gateway logs
+./cli logs -a  # logs for all compose services
+./cli logs -af # follow all compose service logs (-a -f / -fa also work)
+./cli stats    # show per-proxy/model usage stats from GET /stats
+./cli purge    # stop/remove services and delete install-folder configs (asks Y/N)
 ```
 
-On first run, `deploy.py` creates any missing protected configuration files from
-the checked-in examples. It validates new Gemini
-keys against Google, prompting again if a key is rejected. If the
-Freebuff key is missing, deploy persists a random admin password in the
-protected `freebuff.env`, starts Freebuff, logs in as the configured admin, and
-creates a dedicated regular user for the gateway. Its API key is stored in
-`gateway.env`; neither password nor API key is printed. The admin password is
-rotated to the persisted value when Freebuff starts. Deploy also creates the
-server-side Gemini proxy and OpenCode data directories. Existing configuration
-files are preserved; client configuration examples are not copied or modified.
-Deploy creates missing persistent Docker volumes while keeping them external to
-Compose so `docker compose down -v` cannot remove their data.
+`deploy` checks for an existing compose setup (`docker compose ps -aq`). If one
+exists, or if the check cannot determine state, it warns and asks for
+confirmation before replacing it; answer `N` to abort. The CLI calls
+`src.deploy.main()` for the actual deploy flow.
+
+On first run, deploy creates missing protected configuration files from the
+checked-in examples. It prompts for provider API keys (OpenCode/Gemini/Freebuff;
+press Enter to skip any key). Existing provider keys are kept on subsequent
+runs. Gemini keys are validated against Google when provided; if a key is
+rejected, deploy prompts again. If a Freebuff key is configured but missing or
+invalid, deploy persists a random admin password in the protected `freebuff.env`,
+starts Freebuff, logs in as the configured admin, and creates a dedicated
+regular user for the gateway. Its API key is stored in `gateway.env`; neither
+password nor API key is printed. The admin password is rotated to the persisted
+value when Freebuff starts. Deploy also creates the server-side Gemini proxy and
+OpenCode data directories. Existing configuration files are preserved; client
+configuration examples are not copied or modified. Deploy creates missing
+persistent Docker volumes while keeping them external to Compose so
+`docker compose down -v` cannot remove their data.
+
+`purge` removes only known install-folder config files in
+`~/.config/model-fallback-gateway` (`gateway.env`, `freebuff.env`,
+`blacklist.json`, and the deploy marker if present) after confirmation; it does
+not touch repo config templates, unrelated files/symlinks, or paths outside that
+folder.
 
 `compose.yaml` manages the gateway, Freebuff, g4f, and Gemini web
 proxy together. Freebuff is built automatically from a pinned
