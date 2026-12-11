@@ -78,6 +78,12 @@ class FallbackServer(ThreadingHTTPServer):
         for provider in self.providers:
             provider.intentionally_rotated = False
 
+    def _flagged_to_back_locked(self) -> None:
+        """Keep skipped rotation candidates behind the active ones."""
+        active = [p for p in self.providers if not p.intentionally_rotated]
+        flagged = [p for p in self.providers if p.intentionally_rotated]
+        self.providers[:] = active + flagged
+
     def _promote_locked(self, adapter: ProviderAdapter) -> bool:
         """Promote adapter and clear rotation flags; caller holds the lock."""
         moved = self._move_to_front_locked(adapter)
@@ -138,6 +144,9 @@ class FallbackServer(ThreadingHTTPServer):
                 return
             self.providers.pop(index)
             self.providers.append(adapter)
+            # Rotation-skipped candidates must never end up at the front just
+            # because every active candidate failed once.
+            self._flagged_to_back_locked()
             names = [p.name for p in self.providers]
         print(
             f"[fallback] demoted errored provider to back: {adapter.name} "
@@ -149,7 +158,10 @@ class FallbackServer(ThreadingHTTPServer):
         self, current: ProviderAdapter, scope: str
     ) -> ProviderAdapter | None:
         for provider in self.providers[1:]:
-            if provider.intentionally_rotated or provider.in_cooldown():
+            # Manual rotation overrides transient failure cooldowns: a
+            # cooldown candidate is still the next queue entry, and skipping
+            # it would make `next` a no-op exactly when everything is cooling.
+            if provider.intentionally_rotated:
                 continue
             if scope == "provider" and provider.family == current.family:
                 continue
@@ -181,7 +193,11 @@ class FallbackServer(ThreadingHTTPServer):
                 demoted = [p for p in self.providers if p.family == current.family]
             else:
                 demoted = [current]
-            current.mark_cooldown(scope=scope)
+            # Only the candidate(s) demoted by this rotation stay skipped.
+            # Earlier rotations are released so the fallback chain can still
+            # use them when the new successor fails; otherwise repeated
+            # `next` calls would strand every previously rotated model.
+            self._clear_intentional_rotations_locked()
             for provider in demoted:
                 provider.intentionally_rotated = True
             self._move_to_front_locked(successor)

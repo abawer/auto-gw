@@ -267,7 +267,9 @@ class GatewayHandlerTests(GatewayTestCase):
         snapshot = server.provider_snapshot()
         self.assertEqual([p.model for p in snapshot], ["m3", "m2", "m1"])
         by_model = {p.model: p for p in snapshot}
-        self.assertTrue(by_model["m1"].intentionally_rotated)
+        # Only the candidate demoted by the latest rotation stays skipped; the
+        # earlier one is released so fallback can still reach it.
+        self.assertFalse(by_model["m1"].intentionally_rotated)
         self.assertTrue(by_model["m2"].intentionally_rotated)
         self.assertFalse(by_model["m3"].intentionally_rotated)
 

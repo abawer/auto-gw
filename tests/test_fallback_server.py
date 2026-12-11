@@ -352,6 +352,38 @@ class FallbackServerTests(GatewayTestCase):
         finally:
             server.server_close()
 
+    def test_rotation_still_advances_after_a_fully_failed_request(self):
+        providers = [
+            {
+                "name": f"p-{model}",
+                "providerCooldownSeconds": 60,
+                "baseUrl": "http://127.0.0.1:1/v1",
+                "model": model,
+            }
+            for model in ("a", "b", "c", "d")
+        ]
+        server = FallbackServer(("127.0.0.1", 0), providers, ["auto"])
+        try:
+            server.rotate_front("model")
+            server.rotate_front("model")
+            # Simulate one request in which every candidate failed: each is
+            # demoted to the back and left in a failure cooldown.
+            for adapter in server.provider_snapshot():
+                server.demote_provider(adapter)
+                adapter.mark_cooldown("provider")
+
+            demoted, successor = server.rotate_front("model")
+
+            self.assertIsNotNone(demoted)
+            self.assertIsNotNone(successor)
+            # Only the latest rotation is skipped, and it stays behind the
+            # active candidates so it can never become the front again.
+            flagged = [p for p in server.provider_snapshot() if p.intentionally_rotated]
+            self.assertEqual(len(flagged), 1)
+            self.assertIsNot(server.provider_snapshot()[0], flagged[0])
+        finally:
+            server.server_close()
+
     def test_rejects_empty_provider_or_model_lists(self):
         with self.assertRaisesRegex(ValueError, "Provider list is required"):
             FallbackServer(("127.0.0.1", 0), [])

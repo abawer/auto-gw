@@ -44,10 +44,13 @@ Fallback order (port `8790`):
   failing candidate is demoted to the back of the queue and the first 2xx
   responder is promoted to front (by identity, not snapshot index).
 - `./cli next` (`POST /cooldown`, default scope `model`) durably rotates:
-  the successor is promoted to front immediately and the demoted candidate
-  is flagged `intentionally_rotated` — skipped, and never revived as a
-  last resort, until another candidate succeeds. Repeated `next` walks
-  the list; no successor means no-op.
+  the successor is promoted to front immediately and the candidate demoted
+  by that call is flagged `intentionally_rotated` — skipped until the next
+  rotation or another candidate succeeds. An earlier rotation is released
+  when `next` rotates again, so fallback can still reach it. Skipped
+  candidates stay behind the active ones. Transient failure cooldowns do
+  not block `next`: it walks the queue order. Repeated `next` walks the
+  list; no successor means no-op.
 - `reasoning_effort` is floored at `medium`; higher client values are kept.
 - Thought signatures flush on new session or mid-session provider fallback,
   with Google's `skip_thought_signature_validator` marker as last resort.
