@@ -1,35 +1,49 @@
 import unittest
+from unittest import mock
 
 from src.gateway_stats import GatewayStats
 
 
 class GatewayStatsTests(unittest.TestCase):
     def test_snapshot_includes_known_providers(self):
-        stats = GatewayStats(now=lambda: "2026-01-01T00:00:00Z", providers=[
-            {"name": "opencode-big-pickle", "model": "big-pickle"},
-            {"name": "g4f", "model": "gemini-3.8-flash"},
-        ])
+        with mock.patch(
+            "src.gateway_stats.utc_now_iso",
+            return_value="2026-01-01T00:00:00Z",
+        ):
+            stats = GatewayStats(
+                providers=[
+                    {"name": "opencode-big-pickle", "model": "big-pickle"},
+                    {"name": "g4f", "model": "gemini-3.8-flash"},
+                ],
+            )
         snap = stats.snapshot()
-        self.assertEqual(list(snap["proxies"].keys()), ["g4f", "opencode"])  # both null last_used, stable by name
+        self.assertEqual(
+            list(snap["proxies"].keys()), ["g4f", "opencode"]
+        )  # both null last_used, stable by name
         self.assertEqual(snap["proxies"]["opencode"][0]["requests"]["total"], 0)
 
     def test_snapshot_sorted_by_most_recent_proxy_then_model(self):
-        clock = iter([
-            "2026-01-01T00:00:00Z",  # started
-            "2026-01-01T00:01:00Z",
-            "2026-01-01T00:02:00Z",
-            "2026-01-01T00:03:00Z",
-        ])
-        stats = GatewayStats(now=lambda: next(clock))
+        clock = iter(
+            [
+                "2026-01-01T00:00:00Z",  # started
+                "2026-01-01T00:01:00Z",
+                "2026-01-01T00:02:00Z",
+                "2026-01-01T00:03:00Z",
+            ]
+        )
+        with mock.patch(
+            "src.gateway_stats.utc_now_iso", side_effect=lambda: next(clock)
+        ):
+            stats = GatewayStats()
 
-        stats.record_attempt("opencode-big-pickle", "big-pickle")
-        stats.record_success("opencode-big-pickle", "big-pickle")
+            stats.record_attempt("opencode-big-pickle", "big-pickle")
+            stats.record_success("opencode-big-pickle", "big-pickle")
 
-        stats.record_attempt("kilo-stealth/tinsel-alpha", "stealth/tinsel-alpha")
-        stats.record_success("kilo-stealth/tinsel-alpha", "stealth/tinsel-alpha")
+            stats.record_attempt("kilo-stealth/tinsel-alpha", "stealth/tinsel-alpha")
+            stats.record_success("kilo-stealth/tinsel-alpha", "stealth/tinsel-alpha")
 
-        stats.record_attempt("opencode-deepseek", "deepseek-v4.1-flash-free")
-        stats.record_success("opencode-deepseek", "deepseek-v4.1-flash-free")
+            stats.record_attempt("opencode-deepseek", "deepseek-v4.1-flash-free")
+            stats.record_success("opencode-deepseek", "deepseek-v4.1-flash-free")
 
         snap = stats.snapshot()
         self.assertEqual(snap["started_at"], "2026-01-01T00:00:00Z")
@@ -43,10 +57,13 @@ class GatewayStatsTests(unittest.TestCase):
 
     def test_failure_keeps_counts_but_not_last_used(self):
         clock = iter(["2026-01-01T00:00:00Z"])
-        stats = GatewayStats(now=lambda: next(clock))
+        with mock.patch(
+            "src.gateway_stats.utc_now_iso", side_effect=lambda: next(clock)
+        ):
+            stats = GatewayStats()
 
-        stats.record_attempt("g4f", "gemini-3.8-flash")
-        stats.record_failure("g4f", "gemini-3.8-flash")
+            stats.record_attempt("g4f", "gemini-3.8-flash")
+            stats.record_failure("g4f", "gemini-3.8-flash")
 
         snap = stats.snapshot()
         self.assertIsNone(snap["last_used_at"])

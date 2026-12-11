@@ -1,0 +1,13 @@
+[tool.ruff]
+line-length = 88
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+# The formatter wraps code to line-length; long string literals (mostly in
+# tests) may still exceed it and are not safely splittable.
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# cli bootstraps sys.path before importing src.management.
+"cli" = ["E402"]

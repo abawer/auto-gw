@@ -30,13 +30,22 @@ class GatewayHandler(BaseHTTPRequestHandler):
         self.wfile.write(b"ok")
 
     def _models(self):
-        send_json(self, 200, {
-            "object": "list",
-            "data": [
-                {"id": model, "object": "model", "created": 0, "owned_by": "local-fallback"}
-                for model in self.server.models
-            ],
-        })
+        send_json(
+            self,
+            200,
+            {
+                "object": "list",
+                "data": [
+                    {
+                        "id": model,
+                        "object": "model",
+                        "created": 0,
+                        "owned_by": "local-fallback",
+                    }
+                    for model in self.server.models
+                ],
+            },
+        )
 
     def _stats(self):
         send_json(self, 200, self.server.stats.snapshot())
@@ -67,7 +76,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def _model_enabled(self, payload):
         if payload.get("model") in self.server.models:
             return True
-        send_json(self, 400, {"error": {"message": "Model is not enabled on this gateway"}})
+        send_json(
+            self, 400, {"error": {"message": "Model is not enabled on this gateway"}}
+        )
         return False
 
     def _forward(self, payload):
@@ -76,9 +87,16 @@ class GatewayHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return
         except Exception as error:
-            print(f"[gateway] upstream forwarding failed: {type(error).__name__}", flush=True)
+            print(
+                f"[gateway] upstream forwarding failed: {type(error).__name__}",
+                flush=True,
+            )
             if not self.wfile.closed:
-                send_json(self, 502, {"error": {"message": "Fallback upstream request failed"}})
+                send_json(
+                    self,
+                    502,
+                    {"error": {"message": "Fallback upstream request failed"}},
+                )
 
     def _not_found(self):
         send_json(self, 404, {"error": {"message": "Not found"}})

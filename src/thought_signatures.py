@@ -52,7 +52,9 @@ class ThoughtSignatureCache:
             return cls()
         return None
 
-    def __init__(self, max_sessions=64, max_signatures_per_session=256, ttl_seconds=3600):
+    def __init__(
+        self, max_sessions=64, max_signatures_per_session=256, ttl_seconds=3600
+    ):
         self.max_sessions = max_sessions
         self.max_signatures_per_session = max_signatures_per_session
         self.ttl_seconds = ttl_seconds
@@ -137,13 +139,13 @@ class ThoughtSignatureCache:
                 session_sigs.popitem(last=False)
 
 
-
-
 def has_assistant_history(payload):
     messages = payload.get("messages")
     if not isinstance(messages, list):
         return False
-    return any(isinstance(msg, dict) and msg.get("role") == "assistant" for msg in messages)
+    return any(
+        isinstance(msg, dict) and msg.get("role") == "assistant" for msg in messages
+    )
 
 
 def _header_lookup(headers, name):
@@ -246,5 +248,3 @@ def _updated_message(message, calls):
     updated = dict(message)
     updated["tool_calls"] = calls
     return updated
-
-

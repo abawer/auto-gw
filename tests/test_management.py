@@ -1,25 +1,41 @@
+import contextlib
 import io
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from src import cli
+from src import management
+
+
+@contextlib.contextmanager
+def captured(run=None, stdin_text=""):
+    stdout = io.StringIO()
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(contextlib.redirect_stdout(stdout))
+        stack.enter_context(mock.patch("sys.stdin", io.StringIO(stdin_text)))
+        if run is not None:
+            stack.enter_context(mock.patch("src.management._run", run))
+        yield stdout
 
 
 class CliTests(unittest.TestCase):
     def test_main_delegates_management_command(self):
         run = mock.Mock(return_value=mock.Mock(returncode=0))
-        rc = cli.main(["logs"], run=run)
+        with captured(run=run):
+            rc = management.main(["logs"])
         self.assertEqual(rc, 0)
         run.assert_called_once()
 
     def test_deploy_aborts_when_living_setup_exists_and_user_declines(self):
-        stdin = io.StringIO("n\n")
-        stdout = io.StringIO()
-        deploy_main = mock.Mock(return_value=0)
-        run = mock.Mock(return_value=mock.Mock(returncode=0, stdout="abc123\n", stderr=""))
+        run = mock.Mock(
+            return_value=mock.Mock(returncode=0, stdout="abc123\n", stderr="")
+        )
 
-        rc = cli.main(["deploy"], run=run, stdin=stdin, stdout=stdout, deploy_main=deploy_main)
+        with captured(run=run, stdin_text="n\n") as stdout:
+            with mock.patch("src.deploy.main", return_value=0) as deploy_main:
+                rc = management.main(["deploy"])
 
         self.assertEqual(rc, 1)
         deploy_main.assert_not_called()
@@ -27,36 +43,37 @@ class CliTests(unittest.TestCase):
         self.assertIn("Aborted.", stdout.getvalue())
 
     def test_deploy_proceeds_when_living_setup_exists_and_user_confirms(self):
-        stdin = io.StringIO("Y\n")
-        stdout = io.StringIO()
-        deploy_main = mock.Mock(return_value=0)
-        run = mock.Mock(return_value=mock.Mock(returncode=0, stdout="abc123\n", stderr=""))
+        run = mock.Mock(
+            return_value=mock.Mock(returncode=0, stdout="abc123\n", stderr="")
+        )
 
-        rc = cli.main(["deploy"], run=run, stdin=stdin, stdout=stdout, deploy_main=deploy_main)
+        with captured(run=run, stdin_text="Y\n") as stdout:
+            with mock.patch("src.deploy.main", return_value=0) as deploy_main:
+                rc = management.main(["deploy"])
 
         self.assertEqual(rc, 0)
         deploy_main.assert_called_once_with()
         self.assertIn("living setup already exists", stdout.getvalue())
 
     def test_deploy_proceeds_without_prompt_when_no_living_setup(self):
-        stdin = io.StringIO("")
-        stdout = io.StringIO()
-        deploy_main = mock.Mock(return_value=0)
         run = mock.Mock(return_value=mock.Mock(returncode=0, stdout="", stderr=""))
 
-        rc = cli.main(["deploy"], run=run, stdin=stdin, stdout=stdout, deploy_main=deploy_main)
+        with captured(run=run, stdin_text="") as stdout:
+            with mock.patch("src.deploy.main", return_value=0) as deploy_main:
+                rc = management.main(["deploy"])
 
         self.assertEqual(rc, 0)
         deploy_main.assert_called_once_with()
         self.assertNotIn("living setup already exists", stdout.getvalue())
 
     def test_deploy_warns_and_asks_when_existing_setup_cannot_be_determined(self):
-        stdin = io.StringIO("n\n")
-        stdout = io.StringIO()
-        deploy_main = mock.Mock(return_value=0)
-        run = mock.Mock(return_value=mock.Mock(returncode=1, stdout="", stderr="docker missing"))
+        run = mock.Mock(
+            return_value=mock.Mock(returncode=1, stdout="", stderr="docker missing")
+        )
 
-        rc = cli.main(["deploy"], run=run, stdin=stdin, stdout=stdout, deploy_main=deploy_main)
+        with captured(run=run, stdin_text="n\n") as stdout:
+            with mock.patch("src.deploy.main", return_value=0) as deploy_main:
+                rc = management.main(["deploy"])
 
         self.assertEqual(rc, 1)
         deploy_main.assert_not_called()
@@ -65,7 +82,8 @@ class CliTests(unittest.TestCase):
     def test_logs_defaults_to_main_gateway_container(self):
         run = mock.Mock(return_value=mock.Mock(returncode=0))
 
-        rc = cli.main(["logs"], run=run)
+        with captured(run=run):
+            rc = management.main(["logs"])
 
         self.assertEqual(rc, 0)
         cmd = run.call_args.args[0]
@@ -76,7 +94,8 @@ class CliTests(unittest.TestCase):
     def test_logs_follows_main_gateway_container(self):
         run = mock.Mock(return_value=mock.Mock(returncode=0))
 
-        rc = cli.main(["logs", "-f"], run=run)
+        with captured(run=run):
+            rc = management.main(["logs", "-f"])
 
         self.assertEqual(rc, 0)
         cmd = run.call_args.args[0]
@@ -85,7 +104,8 @@ class CliTests(unittest.TestCase):
     def test_logs_all_services_uses_compose(self):
         run = mock.Mock(return_value=mock.Mock(returncode=0))
 
-        rc = cli.main(["logs", "-a"], run=run)
+        with captured(run=run):
+            rc = management.main(["logs", "-a"])
 
         self.assertEqual(rc, 0)
         cmd = run.call_args.args[0]
@@ -96,62 +116,77 @@ class CliTests(unittest.TestCase):
         for argv in (["logs", "-a", "-f"], ["logs", "-af"], ["logs", "-fa"]):
             with self.subTest(argv=argv):
                 run = mock.Mock(return_value=mock.Mock(returncode=0))
-                rc = cli.main(argv, run=run)
+                with captured(run=run):
+                    rc = management.main(argv)
                 self.assertEqual(rc, 0)
                 cmd = run.call_args.args[0]
                 self.assertEqual(cmd[:4], ["docker", "compose", "logs", "-f"])
 
     def test_check_reports_healthy_setup(self):
-        ps_json = '[{"Service":"gateway","Name":"model-fallback-gateway","State":"running","Health":"healthy"},' \
-                  '{"Service":"freebuff-proxy","Name":"freebuff-proxy","State":"running","Health":""},' \
-                  '{"Service":"g4f","Name":"gpt4free","State":"running","Health":""},' \
-                  '{"Service":"gemini-web","Name":"gemini-web","State":"running","Health":""}]'
+        ps_json = (
+            '[{"Service":"gateway","Name":"model-fallback-gateway","State":"running","Health":"healthy"},'
+            '{"Service":"freebuff-proxy","Name":"freebuff-proxy","State":"running","Health":""},'
+            '{"Service":"g4f","Name":"gpt4free","State":"running","Health":""},'
+            '{"Service":"gemini-web","Name":"gemini-web","State":"running","Health":""}]'
+        )
         run = mock.Mock(return_value=mock.Mock(returncode=0, stdout=ps_json, stderr=""))
-        stdout = io.StringIO()
 
-        with mock.patch("src.management._http_status", return_value=(200, None)):
-            with mock.patch("src.management.urlopen") as urlopen:
-                response = mock.MagicMock()
-                response.__enter__.return_value.read.return_value = b'{"data":[{"id":"auto"}]}'
-                urlopen.return_value = response
-                rc = cli.main(["check"], run=run, stdout=stdout)
+        with captured(run=run) as stdout:
+            with mock.patch("src.management._http_status", return_value=(200, None)):
+                with mock.patch("src.management.urlopen") as urlopen:
+                    response = mock.MagicMock()
+                    response.__enter__.return_value.read.return_value = (
+                        b'{"data":[{"id":"auto"}]}'
+                    )
+                    urlopen.return_value = response
+                    rc = management.main(["check"])
 
         out = stdout.getvalue()
         self.assertEqual(rc, 0, out)
         self.assertIn("all checks passed", out)
 
     def test_check_fails_when_service_missing(self):
-        ps_json = '[]'
+        ps_json = "[]"
         run = mock.Mock(return_value=mock.Mock(returncode=0, stdout=ps_json, stderr=""))
-        stdout = io.StringIO()
 
-        with mock.patch("src.management._http_status", return_value=(None, "connection refused")):
-            rc = cli.main(["check"], run=run, stdout=stdout)
+        with captured(run=run) as stdout:
+            with mock.patch(
+                "src.management._http_status", return_value=(None, "connection refused")
+            ):
+                rc = management.main(["check"])
 
         out = stdout.getvalue()
         self.assertEqual(rc, 1)
         self.assertIn("FAIL", out)
 
     def test_stats_prints_sorted_proxy_models(self):
-        stdout = io.StringIO()
         payload = {
             "started_at": "2026-01-01T00:00:00Z",
             "last_used_at": "2026-01-01T00:03:00Z",
             "totals": {"total": 2, "succeeded": 2, "failed": 0},
             "proxies": {
                 "opencode": [
-                    {"model": "big-pickle", "last_used_at": "2026-01-01T00:03:00Z", "requests": {"total": 1, "succeeded": 1, "failed": 0}},
+                    {
+                        "model": "big-pickle",
+                        "last_used_at": "2026-01-01T00:03:00Z",
+                        "requests": {"total": 1, "succeeded": 1, "failed": 0},
+                    },
                 ],
                 "kilo": [
-                    {"model": "stealth/tinsel-alpha", "last_used_at": "2026-01-01T00:02:00Z", "requests": {"total": 1, "succeeded": 1, "failed": 0}},
+                    {
+                        "model": "stealth/tinsel-alpha",
+                        "last_used_at": "2026-01-01T00:02:00Z",
+                        "requests": {"total": 1, "succeeded": 1, "failed": 0},
+                    },
                 ],
             },
         }
         response = mock.MagicMock()
         response.__enter__.return_value.read.return_value = json.dumps(payload).encode()
-        with mock.patch("src.management._http_status", return_value=(200, None)):
-            with mock.patch("src.management.urlopen", return_value=response):
-                rc = cli.main(["stats"], stdout=stdout)
+        with captured() as stdout:
+            with mock.patch("src.management._http_status", return_value=(200, None)):
+                with mock.patch("src.management.urlopen", return_value=response):
+                    rc = management.main(["stats"])
 
         out = stdout.getvalue()
         self.assertEqual(rc, 0, out)
@@ -160,9 +195,6 @@ class CliTests(unittest.TestCase):
         self.assertLess(out.index("[opencode]"), out.index("[kilo]"))
 
     def test_purge_aborts_without_changes_on_decline(self):
-        import tempfile
-        from pathlib import Path
-
         with tempfile.TemporaryDirectory() as td:
             home = Path(td)
             config_dir = home / ".config" / "model-fallback-gateway"
@@ -171,10 +203,10 @@ class CliTests(unittest.TestCase):
             env.write_text("SECRET=1\n")
 
             run = mock.Mock(return_value=mock.Mock(returncode=0))
-            stdin = io.StringIO("n\n")
-            stdout = io.StringIO()
 
-            rc = cli.main(["purge"], run=run, stdin=stdin, stdout=stdout, home_dir=home)
+            with mock.patch("src.management.Path.home", return_value=home):
+                with captured(run=run, stdin_text="n\n") as stdout:
+                    rc = management.main(["purge"])
 
             self.assertEqual(rc, 1)
             run.assert_not_called()
@@ -182,9 +214,6 @@ class CliTests(unittest.TestCase):
             self.assertIn("Aborted.", stdout.getvalue())
 
     def test_purge_removes_services_and_install_configs_on_confirm(self):
-        import tempfile
-        from pathlib import Path
-
         with tempfile.TemporaryDirectory() as td:
             home = Path(td)
             config_dir = home / ".config" / "model-fallback-gateway"
@@ -198,10 +227,10 @@ class CliTests(unittest.TestCase):
             keep.write_text("keep me\n")
 
             run = mock.Mock(return_value=mock.Mock(returncode=0))
-            stdin = io.StringIO("yes\n")
-            stdout = io.StringIO()
 
-            rc = cli.main(["purge"], run=run, stdin=stdin, stdout=stdout, home_dir=home)
+            with mock.patch("src.management.Path.home", return_value=home):
+                with captured(run=run, stdin_text="yes\n") as stdout:
+                    rc = management.main(["purge"])
 
             self.assertEqual(rc, 0)
             run.assert_called_once()

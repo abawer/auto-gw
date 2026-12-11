@@ -1,3 +1,4 @@
+import os
 import unittest
 from unittest import mock
 
@@ -6,15 +7,21 @@ from src import serve
 
 class ServeTests(unittest.TestCase):
     def test_create_server_uses_environment_settings(self):
-        with mock.patch(
-            "src.serve.configured_providers",
-            return_value=[{"name": "p1", "baseUrl": "http://127.0.0.1:1/v1", "model": "m1"}],
-        ):
-            server = serve.create_server({
+        with mock.patch.dict(
+            os.environ,
+            {
                 "PORT": "0",
                 "GATEWAY_HOST": "127.0.0.1",
                 "GATEWAY_MODELS": "auto,extra",
-            })
+            },
+        ):
+            with mock.patch(
+                "src.serve.configured_providers",
+                return_value=[
+                    {"name": "p1", "baseUrl": "http://127.0.0.1:1/v1", "model": "m1"}
+                ],
+            ):
+                server = serve.create_server()
         try:
             self.assertEqual(server.server_address[0], "127.0.0.1")
             self.assertEqual(server.models, ["auto", "extra"])

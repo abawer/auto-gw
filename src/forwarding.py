@@ -123,7 +123,7 @@ class _ForwardContext:
                 self.deadline, time.monotonic() + self.headless_budget
             )
         has_non_headless_after = any(
-            not provider.opencode_headless for provider in self.snapshot[index + 1:]
+            not provider.opencode_headless for provider in self.snapshot[index + 1 :]
         )
         if time.monotonic() >= self.headless_deadline and has_non_headless_after:
             self._log_skipped_budget()
@@ -168,13 +168,15 @@ class _ForwardContext:
             # tool-call repair). No bytes sent to client, so fallback is safe.
             if stats is not None:
                 stats.record_failure(adapter.name, adapter.model)
-            self._note_retry({
-                "provider": result["provider"],
-                "status": 502,
-                "headers": {},
-                "body": b"",
-                "network_error": True,
-            })
+            self._note_retry(
+                {
+                    "provider": result["provider"],
+                    "status": 502,
+                    "headers": {},
+                    "body": b"",
+                    "network_error": True,
+                }
+            )
             return False
         if 200 <= result["status"] < 300:
             if stats is not None:
@@ -213,7 +215,10 @@ class _ForwardContext:
         repaired, changed = repair_openai_response_body(body)
         if changed:
             body = repaired
-            print(f"[gateway] repaired textual tool_call response from {result['provider']}", flush=True)
+            print(
+                f"[gateway] repaired textual tool_call response from {result['provider']}",
+                flush=True,
+            )
         self.handler.send_response(result["status"])
         self._send_headers(result["headers"], result["provider"], buffered=len(body))
         self.handler.end_headers()
@@ -238,13 +243,18 @@ class _ForwardContext:
                 repaired, changed = repair_sse_body(body)
                 if changed:
                     body = repaired
-                    print(f"[gateway] repaired textual tool_call stream from {result['provider']}", flush=True)
-                self._send_buffered({
-                    "status": status,
-                    "headers": result["headers"],
-                    "provider": result["provider"],
-                    "body": body,
-                })
+                    print(
+                        f"[gateway] repaired textual tool_call stream from {result['provider']}",
+                        flush=True,
+                    )
+                self._send_buffered(
+                    {
+                        "status": status,
+                        "headers": result["headers"],
+                        "provider": result["provider"],
+                        "body": body,
+                    }
+                )
                 return True
             self._start_stream(status, result["headers"], result["provider"])
             response_started = True
@@ -287,7 +297,10 @@ class _ForwardContext:
         messages = self.payload.get("messages")
         if not isinstance(messages, list):
             return False
-        return any(isinstance(message, dict) and message.get("role") == "tool" for message in messages)
+        return any(
+            isinstance(message, dict) and message.get("role") == "tool"
+            for message in messages
+        )
 
     def _read_upstream_body(self, upstream, capture):
         chunks = []

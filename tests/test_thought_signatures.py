@@ -86,7 +86,9 @@ class ThoughtSignatureCacheTests(unittest.TestCase):
             ),
             "hdr:abc",
         )
-        first = request_session_key({}, {"messages": [{"role": "user", "content": "hi"}]})
+        first = request_session_key(
+            {}, {"messages": [{"role": "user", "content": "hi"}]}
+        )
         second = request_session_key(
             {},
             {
@@ -120,22 +122,33 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
                 return {
                     "status": 200,
                     "headers": {"Content-Type": "application/json"},
-                    "body": json.dumps({
-                        "choices": [{
-                            "index": 0,
-                            "message": {
-                                "role": "assistant",
-                                "tool_calls": [{
-                                    "id": "call_json_1",
-                                    "type": "function",
-                                    "function": {"name": "bash", "arguments": "{}"},
-                                    "extra_content": {
-                                        "google": {"thought_signature": "sig_json_real"}
+                    "body": json.dumps(
+                        {
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "message": {
+                                        "role": "assistant",
+                                        "tool_calls": [
+                                            {
+                                                "id": "call_json_1",
+                                                "type": "function",
+                                                "function": {
+                                                    "name": "bash",
+                                                    "arguments": "{}",
+                                                },
+                                                "extra_content": {
+                                                    "google": {
+                                                        "thought_signature": "sig_json_real"
+                                                    }
+                                                },
+                                            }
+                                        ],
                                     },
-                                }],
-                            },
-                        }],
-                    }),
+                                }
+                            ],
+                        }
+                    ),
                 }
             if call_index["value"] == 2:
                 return {
@@ -150,14 +163,16 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
             }
 
         native_url, native = self.start_upstream(respond)
-        _, gateway_url = self.start_gateway([
-            {
-                "name": "google-native",
-                "baseUrl": native_url + "/v1",
-                "model": "gemini-3.5-flash-lite",
-                "addMissingGoogleThoughtSignatures": True,
-            },
-        ])
+        _, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "google-native",
+                    "baseUrl": native_url + "/v1",
+                    "model": "gemini-3.5-flash-lite",
+                    "addMissingGoogleThoughtSignatures": True,
+                },
+            ]
+        )
 
         status, _, _ = self.request(
             gateway_url + "/v1",
@@ -176,11 +191,13 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
                     {"role": "user", "content": "list files"},
                     {
                         "role": "assistant",
-                        "tool_calls": [{
-                            "id": "call_json_1",
-                            "type": "function",
-                            "function": {"name": "bash", "arguments": "{}"},
-                        }],
+                        "tool_calls": [
+                            {
+                                "id": "call_json_1",
+                                "type": "function",
+                                "function": {"name": "bash", "arguments": "{}"},
+                            }
+                        ],
                     },
                     {"role": "tool", "tool_call_id": "call_json_1", "content": "a.py"},
                 ],
@@ -201,11 +218,13 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
                     {"role": "user", "content": "list files"},
                     {
                         "role": "assistant",
-                        "tool_calls": [{
-                            "id": "call_sse_1",
-                            "type": "function",
-                            "function": {"name": "bash", "arguments": "{}"},
-                        }],
+                        "tool_calls": [
+                            {
+                                "id": "call_sse_1",
+                                "type": "function",
+                                "function": {"name": "bash", "arguments": "{}"},
+                            }
+                        ],
                     },
                     {"role": "tool", "tool_call_id": "call_sse_1", "content": "done"},
                 ],
@@ -217,7 +236,9 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
         ]["google"]["thought_signature"]
         self.assertEqual(restored_sse_sig, "sig_sse_real")
 
-    def test_flushes_thought_signature_cache_on_new_session_and_mid_session_fallback(self):
+    def test_flushes_thought_signature_cache_on_new_session_and_mid_session_fallback(
+        self,
+    ):
         native_mode = {"status": 200}
 
         def native_respond(payload):
@@ -229,22 +250,33 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
             return {
                 "status": 200,
                 "headers": {"Content-Type": "application/json"},
-                "body": json.dumps({
-                    "choices": [{
-                        "index": 0,
-                        "message": {
-                            "role": "assistant",
-                            "tool_calls": [{
-                                "id": "call_1",
-                                "type": "function",
-                                "function": {"name": "bash", "arguments": "{}"},
-                                "extra_content": {
-                                    "google": {"thought_signature": "sig_turn_1"}
+                "body": json.dumps(
+                    {
+                        "choices": [
+                            {
+                                "index": 0,
+                                "message": {
+                                    "role": "assistant",
+                                    "tool_calls": [
+                                        {
+                                            "id": "call_1",
+                                            "type": "function",
+                                            "function": {
+                                                "name": "bash",
+                                                "arguments": "{}",
+                                            },
+                                            "extra_content": {
+                                                "google": {
+                                                    "thought_signature": "sig_turn_1"
+                                                }
+                                            },
+                                        }
+                                    ],
                                 },
-                            }],
-                        },
-                    }],
-                }),
+                            }
+                        ],
+                    }
+                ),
             }
 
         native_url, native = self.start_upstream(native_respond)
@@ -254,22 +286,24 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
                 "body": b'{"choices":[{"message":{"role":"assistant","content":"backup"}}]}',
             }
         )
-        gateway_server, gateway_url = self.start_gateway([
-            {
-                "name": "google-native",
-                "baseUrl": native_url + "/v1",
-                "model": "gemini-3.5-flash-lite",
-                "addMissingGoogleThoughtSignatures": True,
-                "retryStatuses": [429],
-                # Isolate signature-flush behavior from provider cooldown.
-                "providerCooldownSeconds": 0,
-            },
-            {
-                "name": "freebuff",
-                "baseUrl": backup_url + "/v1",
-                "model": "Solar-Mini-4.5",
-            },
-        ])
+        gateway_server, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "google-native",
+                    "baseUrl": native_url + "/v1",
+                    "model": "gemini-3.5-flash-lite",
+                    "addMissingGoogleThoughtSignatures": True,
+                    "retryStatuses": [429],
+                    # Isolate signature-flush behavior from provider cooldown.
+                    "providerCooldownSeconds": 0,
+                },
+                {
+                    "name": "freebuff",
+                    "baseUrl": backup_url + "/v1",
+                    "model": "Solar-Mini-4.5",
+                },
+            ]
+        )
 
         session_headers = {"X-OpenCode-Session": "session-alpha"}
         other_session_headers = {"X-OpenCode-Session": "session-beta"}
@@ -291,11 +325,13 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
                     {"role": "user", "content": "start"},
                     {
                         "role": "assistant",
-                        "tool_calls": [{
-                            "id": "call_1",
-                            "type": "function",
-                            "function": {"name": "bash", "arguments": "{}"},
-                        }],
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "bash", "arguments": "{}"},
+                            }
+                        ],
                     },
                     {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
                 ],
@@ -304,9 +340,9 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
         )
         self.assertEqual(status, 200)
         self.assertEqual(
-            native.calls[-1][1]["messages"][1]["tool_calls"][0][
-                "extra_content"
-            ]["google"]["thought_signature"],
+            native.calls[-1][1]["messages"][1]["tool_calls"][0]["extra_content"][
+                "google"
+            ]["thought_signature"],
             "skip_thought_signature_validator",
         )
 
@@ -320,11 +356,13 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
                     {"role": "user", "content": "start"},
                     {
                         "role": "assistant",
-                        "tool_calls": [{
-                            "id": "call_1",
-                            "type": "function",
-                            "function": {"name": "bash", "arguments": "{}"},
-                        }],
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "bash", "arguments": "{}"},
+                            }
+                        ],
                     },
                     {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
                 ],
@@ -335,9 +373,9 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
         self.assertEqual(headers.get("X-Fallback-Provider"), "freebuff")
         self.assertEqual(len(backup.calls), 1)
         self.assertEqual(
-            native.calls[-1][1]["messages"][1]["tool_calls"][0][
-                "extra_content"
-            ]["google"]["thought_signature"],
+            native.calls[-1][1]["messages"][1]["tool_calls"][0]["extra_content"][
+                "google"
+            ]["thought_signature"],
             "sig_turn_1",
         )
 
@@ -356,11 +394,13 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
                     {"role": "user", "content": "start"},
                     {
                         "role": "assistant",
-                        "tool_calls": [{
-                            "id": "call_1",
-                            "type": "function",
-                            "function": {"name": "bash", "arguments": "{}"},
-                        }],
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "bash", "arguments": "{}"},
+                            }
+                        ],
                     },
                     {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
                 ],
@@ -369,16 +409,19 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
         )
         self.assertEqual(status, 200)
         self.assertEqual(
-            native.calls[-1][1]["messages"][1]["tool_calls"][0][
-                "extra_content"
-            ]["google"]["thought_signature"],
+            native.calls[-1][1]["messages"][1]["tool_calls"][0]["extra_content"][
+                "google"
+            ]["thought_signature"],
             "sig_turn_1",
         )
 
         status, _, _ = self.request(
             gateway_url + "/v1",
             "/chat/completions",
-            {"model": "auto", "messages": [{"role": "user", "content": "brand new task"}]},
+            {
+                "model": "auto",
+                "messages": [{"role": "user", "content": "brand new task"}],
+            },
             extra_headers=session_headers,
         )
         self.assertEqual(status, 200)
@@ -389,7 +432,10 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
         status, _, _ = self.request(
             gateway_url + "/v1",
             "/chat/completions",
-            {"model": "auto", "messages": [{"role": "user", "content": "fresh session"}]},
+            {
+                "model": "auto",
+                "messages": [{"role": "user", "content": "fresh session"}],
+            },
             extra_headers=session_headers,
         )
         self.assertEqual(status, 200)
@@ -408,13 +454,15 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
             return {"status": 400, "body": b'{"error":"bad request"}'}
 
         native_url, _ = self.start_upstream(responder)
-        adapter = ProviderAdapter({
-            "name": "google-native",
-            "baseUrl": native_url + "/v1",
-            "model": "gemini-3.5-flash-lite",
-            "addMissingGoogleThoughtSignatures": True,
-            "retryStatuses": [429],
-        })
+        adapter = ProviderAdapter(
+            {
+                "name": "google-native",
+                "baseUrl": native_url + "/v1",
+                "model": "gemini-3.5-flash-lite",
+                "addMissingGoogleThoughtSignatures": True,
+                "retryStatuses": [429],
+            }
+        )
         cache = adapter.signature_cache
         self.assertIsNotNone(cache)
         cache.put(session_a, {"call_1": "sig_a"})
@@ -426,11 +474,13 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
                 {"role": "user", "content": "do thing"},
                 {
                     "role": "assistant",
-                    "tool_calls": [{
-                        "id": "call_1",
-                        "type": "function",
-                        "function": {"name": "bash", "arguments": "{}"},
-                    }],
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "bash", "arguments": "{}"},
+                        }
+                    ],
                 },
                 {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
             ],

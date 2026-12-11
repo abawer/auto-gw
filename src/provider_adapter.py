@@ -8,6 +8,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .forwarding import relay_headers
+from .gateway_stats import provider_family
 from .headless_runner import (
     DEFAULT_HEADLESS_COOLDOWN_SECONDS,
     DEFAULT_HEADLESS_TIMEOUT_SECONDS,
@@ -16,7 +17,6 @@ from .headless_runner import (
     parse_opencode_json_output,
     render_prompt_for_headless,
 )
-from .gateway_stats import provider_family
 from .reasoning import ensure_minimum_reasoning_effort
 from .signature_capture import GoogleSignatureCapture
 from .thought_signatures import (
@@ -92,7 +92,9 @@ class Provider:
         with self._lock:
             if now < self._provider_cooldown_until:
                 return True
-            return model is not None and now < self._model_cooldown_until.get(model, 0.0)
+            return model is not None and now < self._model_cooldown_until.get(
+                model, 0.0
+            )
 
     def mark_cooldown(self, scope="provider", model=None):
         if self.cooldown_seconds <= 0 or scope is None:
@@ -122,7 +124,9 @@ def _provider_cooldown_seconds(config, family):
         return float(env_value)
     if config.get("opencodeHeadless") or family == "opencode":
         headless = os.environ.get("OPENCODE_HEADLESS_COOLDOWN_SECONDS")
-        return float(DEFAULT_HEADLESS_COOLDOWN_SECONDS if headless is None else headless)
+        return float(
+            DEFAULT_HEADLESS_COOLDOWN_SECONDS if headless is None else headless
+        )
     return DEFAULT_PROVIDER_COOLDOWN_SECONDS
 
 
@@ -130,8 +134,13 @@ def _header(headers, name):
     return headers.get(name) if hasattr(headers, "get") else None
 
 
-def _retry_response(provider, status, body=b'{"error":"Provider unavailable"}',
-                    headers=None, network_error=False):
+def _retry_response(
+    provider,
+    status,
+    body=b'{"error":"Provider unavailable"}',
+    headers=None,
+    network_error=False,
+):
     return {
         "kind": "retry",
         "provider": provider,
@@ -152,7 +161,9 @@ class ProviderAdapter:
 
     def __init__(self, config, provider=None):
         self.config = dict(config)
-        self.provider = provider if provider is not None else Provider.from_config(self.config)
+        self.provider = (
+            provider if provider is not None else Provider.from_config(self.config)
+        )
         self.family = self.provider.family
         self._load_identity()
         self._load_behavior()
@@ -248,9 +259,13 @@ class ProviderAdapter:
         body, used_cached = self._build_body(payload, session_key)
         if self.opencode_headless:
             return self._execute_headless(body, session_key, deadline)
-        return self._execute_http(body, headers, deadline, session_id, session_key, used_cached)
+        return self._execute_http(
+            body, headers, deadline, session_id, session_key, used_cached
+        )
 
-    def _execute_http(self, body, headers, deadline, session_id, session_key, used_cached):
+    def _execute_http(
+        self, body, headers, deadline, session_id, session_key, used_cached
+    ):
         request = self._build_request(body, headers, session_id)
         try:
             upstream = self._open_upstream(request, deadline)
@@ -270,7 +285,9 @@ class ProviderAdapter:
     def _build_request(self, body, headers, session_id):
         return Request(
             self.base_url.rstrip("/") + "/chat/completions",
-            data=json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
+            data=json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode(
+                "utf-8"
+            ),
             headers=self._build_headers(headers, session_id),
             method="POST",
         )
@@ -375,7 +392,9 @@ class ProviderAdapter:
         stderr_lines = []
         fatal = {"message": None}
         fatal_lock = threading.Lock()
-        readers = self._start_readers(process, stdout_lines, stderr_lines, fatal, fatal_lock)
+        readers = self._start_readers(
+            process, stdout_lines, stderr_lines, fatal, fatal_lock
+        )
         timed_out = self._wait_process(process, attempt_timeout)
         self._join_readers(process, readers)
         return {
@@ -473,7 +492,9 @@ class ProviderAdapter:
         headers = {"Content-Type": "application/json; charset=utf-8"}
         if status in self.retry_statuses:
             self._apply_cooldown(status, combined, headless=True)
-            return _retry_response(self.name, status, self._error_body(message), headers)
+            return _retry_response(
+                self.name, status, self._error_body(message), headers
+            )
         return {
             "kind": "success",
             "provider": self.name,
@@ -513,9 +534,7 @@ class ProviderAdapter:
             "object": "chat.completion.chunk",
             "created": created,
             "model": self.model,
-            "choices": [
-                {"index": 0, "delta": delta, "finish_reason": finish_reason}
-            ],
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
         }
 
     def _sse_body(self, completion_id, created, text):
@@ -543,4 +562,6 @@ class ProviderAdapter:
                 }
             ],
         }
-        return json.dumps(response, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        return json.dumps(response, separators=(",", ":"), ensure_ascii=False).encode(
+            "utf-8"
+        )

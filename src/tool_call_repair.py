@@ -143,13 +143,17 @@ def repair_openai_response_body(body):
         changed = True
     if not changed:
         return body, False
-    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), True
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(
+        "utf-8"
+    ), True
 
 
 def _extract_sse_payloads(body_text):
     events = []
     for block in body_text.replace("\r\n", "\n").split("\n\n"):
-        data_lines = [line[5:].lstrip() for line in block.split("\n") if line.startswith("data:")]
+        data_lines = [
+            line[5:].lstrip() for line in block.split("\n") if line.startswith("data:")
+        ]
         if data_lines:
             events.append("\n".join(data_lines))
     return events
@@ -205,14 +209,29 @@ def repair_sse_body(body):
     model = (template or {}).get("model")
     created = (template or {}).get("created", 0)
     completion_id = (template or {}).get("id") or f"chatcmpl-{uuid.uuid4().hex[:24]}"
-    chunks = [_sse_chunk(completion_id, created, model, {"role": "assistant", "content": None})]
+    chunks = [
+        _sse_chunk(
+            completion_id, created, model, {"role": "assistant", "content": None}
+        )
+    ]
     for index, call in enumerate(calls):
-        chunks.append(_sse_chunk(completion_id, created, model, {"tool_calls": [{
-            "index": index,
-            "id": call["id"],
-            "type": "function",
-            "function": call["function"],
-        }]}))
+        chunks.append(
+            _sse_chunk(
+                completion_id,
+                created,
+                model,
+                {
+                    "tool_calls": [
+                        {
+                            "index": index,
+                            "id": call["id"],
+                            "type": "function",
+                            "function": call["function"],
+                        }
+                    ]
+                },
+            )
+        )
     chunks.append(_sse_chunk(completion_id, created, model, {}, "tool_calls"))
     out = "".join(
         f"data: {json.dumps(chunk, ensure_ascii=False, separators=(',', ':'))}\n\n"

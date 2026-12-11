@@ -44,8 +44,9 @@ class FallbackServer(ThreadingHTTPServer):
         if configured is not None:
             return float(configured)
         return float(
-            os.environ.get("OPENCODE_HEADLESS_BUDGET_SECONDS",
-                           DEFAULT_HEADLESS_BUDGET_SECONDS)
+            os.environ.get(
+                "OPENCODE_HEADLESS_BUDGET_SECONDS", DEFAULT_HEADLESS_BUDGET_SECONDS
+            )
         )
 
     def provider_snapshot(self):
@@ -62,4 +63,7 @@ class FallbackServer(ThreadingHTTPServer):
             provider = self.providers.pop(index)
             self.providers.insert(0, provider)
             names = [p.name for p in self.providers]
-        print(f"[fallback] promoted provider to front: {names[0]} (order: {names})", flush=True)
+        print(
+            f"[fallback] promoted provider to front: {names[0]} (order: {names})",
+            flush=True,
+        )

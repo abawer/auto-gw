@@ -13,7 +13,9 @@ from tests.gateway_support import GatewayTestCase
 
 
 class FallbackServerTests(GatewayTestCase):
-    def test_headless_opencode_kills_hanging_cli_on_stderr_quota_error_and_falls_back(self):
+    def test_headless_opencode_kills_hanging_cli_on_stderr_quota_error_and_falls_back(
+        self,
+    ):
         with TemporaryDirectory() as directory:
             fake_cli = Path(directory) / "opencode"
             fake_cli.write_text(
@@ -34,33 +36,35 @@ class FallbackServerTests(GatewayTestCase):
                     "body": b'{"choices":[{"message":{"role":"assistant","content":"from-backup"}}]}',
                 }
             )
-            server, gateway_url = self.start_gateway([
-                {
-                    "name": "opencode-big-pickle",
-                    "model": "big-pickle",
-                    "opencodeHeadless": True,
-                    "opencodeCommand": str(fake_cli),
-                    "headlessTimeoutSeconds": 30,
-                    "headlessCooldownSeconds": 60,
-                    "retryStatuses": [429, 502, 503],
-                    "retryOnNetworkError": True,
-                },
-                {
-                    "name": "opencode-second",
-                    "model": "second-free",
-                    "opencodeHeadless": True,
-                    "opencodeCommand": str(fake_cli),
-                    "headlessTimeoutSeconds": 30,
-                    "headlessCooldownSeconds": 60,
-                    "retryStatuses": [429, 502, 503],
-                    "retryOnNetworkError": True,
-                },
-                {
-                    "name": "google-native",
-                    "baseUrl": backup_url + "/v1",
-                    "model": "gemini-3.5-flash-lite",
-                },
-            ])
+            server, gateway_url = self.start_gateway(
+                [
+                    {
+                        "name": "opencode-big-pickle",
+                        "model": "big-pickle",
+                        "opencodeHeadless": True,
+                        "opencodeCommand": str(fake_cli),
+                        "headlessTimeoutSeconds": 30,
+                        "headlessCooldownSeconds": 60,
+                        "retryStatuses": [429, 502, 503],
+                        "retryOnNetworkError": True,
+                    },
+                    {
+                        "name": "opencode-second",
+                        "model": "second-free",
+                        "opencodeHeadless": True,
+                        "opencodeCommand": str(fake_cli),
+                        "headlessTimeoutSeconds": 30,
+                        "headlessCooldownSeconds": 60,
+                        "retryStatuses": [429, 502, 503],
+                        "retryOnNetworkError": True,
+                    },
+                    {
+                        "name": "google-native",
+                        "baseUrl": backup_url + "/v1",
+                        "model": "gemini-3.5-flash-lite",
+                    },
+                ]
+            )
             started = time.monotonic()
             status, headers, body = self.request(
                 gateway_url + "/v1",
@@ -91,23 +95,34 @@ class FallbackServerTests(GatewayTestCase):
         backup_url, backup = self.start_upstream(
             lambda payload: {"status": 200, "body": b'{"ok":"backup"}'}
         )
-        server, gateway_url = self.start_gateway([
-            {
-                "name": "kilo-m1", "providerFamily": "kilo",
-                "providerCooldownSeconds": 60,
-                "baseUrl": kilo_url + "/v1", "model": "m1",
-                "retryStatuses": [429],
-            },
-            {
-                "name": "kilo-m2", "providerFamily": "kilo",
-                "providerCooldownSeconds": 60,
-                "baseUrl": kilo_url + "/v1", "model": "m2",
-                "retryStatuses": [429],
-            },
-            {"name": "backup", "baseUrl": backup_url + "/v1", "model": "backup-model"},
-        ])
+        server, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "kilo-m1",
+                    "providerFamily": "kilo",
+                    "providerCooldownSeconds": 60,
+                    "baseUrl": kilo_url + "/v1",
+                    "model": "m1",
+                    "retryStatuses": [429],
+                },
+                {
+                    "name": "kilo-m2",
+                    "providerFamily": "kilo",
+                    "providerCooldownSeconds": 60,
+                    "baseUrl": kilo_url + "/v1",
+                    "model": "m2",
+                    "retryStatuses": [429],
+                },
+                {
+                    "name": "backup",
+                    "baseUrl": backup_url + "/v1",
+                    "model": "backup-model",
+                },
+            ]
+        )
         status, headers, _ = self.request(
-            gateway_url + "/v1", "/chat/completions",
+            gateway_url + "/v1",
+            "/chat/completions",
             {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
         )
         self.assertEqual(status, 200)
@@ -133,23 +148,34 @@ class FallbackServerTests(GatewayTestCase):
         backup_url, backup = self.start_upstream(
             lambda payload: {"status": 200, "body": b'{"ok":"backup"}'}
         )
-        server, gateway_url = self.start_gateway([
-            {
-                "name": "kilo-m1", "providerFamily": "kilo",
-                "providerCooldownSeconds": 60,
-                "baseUrl": kilo_url + "/v1", "model": "m1",
-                "retryStatuses": [404],
-            },
-            {
-                "name": "kilo-m2", "providerFamily": "kilo",
-                "providerCooldownSeconds": 60,
-                "baseUrl": kilo_url + "/v1", "model": "m2",
-                "retryStatuses": [404],
-            },
-            {"name": "backup", "baseUrl": backup_url + "/v1", "model": "backup-model"},
-        ])
+        server, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "kilo-m1",
+                    "providerFamily": "kilo",
+                    "providerCooldownSeconds": 60,
+                    "baseUrl": kilo_url + "/v1",
+                    "model": "m1",
+                    "retryStatuses": [404],
+                },
+                {
+                    "name": "kilo-m2",
+                    "providerFamily": "kilo",
+                    "providerCooldownSeconds": 60,
+                    "baseUrl": kilo_url + "/v1",
+                    "model": "m2",
+                    "retryStatuses": [404],
+                },
+                {
+                    "name": "backup",
+                    "baseUrl": backup_url + "/v1",
+                    "model": "backup-model",
+                },
+            ]
+        )
         status, headers, _ = self.request(
-            gateway_url + "/v1", "/chat/completions",
+            gateway_url + "/v1",
+            "/chat/completions",
             {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
         )
         self.assertEqual(status, 200)
@@ -228,15 +254,17 @@ class FallbackServerTests(GatewayTestCase):
 
         limited_url, _ = self.start_upstream(limited)
         healthy_url, _ = self.start_upstream(healthy)
-        server, gateway_url = self.start_gateway([
-            {
-                "name": "limited",
-                "baseUrl": limited_url + "/v1",
-                "model": "m1",
-                "retryStatuses": [429],
-            },
-            {"name": "healthy", "baseUrl": healthy_url + "/v1", "model": "m2"},
-        ])
+        server, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "limited",
+                    "baseUrl": limited_url + "/v1",
+                    "model": "m1",
+                    "retryStatuses": [429],
+                },
+                {"name": "healthy", "baseUrl": healthy_url + "/v1", "model": "m2"},
+            ]
+        )
 
         for _ in range(2):
             status, headers, body = self.request(
@@ -263,10 +291,12 @@ class FallbackServerTests(GatewayTestCase):
 
         a_url, _ = self.start_upstream(a)
         b_url, _ = self.start_upstream(b)
-        server, gateway_url = self.start_gateway([
-            {"name": "a", "baseUrl": a_url + "/v1", "model": "m1"},
-            {"name": "b", "baseUrl": b_url + "/v1", "model": "m2"},
-        ])
+        server, gateway_url = self.start_gateway(
+            [
+                {"name": "a", "baseUrl": a_url + "/v1", "model": "m1"},
+                {"name": "b", "baseUrl": b_url + "/v1", "model": "m2"},
+            ]
+        )
 
         results = []
         lock = threading.Lock()

@@ -3,7 +3,12 @@ from datetime import datetime, timezone
 
 
 def utc_now_iso():
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    return (
+        datetime.now(timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
 
 
 def provider_family(name):
@@ -20,9 +25,9 @@ def _empty_counter():
 
 
 class GatewayStats:
-    def __init__(self, now=None, providers=None):
+    def __init__(self, providers=None):
         self._lock = threading.Lock()
-        self._now = utc_now_iso if now is None else now
+        self._now = utc_now_iso
         self._started_at = self._now()
         self._last_used_at = None
         self._totals = _empty_counter()
@@ -95,14 +100,18 @@ class GatewayStats:
             models.sort(key=lambda item: item.get("model", ""))
             models.sort(key=lambda item: item.get("last_used_at") or "", reverse=True)
             models.sort(key=lambda item: 0 if item.get("last_used_at") else 1)
-            most_recent = next((m.get("last_used_at") for m in models if m.get("last_used_at")), None)
+            most_recent = next(
+                (m.get("last_used_at") for m in models if m.get("last_used_at")), None
+            )
             proxy_items.append((provider, most_recent, models))
 
         proxy_items.sort(key=lambda item: item[0])
         proxy_items.sort(key=lambda item: item[1] or "", reverse=True)
         proxy_items.sort(key=lambda item: 0 if item[1] else 1)
 
-        sorted_proxies = {provider: models for provider, _most_recent, models in proxy_items}
+        sorted_proxies = {
+            provider: models for provider, _most_recent, models in proxy_items
+        }
         return {
             "started_at": started_at,
             "last_used_at": last_used_at,

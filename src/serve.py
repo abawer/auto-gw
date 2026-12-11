@@ -5,8 +5,8 @@ from .config import configured_models, configured_providers
 from .fallback_server import FallbackServer
 
 
-def create_server(environ=None):
-    environ = os.environ if environ is None else environ
+def create_server():
+    environ = os.environ
     host = environ.get("GATEWAY_HOST") or environ.get("HOST", "0.0.0.0")
     port = int(environ.get("PORT", "8790"))
     models = configured_models(environ.get("GATEWAY_MODELS"))

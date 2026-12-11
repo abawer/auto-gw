@@ -9,7 +9,6 @@ from src.kilo_catalog import (
     filter_kilo_free_models,
 )
 
-
 CATALOG = [
     {
         "id": "kilo-auto/free",
@@ -100,17 +99,19 @@ class KiloCatalogTests(unittest.TestCase):
 
     def test_accepts_a_models_payload_and_ignores_invalid_entries(self):
         self.assertEqual(
-            filter_kilo_free_models({
-                "data": [
-                    None,
-                    {"id": ""},
-                    {
-                        "id": "particle-ai/particle-1:free",
-                        "isFree": True,
-                        "supported_parameters": ["tools", "max_tokens"],
-                    },
-                ]
-            }),
+            filter_kilo_free_models(
+                {
+                    "data": [
+                        None,
+                        {"id": ""},
+                        {
+                            "id": "particle-ai/particle-1:free",
+                            "isFree": True,
+                            "supported_parameters": ["tools", "max_tokens"],
+                        },
+                    ]
+                }
+            ),
             ["particle-ai/particle-1:free"],
         )
         self.assertEqual(filter_kilo_free_models(None), [])
@@ -128,19 +129,19 @@ class KiloCatalogTests(unittest.TestCase):
         self.assertEqual(request.full_url, "https://kilo.test/api/v1/models")
         self.assertIsNone(request.get_header("Authorization"))
 
-    def test_discovery_uses_an_injected_catalog(self):
-        def loader(base_url, timeout):
-            self.assertEqual(base_url, "https://kilo.test/api/v1")
-            self.assertEqual(timeout, 3)
-            return CATALOG
-
-        self.assertEqual(
-            discover_kilo_free_models(
+    def test_discovery_fetches_and_filters_the_catalog(self):
+        with mock.patch(
+            "src.kilo_catalog.fetch_kilo_models", return_value=CATALOG
+        ) as fetch:
+            models = discover_kilo_free_models(
                 base_url="https://kilo.test/api/v1",
                 exclusions=["nemotron"],
                 timeout=3,
-                catalog=loader,
-            ),
+            )
+
+        fetch.assert_called_once_with("https://kilo.test/api/v1", 3)
+        self.assertEqual(
+            models,
             [
                 "particle-ai/particle-1:free",
                 "google/gemma-4-31b-it:free",
@@ -153,7 +154,9 @@ class KiloCatalogTests(unittest.TestCase):
             "src.kilo_catalog.urlopen",
             side_effect=URLError("offline"),
         ):
-            with self.assertRaisesRegex(RuntimeError, "Unable to fetch Kilo model catalog"):
+            with self.assertRaisesRegex(
+                RuntimeError, "Unable to fetch Kilo model catalog"
+            ):
                 discover_kilo_free_models("https://kilo.test/api/v1")
 
 

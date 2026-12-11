@@ -8,16 +8,24 @@ from src.signature_capture import GoogleSignatureCapture
 class SignatureCaptureTests(unittest.TestCase):
     def test_captures_json_tool_call_signatures_across_feeds(self):
         capture = GoogleSignatureCapture({"Content-Type": "application/json"})
-        body = json.dumps({
-            "choices": [{
-                "message": {
-                    "tool_calls": [{
-                        "id": "call_1",
-                        "extra_content": {"google": {"thought_signature": "sig_json"}},
-                    }]
-                }
-            }]
-        }).encode("utf-8")
+        body = json.dumps(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "tool_calls": [
+                                {
+                                    "id": "call_1",
+                                    "extra_content": {
+                                        "google": {"thought_signature": "sig_json"}
+                                    },
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        ).encode("utf-8")
 
         capture.feed(body[:20])
         capture.feed(body[20:])
@@ -42,10 +50,12 @@ class SignatureCaptureTests(unittest.TestCase):
         self.assertEqual(capture.finalize(), {"call_sse": "sig_sse"})
 
     def test_disables_capture_for_compressed_or_oversized_bodies(self):
-        compressed = GoogleSignatureCapture({
-            "Content-Type": "application/json",
-            "Content-Encoding": "gzip",
-        })
+        compressed = GoogleSignatureCapture(
+            {
+                "Content-Type": "application/json",
+                "Content-Encoding": "gzip",
+            }
+        )
         compressed.feed(b"{}")
         self.assertTrue(compressed.disabled)
         self.assertEqual(compressed.finalize(), {})

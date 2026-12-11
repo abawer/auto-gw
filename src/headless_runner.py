@@ -117,7 +117,11 @@ def classify_headless_error(message):
         return 429
     if "unauthorized" in msg or "forbidden" in msg or "401" in msg or "403" in msg:
         return 401
-    if "not found" in msg or "unavailable" in msg or ("model" in msg and "unknown" in msg):
+    if (
+        "not found" in msg
+        or "unavailable" in msg
+        or ("model" in msg and "unknown" in msg)
+    ):
         return 404
     return 502
 

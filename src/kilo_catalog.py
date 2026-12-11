@@ -92,23 +92,14 @@ def fetch_kilo_models(
     return entries
 
 
-def _load_catalog(base_url, timeout, catalog):
-    if catalog is None:
-        return fetch_kilo_models(base_url, timeout)
-    if callable(catalog):
-        return catalog(base_url=base_url, timeout=timeout)
-    return catalog
-
-
 def discover_kilo_free_models(
     base_url=DEFAULT_KILO_BASE_URL,
     exclusions=(),
     timeout=DEFAULT_KILO_CATALOG_TIMEOUT_SECONDS,
-    catalog=None,
 ):
     """Fetch and filter Kilo free models, raising RuntimeError on fetch failures."""
     try:
-        entries = _load_catalog(base_url, timeout, catalog)
+        entries = fetch_kilo_models(base_url, timeout)
     except (URLError, TimeoutError, OSError, ValueError) as error:
         raise RuntimeError(f"Unable to fetch Kilo model catalog: {error}") from error
     return filter_kilo_free_models(entries, exclusions)

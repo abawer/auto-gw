@@ -14,7 +14,10 @@ from urllib.request import Request, urlopen
 
 PLACEHOLDER_PREFIX = "replace-with-"
 PROVIDER_API_KEYS = (
-    ("OPENCODE_API_KEY", "OpenCode API key (optional; press Enter for free-tier headless mode)"),
+    (
+        "OPENCODE_API_KEY",
+        "OpenCode API key (optional; press Enter for free-tier headless mode)",
+    ),
     ("GEMINI_API_KEY", "Gemini API key (optional; press Enter to skip)"),
     ("FREEBUFF_API_KEY", "Freebuff API key (optional; press Enter to skip)"),
 )
@@ -121,7 +124,9 @@ def _ensure_example(example, target, config_dir):
         target.chmod(0o600)
         return
     if not example.is_file():
-        raise FileNotFoundError(f"Required configuration template is missing: {example}")
+        raise FileNotFoundError(
+            f"Required configuration template is missing: {example}"
+        )
     _write_private_file(target, config_dir, example.read_text(encoding="utf-8"))
 
 
@@ -206,19 +211,21 @@ def _ensure_provider_key(lines, name, label, prompt, validator):
         if name == "OPENCODE_API_KEY":
             print(f"{name} not set; using free-tier headless OpenCode mode.")
         else:
-            print(f"{name} not set; skipping {name.replace('_API_KEY', '').title()} provider.")
+            print(
+                f"{name} not set; skipping {name.replace('_API_KEY', '').title()} provider."
+            )
         value = ""
     return _set_env_value(lines, name, value), True
 
 
-def ensure_provider_api_keys(config_dir, prompt=None, validator=None):
+def ensure_provider_api_keys(config_dir):
     config_dir = Path(config_dir)
     config_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     config_dir.chmod(0o700)
     env_path = config_dir / "gateway.env"
     lines = _parse_env_file(env_path)
-    prompt = getpass.getpass if prompt is None else prompt
-    validator = validate_provider_api_key if validator is None else validator
+    prompt = getpass.getpass
+    validator = validate_provider_api_key
     changed = False
     for name, label in PROVIDER_API_KEYS:
         lines, updated = _ensure_provider_key(lines, name, label, prompt, validator)
@@ -266,7 +273,9 @@ def _freebuff_request(path, method, body, cookie):
     data = None
     if body is not None:
         headers["Content-Type"] = "application/json"
-        data = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        data = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode(
+            "utf-8"
+        )
     if cookie:
         headers["Cookie"] = cookie
     return Request(FREEBUFF_BASE_URL + path, data=data, headers=headers, method=method)
@@ -306,7 +315,8 @@ def _existing_gateway_user(users):
         (
             user
             for user in users
-            if isinstance(user, dict) and user.get("username") == FREEBUFF_GATEWAY_USERNAME
+            if isinstance(user, dict)
+            and user.get("username") == FREEBUFF_GATEWAY_USERNAME
         ),
         None,
     )
@@ -352,11 +362,15 @@ def ensure_freebuff_gateway_api_key(config_dir, username, password):
 
 def _key_validation_request(name, value):
     if name == "OPENCODE_API_KEY":
-        return Request(OPENCODE_MODELS_URL, headers={"Authorization": f"Bearer {value}"})
+        return Request(
+            OPENCODE_MODELS_URL, headers={"Authorization": f"Bearer {value}"}
+        )
     if name == "GEMINI_API_KEY":
         return Request(GEMINI_MODELS_URL, headers={"x-goog-api-key": value})
     if name == "FREEBUFF_API_KEY":
-        return Request(FREEBUFF_MODELS_URL, headers={"Authorization": f"Bearer {value}"})
+        return Request(
+            FREEBUFF_MODELS_URL, headers={"Authorization": f"Bearer {value}"}
+        )
     raise ValueError(f"Unknown provider API key: {name}")
 
 
@@ -374,9 +388,13 @@ def validate_provider_api_key(name, value):
             f"Unable to validate {name}: provider returned HTTP {error.code}"
         ) from None
     except URLError as error:
-        raise RuntimeError(f"Unable to reach the provider to validate {name}") from error
+        raise RuntimeError(
+            f"Unable to reach the provider to validate {name}"
+        ) from error
     if status not in {200, 429}:
-        raise RuntimeError(f"Unable to validate {name}: provider returned HTTP {status}")
+        raise RuntimeError(
+            f"Unable to validate {name}: provider returned HTTP {status}"
+        )
 
 
 def _freebuff_health():
@@ -428,8 +446,8 @@ def remove_client_key(config_dir):
         _write_env_file(env_path, config_dir, updated)
 
 
-def _ensure_volume(run, volume_name):
-    inspected = run(
+def _ensure_volume(volume_name):
+    inspected = subprocess.run(
         ["docker", "volume", "inspect", volume_name],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -437,7 +455,7 @@ def _ensure_volume(run, volume_name):
     )
     if inspected.returncode == 0:
         return
-    created = run(
+    created = subprocess.run(
         ["docker", "volume", "create", volume_name],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -447,16 +465,14 @@ def _ensure_volume(run, volume_name):
         raise RuntimeError(f"Unable to create Docker volume {volume_name}")
 
 
-def ensure_docker_volumes(run=None):
-    run = subprocess.run if run is None else run
+def ensure_docker_volumes():
     for volume_name in DATA_VOLUMES:
-        _ensure_volume(run, volume_name)
+        _ensure_volume(volume_name)
 
 
-def remote_docker_target(environ=None):
+def remote_docker_target():
     """Return (ssh_destination, port) when DOCKER_HOST targets a remote SSH host."""
-    environ = os.environ if environ is None else environ
-    docker_host = environ.get("DOCKER_HOST", "").strip()
+    docker_host = os.environ.get("DOCKER_HOST", "").strip()
     if not docker_host or docker_host.startswith("unix://"):
         return None
     parsed = urlsplit(docker_host)
@@ -522,10 +538,12 @@ def _run_remote_deploy(destination, port):
     command = [*_ssh_base(port)]
     if sys.stdin.isatty():
         command.append("-t")
-    command.extend([
-        destination,
-        "cd ~/model-fallback-gateway && env -u DOCKER_HOST python3 -m src.deploy",
-    ])
+    command.extend(
+        [
+            destination,
+            "cd ~/model-fallback-gateway && env -u DOCKER_HOST python3 -m src.deploy",
+        ]
+    )
     return subprocess.run(command, check=False).returncode
 
 

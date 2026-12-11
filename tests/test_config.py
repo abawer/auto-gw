@@ -2,6 +2,7 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 from src.config import (
     configured_blacklist,
@@ -10,7 +11,7 @@ from src.config import (
     configured_providers,
     read_blacklist,
 )
-
+from src.kilo_catalog import filter_kilo_free_models
 
 KILO_CATALOG = [
     {
@@ -77,12 +78,19 @@ class ConfigTests(unittest.TestCase):
             {"models": ["nvidia/nemotron", "lfm-3-1.7b"]},
         )
 
-    def test_orders_open_code_and_kilo_candidates_before_native_and_proxy_providers(self):
-        providers = configured_providers(
-            {"models": ["nemotron"]},
-            _environ(),
-            kilo_catalog=KILO_CATALOG,
-        )
+    def test_orders_open_code_and_kilo_candidates_before_native_and_proxy_providers(
+        self,
+    ):
+        with mock.patch(
+            "src.config.discover_kilo_free_models",
+            side_effect=lambda base_url, exclusions: filter_kilo_free_models(
+                KILO_CATALOG, exclusions
+            ),
+        ):
+            providers = configured_providers(
+                {"models": ["nemotron"]},
+                _environ(),
+            )
         self.assertEqual(
             [provider["name"] for provider in providers],
             [
@@ -139,16 +147,22 @@ class ConfigTests(unittest.TestCase):
             "FREEBUFF_API_KEY": "test-freebuff-key",
             "OPENCODE_MODELS": "big-pickle",
         }
-        providers = configured_providers({"models": []}, environ, kilo_catalog=[])
+        with mock.patch("src.config.discover_kilo_free_models", return_value=[]):
+            providers = configured_providers({"models": []}, environ)
         self.assertTrue(providers[0]["opencodeHeadless"])
         self.assertNotIn("apiKey", providers[0])
 
     def test_adds_optional_kilo_api_key(self):
-        providers = configured_providers(
-            {"models": []},
-            _environ(KILO_API_KEY="test-kilo-key"),
-            kilo_catalog=KILO_CATALOG,
-        )
+        with mock.patch(
+            "src.config.discover_kilo_free_models",
+            side_effect=lambda base_url, exclusions: filter_kilo_free_models(
+                KILO_CATALOG, exclusions
+            ),
+        ):
+            providers = configured_providers(
+                {"models": []},
+                _environ(KILO_API_KEY="test-kilo-key"),
+            )
         kilo = next(p for p in providers if p["name"].startswith("kilo-"))
         self.assertEqual(kilo["apiKey"], "test-kilo-key")
 
@@ -156,7 +170,6 @@ class ConfigTests(unittest.TestCase):
         disabled = configured_providers(
             {"models": []},
             _environ(KILO_ENABLED="false"),
-            kilo_catalog=KILO_CATALOG,
         )
         self.assertFalse(any(p["name"].startswith("kilo-") for p in disabled))
 
@@ -164,11 +177,9 @@ class ConfigTests(unittest.TestCase):
             {"models": ["nemotron"]},
             _environ(
                 KILO_MODELS=(
-                    "particle-ai/particle-1:free,"
-                    "nvidia/nemotron-3.5-lightning:free"
+                    "particle-ai/particle-1:free,nvidia/nemotron-3.5-lightning:free"
                 )
             ),
-            kilo_catalog=KILO_CATALOG,
         )
         self.assertEqual(
             [p["name"] for p in explicit if p["name"].startswith("kilo-")],
@@ -176,14 +187,14 @@ class ConfigTests(unittest.TestCase):
         )
 
     def test_kilo_catalog_failure_does_not_break_other_providers(self):
-        def offline(base_url, timeout):
-            raise RuntimeError("catalog offline")
-
-        providers = configured_providers(
-            {"models": []},
-            _environ(),
-            kilo_catalog=offline,
-        )
+        with mock.patch(
+            "src.config.discover_kilo_free_models",
+            side_effect=RuntimeError("catalog offline"),
+        ):
+            providers = configured_providers(
+                {"models": []},
+                _environ(),
+            )
         self.assertFalse(any(p["name"].startswith("kilo-") for p in providers))
         self.assertIn("google-native", [p["name"] for p in providers])
 
@@ -196,7 +207,6 @@ class ConfigTests(unittest.TestCase):
             configured_providers(
                 {"models": []},
                 _environ(KILO_MODELS="bad model"),
-                kilo_catalog=KILO_CATALOG,
             )
 
 

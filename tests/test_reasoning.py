@@ -35,16 +35,20 @@ class ReasoningGatewayTests(GatewayTestCase):
         second_url, second = self.start_upstream(
             lambda payload: {"status": 200, "body": b"ok"}
         )
-        server, gateway_url = self.start_gateway([
-            {
-                "name": "first", "baseUrl": first_url + "/v1", "model": "m1",
-                "retryStatuses": [429],
-                # A 429 now cools the provider down; disable it here so this
-                # test isolates reasoning-effort shaping on both providers.
-                "providerCooldownSeconds": 0,
-            },
-            {"name": "second", "baseUrl": second_url + "/v1", "model": "m2"},
-        ])
+        server, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "first",
+                    "baseUrl": first_url + "/v1",
+                    "model": "m1",
+                    "retryStatuses": [429],
+                    # A 429 now cools the provider down; disable it here so this
+                    # test isolates reasoning-effort shaping on both providers.
+                    "providerCooldownSeconds": 0,
+                },
+                {"name": "second", "baseUrl": second_url + "/v1", "model": "m2"},
+            ]
+        )
         # Keep deterministic order; this test validates payload shaping, not promotion.
         server.promote_provider = lambda index: None
 
@@ -60,7 +64,9 @@ class ReasoningGatewayTests(GatewayTestCase):
             payload = {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}
             if requested is not None:
                 payload["reasoning_effort"] = requested
-            status, _, _ = self.request(gateway_url + "/v1", "/chat/completions", payload)
+            status, _, _ = self.request(
+                gateway_url + "/v1", "/chat/completions", payload
+            )
             self.assertEqual(status, 200)
             self.assertEqual(first.calls[-1][1]["reasoning_effort"], expected)
             self.assertEqual(second.calls[-1][1]["reasoning_effort"], expected)

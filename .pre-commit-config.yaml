@@ -1,0 +1,8 @@
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.7
+    hooks:
+      - id: ruff-check
+        files: ^(src/.*|tests/.*|cli)$
+      - id: ruff-format
+        files: ^(src/.*|tests/.*|cli)$

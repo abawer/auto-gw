@@ -13,14 +13,16 @@ class ProviderAdapterTests(unittest.TestCase):
             "model": "auto",
             "messages": [{"role": "user", "content": "Reply with exactly: pong"}],
         }
-        adapter = ProviderAdapter({
-            "name": "opencode-big-pickle",
-            "model": "big-pickle",
-            "opencodeHeadless": True,
-            "opencodeCommand": "opencode",
-            "retryStatuses": [429, 502, 503],
-            "retryOnNetworkError": True,
-        })
+        adapter = ProviderAdapter(
+            {
+                "name": "opencode-big-pickle",
+                "model": "big-pickle",
+                "opencodeHeadless": True,
+                "opencodeCommand": "opencode",
+                "retryStatuses": [429, 502, 503],
+                "retryOnNetworkError": True,
+            }
+        )
 
         process = fake_popen(
             stdout='{"type":"text","part":{"type":"text","text":"pong"}}\n'
@@ -58,12 +60,14 @@ class ProviderAdapterTests(unittest.TestCase):
             "stream": True,
             "messages": [{"role": "user", "content": "Reply with exactly: pong"}],
         }
-        adapter = ProviderAdapter({
-            "name": "opencode-big-pickle",
-            "model": "big-pickle",
-            "opencodeHeadless": True,
-            "opencodeCommand": "opencode",
-        })
+        adapter = ProviderAdapter(
+            {
+                "name": "opencode-big-pickle",
+                "model": "big-pickle",
+                "opencodeHeadless": True,
+                "opencodeCommand": "opencode",
+            }
+        )
         process = fake_popen(
             stdout='{"type":"text","part":{"type":"text","text":"pong"}}\n'
         )
@@ -87,14 +91,16 @@ class ProviderAdapterTests(unittest.TestCase):
 
     def test_headless_opencode_adapter_retries_on_cli_failure(self):
         payload = {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}
-        adapter = ProviderAdapter({
-            "name": "opencode-big-pickle",
-            "model": "big-pickle",
-            "opencodeHeadless": True,
-            "opencodeCommand": "opencode",
-            "retryStatuses": [429, 502, 503],
-            "retryOnNetworkError": True,
-        })
+        adapter = ProviderAdapter(
+            {
+                "name": "opencode-big-pickle",
+                "model": "big-pickle",
+                "opencodeHeadless": True,
+                "opencodeCommand": "opencode",
+                "retryStatuses": [429, 502, 503],
+                "retryOnNetworkError": True,
+            }
+        )
         process = fake_popen(
             returncode=1,
             stdout='{"type":"error","error":{"message":"rate limit"}}\n',
@@ -111,12 +117,14 @@ class ProviderAdapterTests(unittest.TestCase):
         self.assertEqual(result["status"], 429)
 
     def test_headless_adapter_marks_and_clears_cooldown(self):
-        adapter = ProviderAdapter({
-            "name": "opencode",
-            "model": "m1",
-            "opencodeHeadless": True,
-            "headlessCooldownSeconds": 60,
-        })
+        adapter = ProviderAdapter(
+            {
+                "name": "opencode",
+                "model": "m1",
+                "opencodeHeadless": True,
+                "headlessCooldownSeconds": 60,
+            }
+        )
 
         self.assertFalse(adapter.in_cooldown())
         adapter.mark_cooldown()
@@ -125,12 +133,14 @@ class ProviderAdapterTests(unittest.TestCase):
         self.assertFalse(adapter.in_cooldown())
 
     def test_http_providers_also_honor_cooldown(self):
-        adapter = ProviderAdapter({
-            "name": "http",
-            "baseUrl": "http://127.0.0.1:1/v1",
-            "model": "m1",
-            "providerCooldownSeconds": 60,
-        })
+        adapter = ProviderAdapter(
+            {
+                "name": "http",
+                "baseUrl": "http://127.0.0.1:1/v1",
+                "model": "m1",
+                "providerCooldownSeconds": 60,
+            }
+        )
 
         adapter.mark_cooldown()
 
@@ -151,11 +161,13 @@ class ProviderAdapterTests(unittest.TestCase):
         self.assertEqual(cooldown_scope(502, headless=True), "provider")
 
     def test_sibling_models_share_provider_cooldown_but_not_model_cooldown(self):
-        provider = Provider.from_config({
-            "name": "kilo-a",
-            "providerFamily": "kilo",
-            "providerCooldownSeconds": 60,
-        })
+        provider = Provider.from_config(
+            {
+                "name": "kilo-a",
+                "providerFamily": "kilo",
+                "providerCooldownSeconds": 60,
+            }
+        )
         first = ProviderAdapter(
             {"name": "kilo-a", "model": "m1", "baseUrl": "http://127.0.0.1:1/v1"},
             provider=provider,

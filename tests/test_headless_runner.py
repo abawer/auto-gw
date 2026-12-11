@@ -10,20 +10,22 @@ from src.headless_runner import (
 
 class HeadlessRunnerTests(unittest.TestCase):
     def test_renders_string_and_multimodal_message_content(self):
-        prompt = render_prompt_for_headless({
-            "messages": [
-                {"role": "system", "content": "be brief"},
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": "hello"},
-                        {"type": "image", "url": "ignored"},
-                        "world",
-                    ],
-                },
-                {"role": "assistant", "content": None},
-            ]
-        })
+        prompt = render_prompt_for_headless(
+            {
+                "messages": [
+                    {"role": "system", "content": "be brief"},
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "hello"},
+                            {"type": "image", "url": "ignored"},
+                            "world",
+                        ],
+                    },
+                    {"role": "assistant", "content": None},
+                ]
+            }
+        )
 
         self.assertEqual(
             prompt,
@@ -34,11 +36,13 @@ class HeadlessRunnerTests(unittest.TestCase):
         self.assertEqual(render_prompt_for_headless({}), "")
 
     def test_parses_text_and_error_events(self):
-        stdout = "\n".join([
-            "not json",
-            '{"type":"text","part":{"type":"text","text":"pong"}}',
-            '{"type":"error","error":{"message":"rate limit"}}',
-        ])
+        stdout = "\n".join(
+            [
+                "not json",
+                '{"type":"text","part":{"type":"text","text":"pong"}}',
+                '{"type":"error","error":{"message":"rate limit"}}',
+            ]
+        )
 
         self.assertEqual(
             parse_opencode_json_output(stdout),
@@ -61,7 +65,9 @@ class HeadlessRunnerTests(unittest.TestCase):
             'level=ERROR run=1 message="stream error" small=false agent=build '
             'error.error="AI_APICallError: Free usage limit reached."'
         )
-        self.assertIn("Free usage limit reached", extract_fatal_opencode_stderr_error(fatal))
+        self.assertIn(
+            "Free usage limit reached", extract_fatal_opencode_stderr_error(fatal)
+        )
         self.assertIsNone(extract_fatal_opencode_stderr_error("level=INFO message=ok"))
         self.assertIsNone(
             extract_fatal_opencode_stderr_error(

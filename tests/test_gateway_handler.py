@@ -67,18 +67,36 @@ class GatewayHandlerTests(GatewayTestCase):
     def test_stats_endpoint_reports_usage_sorted_by_most_recent(self):
         def responder(body):
             self.assertEqual(body["model"], "model-a")
-            return {"status": 200, "headers": {"Content-Type": "application/json"}, "body": b'{"ok":true}'}
+            return {
+                "status": 200,
+                "headers": {"Content-Type": "application/json"},
+                "body": b'{"ok":true}',
+            }
 
         upstream_url, _ = self.start_upstream(responder)
-        _, gateway_url = self.start_gateway([
-            {"name": "opencode-model-a", "baseUrl": upstream_url + "/v1", "model": "model-a"},
-            {"name": "g4f", "baseUrl": "http://127.0.0.1:1/v1", "model": "gemini-3.8-flash"},
-        ])
+        _, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "opencode-model-a",
+                    "baseUrl": upstream_url + "/v1",
+                    "model": "model-a",
+                },
+                {
+                    "name": "g4f",
+                    "baseUrl": "http://127.0.0.1:1/v1",
+                    "model": "gemini-3.8-flash",
+                },
+            ]
+        )
 
         status, _, _ = self.request(
             gateway_url + "/v1",
             "/chat/completions",
-            {"model": "auto", "messages": [{"role": "user", "content": "hi"}], "stream": False},
+            {
+                "model": "auto",
+                "messages": [{"role": "user", "content": "hi"}],
+                "stream": False,
+            },
         )
         self.assertEqual(status, 200)
 

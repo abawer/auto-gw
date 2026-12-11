@@ -151,7 +151,7 @@ Nemotron variant. The OpenCode candidate list remains in `gateway.env` as
 
 ### CLI
 
-Use the executable `./cli` (or `python3 -m src.cli`) for deploy/management:
+Use the executable `./cli` (or `python3 -m src.management`) for deploy/management:
 
 ```sh
 ./cli deploy   # deploy or replace the stack (asks Y/N if a living setup exists)
@@ -207,6 +207,17 @@ The gateway mounts the blacklist read-only.
 
 ```sh
 python3 -m pytest
+```
+
+Development tooling (Ruff formatting/linting, pinned in
+`requirements-dev.txt`) is enforced by a pre-commit hook — install it once
+per clone. Formatting/lint rules are configured in `pyproject.toml`:
+
+```sh
+pip install -r requirements-dev.txt
+pre-commit install            # once per clone; runs Ruff at commit time
+ruff format src tests cli
+ruff check src tests cli
 ```
 
 ## License

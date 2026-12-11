@@ -24,9 +24,12 @@ def sse_body(content, newline="\n"):
         chunk({"role": "assistant", "content": content}),
         chunk({}, "stop"),
     ]
-    return "".join(
-        f"data: {json.dumps(event)}{newline}{newline}" for event in events
-    ).encode() + f"data: [DONE]{newline}{newline}".encode()
+    return (
+        "".join(
+            f"data: {json.dumps(event)}{newline}{newline}" for event in events
+        ).encode()
+        + f"data: [DONE]{newline}{newline}".encode()
+    )
 
 
 def write_call(content):
@@ -48,7 +51,9 @@ class ToolCallRepairTests(unittest.TestCase):
         calls = parse_text_tool_calls(text)
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0]["function"]["name"], "write")
-        self.assertEqual(json.loads(calls[0]["function"]["arguments"])["path"], "/tmp/a.txt")
+        self.assertEqual(
+            json.loads(calls[0]["function"]["arguments"])["path"], "/tmp/a.txt"
+        )
 
     def test_parses_tool_call_with_markdown_fences_in_arguments(self):
         # Gemini emits file content that contains its own ``` fences.
@@ -72,7 +77,9 @@ class ToolCallRepairTests(unittest.TestCase):
         )
         calls = parse_text_tool_calls(text)
         self.assertEqual(len(calls), 1)
-        self.assertEqual(json.loads(calls[0]["function"]["arguments"])["path"], "/tmp/a.txt")
+        self.assertEqual(
+            json.loads(calls[0]["function"]["arguments"])["path"], "/tmp/a.txt"
+        )
 
     def test_parses_multiple_tool_call_fences(self):
         text = (
@@ -81,7 +88,9 @@ class ToolCallRepairTests(unittest.TestCase):
             '```tool_call\n{"name": "write", "arguments": {"path": "b"}}\n```'
         )
         calls = parse_text_tool_calls(text)
-        self.assertEqual([call["function"]["name"] for call in calls], ["read", "write"])
+        self.assertEqual(
+            [call["function"]["name"] for call in calls], ["read", "write"]
+        )
 
     def test_leaves_existing_tool_calls_untouched(self):
         message = {
@@ -100,17 +109,24 @@ class ToolCallRepairTests(unittest.TestCase):
         self.assertIs(repaired, message)
 
     def test_repairs_non_stream_body(self):
-        body = json.dumps({
-            "id": "chatcmpl-1",
-            "object": "chat.completion",
-            "created": 1,
-            "model": "m",
-            "choices": [{
-                "index": 0,
-                "message": {"role": "assistant", "content": write_call("```sh\necho hi\n```")},
-                "finish_reason": "stop",
-            }],
-        }).encode()
+        body = json.dumps(
+            {
+                "id": "chatcmpl-1",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "m",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": write_call("```sh\necho hi\n```"),
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+            }
+        ).encode()
         repaired, changed = repair_openai_response_body(body)
         self.assertTrue(changed)
         choice = json.loads(repaired)["choices"][0]
@@ -120,7 +136,9 @@ class ToolCallRepairTests(unittest.TestCase):
         self.assertEqual(choice["finish_reason"], "tool_calls")
 
     def test_repairs_sse_stream(self):
-        repaired, changed = repair_sse_body(sse_body(write_call("```text\n 1 | 2 | 3\n```")))
+        repaired, changed = repair_sse_body(
+            sse_body(write_call("```text\n 1 | 2 | 3\n```"))
+        )
         self.assertTrue(changed)
         text = repaired.decode()
         self.assertIn('"tool_calls"', text)
@@ -132,12 +150,18 @@ class ToolCallRepairTests(unittest.TestCase):
     def test_leaves_native_tool_call_stream_untouched(self):
         events = [
             chunk({"role": "assistant", "content": None}),
-            chunk({"tool_calls": [{
-                "index": 0,
-                "id": "call_1",
-                "type": "function",
-                "function": {"name": "write", "arguments": "{}"},
-            }]}),
+            chunk(
+                {
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "write", "arguments": "{}"},
+                        }
+                    ]
+                }
+            ),
             chunk({}, "tool_calls"),
         ]
         body = "".join(f"data: {json.dumps(event)}\n\n" for event in events)

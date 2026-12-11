@@ -34,13 +34,11 @@ def _docker_host():
     return os.environ.get("DOCKER_TEST_HOST") or "localhost"
 
 
-def living_setup(cwd=None, run=None):
+def living_setup():
     """Return container IDs for the compose project, or None if unknown."""
-    run = _run if run is None else run
-    cwd = project_dir() if cwd is None else cwd
-    result = run(
+    result = _run(
         ["docker", "compose", "ps", "-aq"],
-        cwd=cwd,
+        cwd=project_dir(),
         capture_output=True,
         text=True,
         check=False,
@@ -50,55 +48,45 @@ def living_setup(cwd=None, run=None):
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
-def _confirm(prompt, stdin=None, stdout=None):
-    stdin = sys.stdin if stdin is None else stdin
-    stdout = sys.stdout if stdout is None else stdout
-    print(prompt, end="", file=stdout, flush=True)
-    answer = stdin.readline()
+def _confirm(prompt):
+    print(prompt, end="", flush=True)
+    answer = sys.stdin.readline()
     if not answer:
         return False
     return answer.strip().lower() in {"y", "yes"}
 
 
-def confirm_replace(stdin=None, stdout=None):
+def confirm_replace():
     return _confirm(
         "A living setup already exists on this system. "
         "Deploy will replace it. Continue? [Y/N]: ",
-        stdin=stdin,
-        stdout=stdout,
     )
 
 
-def confirm_purge(stdin=None, stdout=None):
+def confirm_purge():
     return _confirm(
         "Purge will stop/remove services and delete configs in the installation folder. "
         "This cannot be undone. Continue? [Y/N]: ",
-        stdin=stdin,
-        stdout=stdout,
     )
 
 
-def cmd_deploy(args, run=None, stdin=None, stdout=None, deploy_main=None):
-    run = _run if run is None else run
-    stdin = sys.stdin if stdin is None else stdin
-    stdout = sys.stdout if stdout is None else stdout
-    cwd = project_dir()
-    existing = living_setup(cwd=cwd, run=run)
+def cmd_deploy(args):
+    existing = living_setup()
     if existing is None:
         print(
             "Warning: unable to determine whether a living setup exists; "
             "deploy may replace an existing setup.",
             file=sys.stderr,
         )
-        if not confirm_replace(stdin=stdin, stdout=stdout):
-            print("Aborted.", file=stdout)
+        if not confirm_replace():
+            print("Aborted.")
             return 1
     elif existing:
-        if not confirm_replace(stdin=stdin, stdout=stdout):
-            print("Aborted.", file=stdout)
+        if not confirm_replace():
+            print("Aborted.")
             return 1
-    if deploy_main is None:
-        from .deploy import main as deploy_main
+    from .deploy import main as deploy_main
+
     return int(deploy_main())
 
 
@@ -113,17 +101,14 @@ def _http_status(url, timeout=5):
         return None, str(reason)
 
 
-def _compose_ps(cwd=None, run=None):
-    run = _run if run is None else run
-    cwd = project_dir() if cwd is None else cwd
-    result = run(
+def _compose_ps():
+    return _run(
         ["docker", "compose", "ps", "--format", "json"],
-        cwd=cwd,
+        cwd=project_dir(),
         capture_output=True,
         text=True,
         check=False,
     )
-    return result
 
 
 def _parse_compose_ps(output):
@@ -152,23 +137,20 @@ def _parse_compose_ps(output):
     return []
 
 
-def _service_statuses(cwd=None, run=None):
-    result = _compose_ps(cwd=cwd, run=run)
+def _service_statuses():
+    result = _compose_ps()
     if result.returncode != 0:
         return None, (result.stderr or result.stdout or "").strip()
     return _parse_compose_ps(result.stdout), None
 
 
-def cmd_check(args, run=None, stdout=None):
-    run = _run if run is None else run
-    stdout = sys.stdout if stdout is None else stdout
-    cwd = project_dir()
+def cmd_check(args):
     ok = True
 
-    statuses, error = _service_statuses(cwd=cwd, run=run)
-    print("== docker compose services ==", file=stdout)
+    statuses, error = _service_statuses()
+    print("== docker compose services ==")
     if statuses is None:
-        print(f"FAIL  unable to query docker compose: {error}", file=stdout)
+        print(f"FAIL  unable to query docker compose: {error}")
         ok = False
         statuses = []
     else:
@@ -187,7 +169,7 @@ def cmd_check(args, run=None, stdout=None):
                     None,
                 )
             if item is None:
-                print(f"FAIL  {service}: not found", file=stdout)
+                print(f"FAIL  {service}: not found")
                 ok = False
                 continue
             seen.add(item.get("Service") or item.get("Name") or service)
@@ -201,7 +183,7 @@ def cmd_check(args, run=None, stdout=None):
             label = "OK" if service_ok else "FAIL"
             if not service_ok:
                 ok = False
-            print(f"{label:4}  {service} ({name}): {detail}", file=stdout)
+            print(f"{label:4}  {service} ({name}): {detail}")
         # report any extra compose services
         for name, item in by_service.items():
             key = item.get("Service") or item.get("Name") or name
@@ -214,25 +196,25 @@ def cmd_check(args, run=None, stdout=None):
             label = "OK" if service_ok else "FAIL"
             if not service_ok:
                 ok = False
-            print(f"{label:4}  {name}: {detail}", file=stdout)
+            print(f"{label:4}  {name}: {detail}")
 
     host = _docker_host()
-    print(f"== reachability (host={host}) ==", file=stdout)
+    print(f"== reachability (host={host}) ==")
     for name, path, port in HEALTH_ENDPOINTS:
         url = f"http://{host}:{port}{path}"
         status, err = _http_status(url)
         if status is not None and 200 <= status < 500:
             # 4xx still means reachable; but for health endpoints prefer 2xx.
             if 200 <= status < 300:
-                print(f"OK    {name}: {url} (HTTP {status})", file=stdout)
+                print(f"OK    {name}: {url} (HTTP {status})")
             else:
-                print(f"FAIL  {name}: {url} (HTTP {status})", file=stdout)
+                print(f"FAIL  {name}: {url} (HTTP {status})")
                 ok = False
         elif status is not None:
-            print(f"FAIL  {name}: {url} (HTTP {status})", file=stdout)
+            print(f"FAIL  {name}: {url} (HTTP {status})")
             ok = False
         else:
-            print(f"FAIL  {name}: {url} ({err})", file=stdout)
+            print(f"FAIL  {name}: {url} ({err})")
             ok = False
 
     # Also confirm gateway serves the expected model.
@@ -247,57 +229,57 @@ def cmd_check(args, run=None, stdout=None):
             ids = None
             err = str(e)
         if ids and "auto" in ids:
-            print(f"OK    gateway-models: auto advertised ({models_url})", file=stdout)
+            print(f"OK    gateway-models: auto advertised ({models_url})")
         else:
-            print(f"FAIL  gateway-models: auto not advertised at {models_url} ({ids or err})", file=stdout)
+            print(
+                f"FAIL  gateway-models: auto not advertised at {models_url} ({ids or err})",
+            )
             ok = False
     else:
         # already reported above as gateway reachability failure; don't double-count confusingly
         pass
 
-    print("== result ==", file=stdout)
+    print("== result ==")
     if ok:
-        print("OK    all checks passed", file=stdout)
+        print("OK    all checks passed")
         return 0
-    print("FAIL  one or more checks failed", file=stdout)
+    print("FAIL  one or more checks failed")
     return 1
 
 
-def cmd_stats(args, run=None, stdout=None):
-    stdout = sys.stdout if stdout is None else stdout
+def cmd_stats(args):
     host = _docker_host()
     url = f"http://{host}:8790/stats"
     status, err = _http_status(url)
     if status != 200:
         detail = err if err else f"HTTP {status}"
-        print(f"FAIL  stats: {url} ({detail})", file=stdout)
+        print(f"FAIL  stats: {url} ({detail})")
         return 1
     try:
         with urlopen(url, timeout=5) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except Exception as error:
-        print(f"FAIL  stats: {url} ({error})", file=stdout)
+        print(f"FAIL  stats: {url} ({error})")
         return 1
 
-    print(f"== gateway stats ({url}) ==", file=stdout)
-    print(f"started_at: {payload.get('started_at')}", file=stdout)
-    print(f"last_used_at: {payload.get('last_used_at')}", file=stdout)
+    print(f"== gateway stats ({url}) ==")
+    print(f"started_at: {payload.get('started_at')}")
+    print(f"last_used_at: {payload.get('last_used_at')}")
     totals = payload.get("totals") or {}
     print(
         "totals: "
         f"total={totals.get('total', 0)} "
         f"succeeded={totals.get('succeeded', 0)} "
         f"failed={totals.get('failed', 0)}",
-        file=stdout,
     )
     proxies = payload.get("proxies") or {}
     if not proxies:
-        print("proxies: (none)", file=stdout)
+        print("proxies: (none)")
         return 0
     for provider, models in proxies.items():
-        print(f"[{provider}]", file=stdout)
+        print(f"[{provider}]")
         if not models:
-            print("  (no models)", file=stdout)
+            print("  (no models)")
             continue
         for model in models:
             req = model.get("requests") or {}
@@ -308,13 +290,11 @@ def cmd_stats(args, run=None, stdout=None):
                 f"total={req.get('total', 0)} "
                 f"succeeded={req.get('succeeded', 0)} "
                 f"failed={req.get('failed', 0)}",
-                file=stdout,
             )
     return 0
 
 
-def cmd_logs(args, run=None):
-    run = _run if run is None else run
+def cmd_logs(args):
     cwd = project_dir()
     follow = bool(getattr(args, "follow", False))
     all_services = bool(getattr(args, "all", False))
@@ -326,7 +306,7 @@ def cmd_logs(args, run=None):
             cmd.append("-f")
         if tail is not None:
             cmd.extend(["--tail", str(tail)])
-        result = run(cmd, cwd=cwd, check=False)
+        result = _run(cmd, cwd=cwd, check=False)
         return result.returncode
 
     cmd = ["docker", "logs"]
@@ -335,14 +315,13 @@ def cmd_logs(args, run=None):
     if tail is not None:
         cmd.extend(["--tail", str(tail)])
     cmd.append(MAIN_CONTAINER)
-    result = run(cmd, cwd=cwd, check=False)
+    result = _run(cmd, cwd=cwd, check=False)
     return result.returncode
 
 
-def _install_config_dir(home_dir=None):
+def _install_config_dir():
     # Runtime install config folder created by deploy (only this folder is purged).
-    home_dir = Path.home() if home_dir is None else Path(home_dir)
-    return home_dir / ".config" / "model-fallback-gateway"
+    return Path.home() / ".config" / "model-fallback-gateway"
 
 
 def _purge_targets(config_dir):
@@ -368,28 +347,27 @@ def _purge_targets(config_dir):
     return targets
 
 
-def cmd_purge(args, run=None, stdin=None, stdout=None, home_dir=None):
-    run = _run if run is None else run
-    stdin = sys.stdin if stdin is None else stdin
-    stdout = sys.stdout if stdout is None else stdout
+def cmd_purge(args):
     cwd = project_dir()
-    config_dir = _install_config_dir(home_dir=home_dir)
+    config_dir = _install_config_dir()
     targets = _purge_targets(config_dir)
 
-    print("Purge plan:", file=stdout)
-    print(f"- stop/remove compose services in {cwd}", file=stdout)
+    print("Purge plan:")
+    print(f"- stop/remove compose services in {cwd}")
     if targets:
-        print(f"- delete install-folder configs in {config_dir}:", file=stdout)
+        print(f"- delete install-folder configs in {config_dir}:")
         for path in targets:
-            print(f"  - {path}", file=stdout)
+            print(f"  - {path}")
     else:
-        print(f"- no install-folder configs to delete in {config_dir}", file=stdout)
+        print(f"- no install-folder configs to delete in {config_dir}")
 
-    if not confirm_purge(stdin=stdin, stdout=stdout):
-        print("Aborted.", file=stdout)
+    if not confirm_purge():
+        print("Aborted.")
         return 1
 
-    result = run(["docker", "compose", "down", "--remove-orphans"], cwd=cwd, check=False)
+    result = _run(
+        ["docker", "compose", "down", "--remove-orphans"], cwd=cwd, check=False
+    )
     ok = result.returncode == 0
     if not ok:
         print("docker compose down failed.", file=sys.stderr)
@@ -412,12 +390,12 @@ def cmd_purge(args, run=None, stdin=None, stdout=None, home_dir=None):
             ok = False
 
     for path in deleted:
-        print(f"deleted {path}", file=stdout)
+        print(f"deleted {path}")
 
     if ok:
-        print("Purge complete.", file=stdout)
+        print("Purge complete.")
         return 0
-    print("Purge incomplete.", file=stdout)
+    print("Purge incomplete.")
     return 1
 
 
@@ -435,9 +413,13 @@ def build_parser():
     check.set_defaults(func=cmd_check)
 
     logs = sub.add_parser("logs", help="Show service logs.")
-    logs.add_argument("-a", "--all", action="store_true", help="Show logs for all services.")
+    logs.add_argument(
+        "-a", "--all", action="store_true", help="Show logs for all services."
+    )
     logs.add_argument("-f", "--follow", action="store_true", help="Follow log output.")
-    logs.add_argument("-n", "--tail", help="Number of lines to show from the end of logs.")
+    logs.add_argument(
+        "-n", "--tail", help="Number of lines to show from the end of logs."
+    )
     logs.set_defaults(func=cmd_logs)
 
     stats = sub.add_parser("stats", help="Show gateway usage stats.")
@@ -452,16 +434,11 @@ def build_parser():
     return parser
 
 
-def main(argv=None, run=None, stdin=None, stdout=None, deploy_main=None, home_dir=None):
+def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
-    # pass through test hooks only where supported
-    if args.command == "deploy":
-        return args.func(args, run=run, stdin=stdin, stdout=stdout, deploy_main=deploy_main)
-    if args.command == "check":
-        return args.func(args, run=run, stdout=stdout)
-    if args.command == "stats":
-        return args.func(args, run=run, stdout=stdout)
-    if args.command == "purge":
-        return args.func(args, run=run, stdin=stdin, stdout=stdout, home_dir=home_dir)
-    return args.func(args, run=run)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

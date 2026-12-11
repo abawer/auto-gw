@@ -39,16 +39,20 @@ class ForwardingTests(GatewayTestCase):
 
         upstream = ThreadingHTTPServer(("127.0.0.1", 0), SlowSSEHandler)
         upstream_url = self.start_server(upstream)
-        _, gateway_url = self.start_gateway([
-            {"name": "sse", "baseUrl": upstream_url + "/v1", "model": "m1"},
-        ])
+        _, gateway_url = self.start_gateway(
+            [
+                {"name": "sse", "baseUrl": upstream_url + "/v1", "model": "m1"},
+            ]
+        )
         request = Request(
             gateway_url + "/v1/chat/completions",
-            data=json.dumps({
-                "model": "auto",
-                "stream": True,
-                "messages": [{"role": "user", "content": "hi"}],
-            }).encode(),
+            data=json.dumps(
+                {
+                    "model": "auto",
+                    "stream": True,
+                    "messages": [{"role": "user", "content": "hi"}],
+                }
+            ).encode(),
             headers={"Content-Type": "application/json"},
         )
         response = urlopen(request, timeout=5)
@@ -71,6 +75,7 @@ class ForwardingTests(GatewayTestCase):
                 if chunks is not None:
                     result["chunks"] = chunks
                 return result
+
             return respond
 
         opencode_url, opencode = self.start_upstream(
@@ -82,9 +87,7 @@ class ForwardingTests(GatewayTestCase):
         gemini_url, _ = self.start_upstream(
             responder("gemini-proxy", 404, b'{"error":"model retired"}')
         )
-        g4f_url, _ = self.start_upstream(
-            responder("g4f", 429, b'{"error":"limited"}')
-        )
+        g4f_url, _ = self.start_upstream(responder("g4f", 429, b'{"error":"limited"}'))
         freebuff_url, _ = self.start_upstream(
             responder(
                 "freebuff",
@@ -111,7 +114,11 @@ class ForwardingTests(GatewayTestCase):
                 "omitBodyFields": ["store"],
                 "retryStatuses": [404, 429],
             },
-            {"name": "gemini-proxy", "baseUrl": gemini_url + "/v1", "model": "gemini-auto"},
+            {
+                "name": "gemini-proxy",
+                "baseUrl": gemini_url + "/v1",
+                "model": "gemini-auto",
+            },
             {
                 "name": "g4f",
                 "baseUrl": g4f_url + "/v1",
@@ -175,23 +182,25 @@ class ForwardingTests(GatewayTestCase):
 
         opencode_url, opencode_up = self.start_upstream(opencode)
         native_url, native_up = self.start_upstream(native)
-        _, gateway_url = self.start_gateway([
-            {
-                "name": "opencode-model",
-                "baseUrl": opencode_url + "/v1",
-                "model": "big-pickle",
-                "retryStatuses": [429],
-                "forwardOpenCodeSession": True,
-                "forwardClientAuthorization": True,
-            },
-            {
-                "name": "google-native",
-                "baseUrl": native_url + "/v1",
-                "model": "gemini-3.5-flash-lite",
-                "apiKey": "server-gemini-key",
-                "retryStatuses": [429],
-            },
-        ])
+        _, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "opencode-model",
+                    "baseUrl": opencode_url + "/v1",
+                    "model": "big-pickle",
+                    "retryStatuses": [429],
+                    "forwardOpenCodeSession": True,
+                    "forwardClientAuthorization": True,
+                },
+                {
+                    "name": "google-native",
+                    "baseUrl": native_url + "/v1",
+                    "model": "gemini-3.5-flash-lite",
+                    "apiKey": "server-gemini-key",
+                    "retryStatuses": [429],
+                },
+            ]
+        )
 
         status, _, body = self.request(
             gateway_url + "/v1",
@@ -224,15 +233,17 @@ class ForwardingTests(GatewayTestCase):
         backup_url, backup = self.start_upstream(
             lambda payload: {"status": 200, "body": b"ok"}
         )
-        _, gateway_url = self.start_gateway([
-            {
-                "name": "unavailable",
-                "baseUrl": unavailable_url + "/v1",
-                "model": "auto",
-                "retryOnNetworkError": True,
-            },
-            {"name": "backup", "baseUrl": backup_url + "/v1", "model": "backup"},
-        ])
+        _, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "unavailable",
+                    "baseUrl": unavailable_url + "/v1",
+                    "model": "auto",
+                    "retryOnNetworkError": True,
+                },
+                {"name": "backup", "baseUrl": backup_url + "/v1", "model": "backup"},
+            ]
+        )
         status, _, body = self.request(
             gateway_url + "/v1",
             "/chat/completions",
@@ -249,20 +260,22 @@ class ForwardingTests(GatewayTestCase):
         native_url, native = self.start_upstream(
             lambda payload: {"status": 200, "body": b"native"}
         )
-        _, gateway_url = self.start_gateway([
-            {
-                "name": "first",
-                "baseUrl": first_url + "/v1",
-                "model": "first-model",
-                "retryStatuses": [429],
-            },
-            {
-                "name": "google-native",
-                "baseUrl": native_url + "/v1",
-                "model": "gemini",
-                "addMissingGoogleThoughtSignatures": True,
-            },
-        ])
+        _, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "first",
+                    "baseUrl": first_url + "/v1",
+                    "model": "first-model",
+                    "retryStatuses": [429],
+                },
+                {
+                    "name": "google-native",
+                    "baseUrl": native_url + "/v1",
+                    "model": "gemini",
+                    "addMissingGoogleThoughtSignatures": True,
+                },
+            ]
+        )
 
         status, _, body = self.request(
             gateway_url + "/v1",
@@ -299,14 +312,16 @@ class ForwardingTests(GatewayTestCase):
         native_url, native = self.start_upstream(
             lambda payload: {"status": 200, "body": b"native"}
         )
-        _, gateway_url = self.start_gateway([
-            {
-                "name": "google-native",
-                "baseUrl": native_url + "/v1",
-                "model": "gemini",
-                "addMissingGoogleThoughtSignatures": True,
-            },
-        ])
+        _, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "google-native",
+                    "baseUrl": native_url + "/v1",
+                    "model": "gemini",
+                    "addMissingGoogleThoughtSignatures": True,
+                },
+            ]
+        )
 
         status, _, body = self.request(
             gateway_url + "/v1",
@@ -335,9 +350,9 @@ class ForwardingTests(GatewayTestCase):
         self.assertEqual(body, b"native")
         self.assertEqual(len(native.calls), 1)
         self.assertEqual(
-            native.calls[0][1]["messages"][0]["tool_calls"][0][
-                "extra_content"
-            ]["google"]["thought_signature"],
+            native.calls[0][1]["messages"][0]["tool_calls"][0]["extra_content"][
+                "google"
+            ]["thought_signature"],
             "signature",
         )
 
@@ -348,10 +363,12 @@ class ForwardingTests(GatewayTestCase):
         backup_url, backup = self.start_upstream(
             lambda payload: {"status": 200, "body": b"unexpected"}
         )
-        _, gateway_url = self.start_gateway([
-            {"baseUrl": first_url + "/v1", "model": "primary"},
-            {"baseUrl": backup_url + "/v1", "model": "backup"},
-        ])
+        _, gateway_url = self.start_gateway(
+            [
+                {"baseUrl": first_url + "/v1", "model": "primary"},
+                {"baseUrl": backup_url + "/v1", "model": "backup"},
+            ]
+        )
         status, _, body = self.request(
             gateway_url + "/v1",
             "/chat/completions",
@@ -361,18 +378,19 @@ class ForwardingTests(GatewayTestCase):
         self.assertEqual(body, b'{"error":"unavailable"}')
         self.assertEqual(backup.calls, [])
 
-
     def test_keyless_kilo_provider_does_not_forward_client_authorization(self):
         upstream_url, upstream = self.start_upstream(
             lambda payload: {"status": 200, "body": b"ok"}
         )
-        _, gateway_url = self.start_gateway([
-            {
-                "name": "kilo-particle",
-                "baseUrl": upstream_url + "/v1",
-                "model": "particle-ai/particle-1:free",
-            },
-        ])
+        _, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "kilo-particle",
+                    "baseUrl": upstream_url + "/v1",
+                    "model": "particle-ai/particle-1:free",
+                },
+            ]
+        )
 
         status, _, body = self.request(
             gateway_url + "/v1",
@@ -394,14 +412,16 @@ class ForwardingTests(GatewayTestCase):
         upstream_url, upstream = self.start_upstream(
             lambda payload: {"status": 200, "body": b"ok"}
         )
-        _, gateway_url = self.start_gateway([
-            {
-                "name": "kilo-particle",
-                "baseUrl": upstream_url + "/v1",
-                "model": "particle-ai/particle-1:free",
-                "apiKey": "kilo-server-key",
-            },
-        ])
+        _, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "kilo-particle",
+                    "baseUrl": upstream_url + "/v1",
+                    "model": "particle-ai/particle-1:free",
+                    "apiKey": "kilo-server-key",
+                },
+            ]
+        )
 
         status, _, body = self.request(
             gateway_url + "/v1",
@@ -419,18 +439,22 @@ class ForwardingTests(GatewayTestCase):
         upstream_url, _ = self.start_upstream(
             lambda payload: {"status": 200, "body": b"ok"}
         )
-        _, gateway_url = self.start_gateway([
-            {
-                "name": "kilo-test-model",
-                "baseUrl": upstream_url + "/v1",
-                "model": "vendor/test-model:free",
-            },
-        ])
+        _, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "kilo-test-model",
+                    "baseUrl": upstream_url + "/v1",
+                    "model": "vendor/test-model:free",
+                },
+            ]
+        )
 
         printed = []
         with mock.patch(
             "builtins.print",
-            side_effect=lambda *args, **_kwargs: printed.append(" ".join(map(str, args))),
+            side_effect=lambda *args, **_kwargs: printed.append(
+                " ".join(map(str, args))
+            ),
         ):
             status, _, body = self.request(
                 gateway_url + "/v1",
@@ -455,6 +479,7 @@ class ForwardingTests(GatewayTestCase):
         def slow_then_unused(payload):
             calls.append("slow")
             import time as _time
+
             _time.sleep(2)
             return {"status": 200, "body": b"slow"}
 
@@ -464,20 +489,22 @@ class ForwardingTests(GatewayTestCase):
 
         slow_url, _ = self.start_upstream(slow_then_unused)
         fast_url, fast = self.start_upstream(fast)
-        _, gateway_url = self.start_gateway([
-            {
-                "name": "slow",
-                "baseUrl": slow_url + "/v1",
-                "model": "slow-model",
-                "retryStatuses": [429, 502, 503],
-                "retryOnNetworkError": True,
-            },
-            {
-                "name": "fast",
-                "baseUrl": fast_url + "/v1",
-                "model": "fast-model",
-            },
-        ])
+        _, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "slow",
+                    "baseUrl": slow_url + "/v1",
+                    "model": "slow-model",
+                    "retryStatuses": [429, 502, 503],
+                    "retryOnNetworkError": True,
+                },
+                {
+                    "name": "fast",
+                    "baseUrl": fast_url + "/v1",
+                    "model": "fast-model",
+                },
+            ]
+        )
 
         with mock.patch("src.provider_adapter.STREAM_READ_TIMEOUT_SECONDS", 0.1):
             status, headers, body = self.request(
@@ -517,24 +544,38 @@ class ForwardingTests(GatewayTestCase):
 
         upstream = ThreadingHTTPServer(("127.0.0.1", 0), StallSSEHandler)
         upstream_url = self.start_server(upstream)
-        backup_url, backup = self.start_upstream(lambda payload: {"status": 200, "body": b"backup"})
-        server, gateway_url = self.start_gateway([
-            {
-                "name": "slow-stream",
-                "baseUrl": upstream_url + "/v1",
-                "model": "slow-model",
-                "retryStatuses": [429, 502, 503],
-                "retryOnNetworkError": True,
-            },
-            {"name": "backup", "baseUrl": backup_url + "/v1", "model": "backup-model"},
-        ])
+        backup_url, backup = self.start_upstream(
+            lambda payload: {"status": 200, "body": b"backup"}
+        )
+        server, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "slow-stream",
+                    "baseUrl": upstream_url + "/v1",
+                    "model": "slow-model",
+                    "retryStatuses": [429, 502, 503],
+                    "retryOnNetworkError": True,
+                },
+                {
+                    "name": "backup",
+                    "baseUrl": backup_url + "/v1",
+                    "model": "backup-model",
+                },
+            ]
+        )
 
         try:
             # Timeout covers the stalled read after response was already committed.
             with mock.patch("src.provider_adapter.STREAM_READ_TIMEOUT_SECONDS", 0.5):
                 request = Request(
                     gateway_url + "/v1/chat/completions",
-                    data=json.dumps({"model": "auto", "stream": True, "messages": [{"role": "user", "content": "hi"}]}).encode(),
+                    data=json.dumps(
+                        {
+                            "model": "auto",
+                            "stream": True,
+                            "messages": [{"role": "user", "content": "hi"}],
+                        }
+                    ).encode(),
                     headers={"Content-Type": "application/json"},
                 )
                 response = urlopen(request, timeout=5)
@@ -570,13 +611,19 @@ class ForwardingTests(GatewayTestCase):
                 "body": (
                     b'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"```tool_call\\n{\\"name\\":\\"write\\",\\"arguments\\":{\\"path\\":\\"/tmp/a.txt\\",\\"content\\":\\"hi\\"}}\\n```"},"finish_reason":null}]}\n\n'
                     b'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
-                    b'data: [DONE]\n\n'
+                    b"data: [DONE]\n\n"
                 ),
             }
         )
-        _, gateway_url = self.start_gateway([
-            {"name": "gemini-proxy", "baseUrl": upstream_url + "/v1", "model": "gemini-auto"},
-        ])
+        _, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "gemini-proxy",
+                    "baseUrl": upstream_url + "/v1",
+                    "model": "gemini-auto",
+                },
+            ]
+        )
 
         status, headers, body = self.request(
             gateway_url + "/v1",
@@ -584,7 +631,12 @@ class ForwardingTests(GatewayTestCase):
             {
                 "model": "auto",
                 "stream": True,
-                "tools": [{"type": "function", "function": {"name": "write", "parameters": {"type": "object"}}}],
+                "tools": [
+                    {
+                        "type": "function",
+                        "function": {"name": "write", "parameters": {"type": "object"}},
+                    }
+                ],
                 "messages": [{"role": "user", "content": "write file"}],
             },
         )
@@ -594,7 +646,7 @@ class ForwardingTests(GatewayTestCase):
         self.assertIn('"tool_calls"', text)
         self.assertIn('"name":"write"', text)
         self.assertIn('"finish_reason":"tool_calls"', text)
-        self.assertNotIn('```tool_call', text)
+        self.assertNotIn("```tool_call", text)
 
 
 if __name__ == "__main__":

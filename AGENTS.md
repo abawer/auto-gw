@@ -1,0 +1,133 @@
+# AGENTS.md
+
+Guidance for coding agents working in this repo. For user-facing docs
+(deployment, client setup), see [`README.md`](README.md) — keep it in sync
+when behavior changes.
+
+## Project
+
+`auto-gw` is an OpenAI-compatible fallback gateway (Python 3.12, **stdlib
+only** — no runtime dependencies). Clients (Pi, OpenCode) send every request
+to one model, `auto`; the server owns provider routing and credentials.
+
+## Architecture
+
+| Module | Role |
+| --- | --- |
+| `src/serve.py`, `src/fallback_server.py` | Server bootstrap (`ThreadingHTTPServer`) |
+| `src/gateway_handler.py` | Endpoints: `GET /v1/models`, `POST /v1/chat/completions`, `GET /healthz`, `GET /stats` |
+| `src/forwarding.py` | Fallback chain; streamed/chunked response relay |
+| `src/provider_adapter.py` | Upstream provider calls and retry/cooldown policy |
+| `src/config.py` | Env + blacklist validation; provider/model selection (incl. Kilo) |
+| `src/kilo_catalog.py` | Kilo free-model discovery (fetched once at startup) |
+| `src/headless_runner.py` | Headless `opencode run` backend, used when `OPENCODE_API_KEY` is empty |
+| `src/thought_signatures.py`, `src/signature_capture.py` | Google `thought_signature` cache per session |
+| `src/tool_call_repair.py`, `src/reasoning.py` | Textual tool-call fence repair; `reasoning_effort` floor |
+| `src/gateway_stats.py` | In-memory per-proxy/model counters behind `GET /stats` |
+| `src/gateway_errors.py` | `GatewayRequestError` |
+| `src/management.py`, `src/deploy.py` | `./cli deploy\|check\|logs\|stats\|purge`; provisioning and secrets bootstrap |
+
+## Request flow — invariants not to break
+
+Fallback order (port `8790`):
+
+1. `OPENCODE_MODELS`, after blacklist filtering
+2. Kilo free models (skip opaque routers `kilo-auto/*`, `openrouter/*` and
+   tools-only models), after blacklist filtering
+3. Google Gemini native API
+4. Gemini web proxy (`:8085`) → g4f (`:1337`) → Freebuff (`:8787`)
+
+- Blacklist (`/config/blacklist.json`, mounted read-only): `models` entries
+  are case-insensitive substrings matched against OpenCode and Kilo IDs.
+- Retryable upstream errors (quota, payment, unavailable model) continue to
+  the next candidate/provider.
+- `reasoning_effort` is floored at `medium`; higher client values are kept.
+- Thought signatures flush on new session or mid-session provider fallback,
+  with Google's `skip_thought_signature_validator` marker as last resort.
+- The resolved provider is observable: `X-Fallback-Provider` header,
+  upstream `model` in the response body, `[gateway] served by …` log line,
+  and `GET /stats`.
+
+OpenCode backend has two modes: with `OPENCODE_API_KEY` the gateway calls the
+inference API directly; without it, it runs the OpenCode CLI headless.
+
+## Commands
+
+```sh
+python3 -m pytest                        # full test suite
+python3 -m pytest tests/test_config.py   # single file
+python3 -m coverage run --source=src -m pytest -q && python3 -m coverage report -m
+
+pip install -r requirements-dev.txt      # ruff, pytest, pre-commit (pinned)
+ruff format src tests cli                # format (config in pyproject.toml)
+ruff check src tests cli                 # lint + import sorting
+pre-commit run --all-files               # same checks as the commit hook
+
+./cli deploy   # deploy/replace the Docker stack (interactive prompts)
+./cli check    # compose state/health + gateway reachability
+./cli logs     # gateway logs (-f follow, -a all services)
+./cli stats    # per-proxy/model usage from GET /stats
+./cli purge    # remove stack + install-folder configs (interactive)
+```
+
+A pre-commit hook (`.pre-commit-config.yaml`) runs Ruff at commit time and
+aborts the commit if anything needs fixing — re-`git add` the formatted
+files and commit again. Install it once per clone with
+`pre-commit install`. Run format + lint + tests before finishing any change.
+
+Running bare (`python3 -m src.serve`) needs the env config and
+`/config/blacklist.json`; the container/CLI path is the realistic way to run.
+
+## Config and secrets
+
+- Real secrets live only in `~/.config/model-fallback-gateway/`
+  (`gateway.env`, `freebuff.env`, `blacklist.json`). Templates are in
+  [`config/`](config/) (`*.env.example`, `blacklist.json.example`,
+  `opencode.json.example`, `pi-*.json.example`).
+- Never commit or print real API keys, passwords, or cookies.
+- Kilo: `KILO_ENABLED`, `KILO_MODELS` (empty/`auto` = catalog discovery),
+  `KILO_API_KEY` (optional; raises the anonymous rate limit).
+- The gateway does **not** authenticate LAN clients. Port 8790 must stay
+  restricted to trusted devices by host firewall.
+- Free providers may log prompts — never send confidential data through them.
+
+## Docker
+
+- `compose.yaml` runs gateway + Freebuff + g4f + Gemini web proxy.
+  Freebuff is built from the pinned upstream in `freebuff/` with
+  `sse-empty-lines.patch` applied — don't edit that patch casually.
+- Volumes are declared `external: true` on purpose so
+  `docker compose down -v` cannot destroy data. Don't remove that.
+- The gateway image (`Dockerfile`) copies only `src/`; dev dependencies
+  (`requirements-dev.txt`) never enter the image.
+- Bind-mount paths (`${HOME}/.config/...`) resolve on the Docker daemon
+  host, not necessarily where you run the CLI.
+
+## Development conventions
+
+- No new runtime dependencies. Dev-only tools go in `requirements-dev.txt`
+  (pinned), never in the image.
+- Ruff config lives in `pyproject.toml` (line length 88, rules `E`/`F`/`I`).
+  `E501` is deliberately ignored: the formatter wraps code, but long string
+  literals (mostly in tests) can't be split safely — don't manually split
+  them or re-enable the rule.
+- Format only `src/`, `tests/`, and `cli` — not `freebuff/`, `exerciser.sh`,
+  or log files.
+- Small single-purpose modules; private helpers prefixed `_`. Pass explicit
+  values production callers actually supply (an `environ` mapping, a config
+  path, provider dicts) rather than reading globals/env deep in logic.
+- Don't add test-only hooks, flags, or branches to production code to make
+  testing easier. Keep production code clean and patch/mock from the tests
+  instead (`unittest.mock.patch` on module attributes, `SimpleNamespace`
+  fakes — see `tests/`).
+- Tests mirror modules: `tests/test_<module>.py` (unittest style, helpers in
+  `tests/gateway_support.py`). Add or update tests with any behavior change.
+- Update `README.md` when endpoints, env vars, fallback order, or CLI
+  commands change; keep this file accurate when architecture changes.
+
+## Repo hygiene
+
+- Leave untracked local artifacts alone (`exerciser.sh`, `exerciser.log`,
+  `gateway-logs-on-failure-*.log`).
+- `.gitignore` already covers `*.env` (except `*.env.example`), `*.db`, and
+  `__pycache__/` — don't add real config files to the repo to work around it.

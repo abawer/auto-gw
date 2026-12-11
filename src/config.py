@@ -29,7 +29,9 @@ def _valid_model(value, separators):
 
 
 def configured_models(configured=None):
-    configured = os.environ.get("GATEWAY_MODELS", "auto") if configured is None else configured
+    configured = (
+        os.environ.get("GATEWAY_MODELS", "auto") if configured is None else configured
+    )
     values = [value.strip() for value in configured.split(",") if value.strip()]
     error = "GATEWAY_MODELS must be a comma-separated list of unique model IDs"
     if not values or len(set(values)) != len(values):
@@ -45,7 +47,9 @@ def _exclusions(excluded):
 
 
 def configured_open_code_models(configured=None, excluded=()):
-    configured = os.environ.get("OPENCODE_MODELS", "") if configured is None else configured
+    configured = (
+        os.environ.get("OPENCODE_MODELS", "") if configured is None else configured
+    )
     models = [value.strip() for value in configured.split(",") if value.strip()]
     exclusions = _exclusions(excluded)
     error = "OPENCODE_MODELS and blacklist.json must contain valid model IDs"
@@ -61,11 +65,7 @@ def configured_open_code_models(configured=None, excluded=()):
 
 
 def _valid_blacklist_entry(entry):
-    return (
-        isinstance(entry, str)
-        and len(entry) <= 128
-        and _valid_model(entry, "._:-/")
-    )
+    return isinstance(entry, str) and len(entry) <= 128 and _valid_model(entry, "._:-/")
 
 
 def configured_blacklist(value):
@@ -75,7 +75,9 @@ def configured_blacklist(value):
         or any(not _valid_blacklist_entry(entry) for entry in value["models"])
         or len({entry.lower() for entry in value["models"]}) != len(value["models"])
     ):
-        raise ValueError("blacklist.json must contain a unique string array named models")
+        raise ValueError(
+            "blacklist.json must contain a unique string array named models"
+        )
     return {"models": [entry.lower() for entry in value["models"]]}
 
 
@@ -96,7 +98,7 @@ def _kilo_slug(model):
     return slug or "model"
 
 
-def _configured_kilo_models(environ, exclusions, kilo_catalog=None):
+def _configured_kilo_models(environ, exclusions):
     configured = environ.get("KILO_MODELS", "").strip()
     lowered_exclusions = _exclusions(exclusions)
     if configured and configured.lower() != "auto":
@@ -113,12 +115,14 @@ def _configured_kilo_models(environ, exclusions, kilo_catalog=None):
             and not any(exclusion in model.lower() for exclusion in lowered_exclusions)
         ]
 
-    base_url = environ.get("KILO_BASE_URL", DEFAULT_KILO_BASE_URL).strip() or DEFAULT_KILO_BASE_URL
+    base_url = (
+        environ.get("KILO_BASE_URL", DEFAULT_KILO_BASE_URL).strip()
+        or DEFAULT_KILO_BASE_URL
+    )
     try:
         return discover_kilo_free_models(
             base_url=base_url,
             exclusions=lowered_exclusions,
-            catalog=kilo_catalog,
         )
     except RuntimeError as error:
         print(f"[fallback] skipping Kilo models: {error}", flush=True)
@@ -140,12 +144,15 @@ def _kilo_provider(base_url, model, api_key):
     return provider
 
 
-def _kilo_providers(environ, exclusions, kilo_catalog=None):
+def _kilo_providers(environ, exclusions):
     if not _kilo_enabled(environ):
         return []
-    base_url = environ.get("KILO_BASE_URL", DEFAULT_KILO_BASE_URL).strip() or DEFAULT_KILO_BASE_URL
+    base_url = (
+        environ.get("KILO_BASE_URL", DEFAULT_KILO_BASE_URL).strip()
+        or DEFAULT_KILO_BASE_URL
+    )
     api_key = (environ.get("KILO_API_KEY") or "").strip() or None
-    models = _configured_kilo_models(environ, exclusions, kilo_catalog=kilo_catalog)
+    models = _configured_kilo_models(environ, exclusions)
     return [_kilo_provider(base_url, model, api_key) for model in models]
 
 
@@ -233,8 +240,8 @@ def _freebuff_provider(freebuff_api_key):
     }
 
 
-def _static_providers(credentials, environ, exclusions, kilo_catalog=None):
-    providers = [*_kilo_providers(environ, exclusions, kilo_catalog=kilo_catalog)]
+def _static_providers(credentials, environ, exclusions):
+    providers = [*_kilo_providers(environ, exclusions)]
     if credentials["gemini"]:
         providers.append(_google_provider(credentials["gemini"]))
     providers.append(_gemini_proxy_provider())
@@ -244,9 +251,11 @@ def _static_providers(credentials, environ, exclusions, kilo_catalog=None):
     return providers
 
 
-def configured_providers(blacklist=None, environ=None, kilo_catalog=None):
+def configured_providers(blacklist=None, environ=None):
     environ = os.environ if environ is None else environ
-    blacklist = read_blacklist() if blacklist is None else configured_blacklist(blacklist)
+    blacklist = (
+        read_blacklist() if blacklist is None else configured_blacklist(blacklist)
+    )
     credentials = _provider_credentials(environ)
     providers = _open_code_providers(
         environ,
@@ -258,7 +267,6 @@ def configured_providers(blacklist=None, environ=None, kilo_catalog=None):
             credentials,
             environ,
             blacklist["models"],
-            kilo_catalog=kilo_catalog,
         )
     )
     return providers
