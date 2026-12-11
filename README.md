@@ -17,7 +17,6 @@ flowchart LR
     GW["Fallback Gateway :8790<br/>model list and routing"]
     BL["blacklist.json<br/>models: nemotron"]
     GEM["Gemini native API"]
-    G4F["g4f :1337"]
     FREE["Freebuff :8787"]
     KILO["Kilo free models<br/>keyless"]
   end
@@ -28,7 +27,6 @@ flowchart LR
   GW -->|"OpenCode model candidates"| ZEN["OpenCode inference API"]
   GW -->|"fallback"| KILO
   GW -->|"fallback"| GEM
-  GW --> G4F
   GW --> FREE
 ```
 
@@ -42,8 +40,7 @@ The gateway exposes `GET /v1/models` and `POST /v1/chat/completions` on
    blacklist filtering. Opaque auto-routers (`kilo-auto/*`, `openrouter/*`) and
    tools-only models are skipped so a filtered weak model cannot be served.
 3. Google Gemini native API.
-4. g4f.
-5. Freebuff.
+4. Freebuff.
 
 The server blacklist excludes model IDs containing `nemotron`; entries are
 case-insensitive substrings applied to both OpenCode model IDs and Kilo catalog
@@ -189,7 +186,7 @@ persistent Docker volumes while keeping them external to Compose so
 not touch repo config templates, unrelated files/symlinks, or paths outside that
 folder.
 
-`compose.yaml` manages the gateway, Freebuff, and g4f together.
+`compose.yaml` manages the gateway and Freebuff together.
 Freebuff is built automatically from a pinned
 [upstream revision](https://github.com/HengXin666/freebuff-proxy) with the SSE
 empty-line fix applied; the initial build needs network access to GitHub and to
@@ -233,7 +230,6 @@ their respective licenses.
 
 This stack uses or builds from these upstream projects:
 
-- [g4f](https://github.com/xtekky/gpt4free) — `hlohaus789/g4f:latest-slim`.
 - [Freebuff Proxy](https://github.com/HengXin666/freebuff-proxy) — built locally
   from a pinned upstream revision with the documented SSE workaround applied.
 - [Kilo AI Gateway](https://kilo.ai/docs/gateway) — keyless free-model API used

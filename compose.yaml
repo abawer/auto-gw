@@ -17,7 +17,6 @@ services:
         read_only: true
     depends_on:
       - freebuff-proxy
-      - g4f
     restart: unless-stopped
     healthcheck:
       test:
@@ -49,25 +48,7 @@ services:
       - freebuff-proxy-data:/data
     restart: unless-stopped
 
-  g4f:
-    image: hlohaus789/g4f:latest-slim
-    pull_policy: missing
-    container_name: gpt4free
-    command: ["python3", "-m", "g4f", "--port", "8080"]
-    ports:
-      - "0.0.0.0:1337:8080"
-    volumes:
-      - g4f-har-and-cookies:/app/har_and_cookies
-      - g4f-generated-media:/app/generated_media
-    restart: unless-stopped
-
 volumes:
   freebuff-proxy-data:
     name: freebuff-proxy-data
-    external: true
-  g4f-har-and-cookies:
-    name: g4f_har_and_cookies
-    external: true
-  g4f-generated-media:
-    name: g4f_generated_media
     external: true

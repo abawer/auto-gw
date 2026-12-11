@@ -56,10 +56,6 @@ class DeployTests(unittest.TestCase):
             calls,
             [
                 ["docker", "volume", "inspect", "freebuff-proxy-data"],
-                ["docker", "volume", "inspect", "g4f_har_cookies"],
-                ["docker", "volume", "create", "g4f_har_cookies"],
-                ["docker", "volume", "inspect", "g4f_generated_media"],
-                ["docker", "volume", "create", "g4f_generated_media"],
             ],
         )
 

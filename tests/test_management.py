@@ -134,8 +134,7 @@ class CliTests(unittest.TestCase):
     def test_check_reports_healthy_setup(self):
         ps_json = (
             '[{"Service":"gateway","Name":"model-fallback-gateway","State":"running","Health":"healthy"},'
-            '{"Service":"freebuff-proxy","Name":"freebuff-proxy","State":"running","Health":""},'
-            '{"Service":"g4f","Name":"gpt4free","State":"running","Health":""}]'
+            '{"Service":"freebuff-proxy","Name":"freebuff-proxy","State":"running","Health":""}]'
         )
         run = mock.Mock(return_value=mock.Mock(returncode=0, stdout=ps_json, stderr=""))
 
@@ -392,12 +391,6 @@ class CliTests(unittest.TestCase):
                     "Health": "unhealthy",
                 },
                 {
-                    "Service": "g4f",
-                    "Name": "gpt4free",
-                    "State": "running",
-                    "Health": "",
-                },
-                {
                     "Service": "extra-svc",
                     "Name": "extra",
                     "State": "exited",
@@ -411,7 +404,6 @@ class CliTests(unittest.TestCase):
         statuses = [
             (200, None),
             (404, None),
-            (500, None),
             (200, None),
         ]
         with captured(run=run) as stdout:
@@ -430,7 +422,7 @@ class CliTests(unittest.TestCase):
         ps_json = json.dumps(
             [
                 {"Service": service, "Name": service, "State": "running", "Health": ""}
-                for service in ("gateway", "freebuff-proxy", "g4f")
+                for service in ("gateway", "freebuff-proxy")
             ]
         )
         run = mock.Mock(return_value=mock.Mock(returncode=0, stdout=ps_json, stderr=""))

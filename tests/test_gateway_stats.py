@@ -13,12 +13,12 @@ class GatewayStatsTests(unittest.TestCase):
             stats = GatewayStats(
                 providers=[
                     {"name": "opencode-big-pickle", "model": "big-pickle"},
-                    {"name": "g4f", "model": "gemini-3.8-flash"},
+                    {"name": "middle-proxy", "model": "middle-model"},
                 ],
             )
         snap = stats.snapshot()
         self.assertEqual(
-            list(snap["proxies"].keys()), ["g4f", "opencode"]
+            list(snap["proxies"].keys()), ["middle-proxy", "opencode"]
         )  # both null last_used, stable by name
         self.assertEqual(snap["proxies"]["opencode"][0]["requests"]["total"], 0)
 
@@ -62,12 +62,12 @@ class GatewayStatsTests(unittest.TestCase):
         ):
             stats = GatewayStats()
 
-            stats.record_attempt("g4f", "gemini-3.8-flash")
-            stats.record_failure("g4f", "gemini-3.8-flash")
+            stats.record_attempt("middle-proxy", "middle-model")
+            stats.record_failure("middle-proxy", "middle-model")
 
         snap = stats.snapshot()
         self.assertIsNone(snap["last_used_at"])
-        model = snap["proxies"]["g4f"][0]
+        model = snap["proxies"]["middle-proxy"][0]
         self.assertIsNone(model["last_used_at"])
         self.assertEqual(model["requests"], {"total": 1, "succeeded": 0, "failed": 1})
         self.assertEqual(model["rotated"], 0)

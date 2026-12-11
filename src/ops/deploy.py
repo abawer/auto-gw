@@ -26,11 +26,7 @@ PROVIDER_API_KEYS = (
     ("FREEBUFF_API_KEY", "Freebuff API key (optional; press Enter to skip)"),
 )
 OPTIONAL_PROVIDER_API_KEYS = {"OPENCODE_API_KEY", "GEMINI_API_KEY", "FREEBUFF_API_KEY"}
-DATA_VOLUMES = (
-    "freebuff-proxy-data",
-    "g4f_har_cookies",
-    "g4f_generated_media",
-)
+DATA_VOLUMES = ("freebuff-proxy-data",)
 GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 FREEBUFF_MODELS_URL = "http://127.0.0.1:8787/v1/models"
 OPENCODE_MODELS_URL = "https://opencode.ai/inference/openai/v1/models"

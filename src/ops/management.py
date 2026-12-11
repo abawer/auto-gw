@@ -12,11 +12,10 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 MAIN_CONTAINER = "model-fallback-gateway"
-COMPOSE_SERVICES = ("gateway", "freebuff-proxy", "g4f")
+COMPOSE_SERVICES = ("gateway", "freebuff-proxy")
 HEALTH_ENDPOINTS = (
     ("gateway", "/healthz", 8790),
     ("freebuff-proxy", "/healthz", 8787),
-    ("g4f", "/", 1337),
 )
 INSTALL_CONFIG_NAMES = (
     "gateway.env",

@@ -82,9 +82,9 @@ class GatewayHandlerTests(GatewayTestCase):
                     "model": "model-a",
                 },
                 {
-                    "name": "g4f",
+                    "name": "middle-proxy",
                     "baseUrl": "http://127.0.0.1:1/v1",
-                    "model": "gemini-3.8-flash",
+                    "model": "middle-model",
                 },
             ]
         )

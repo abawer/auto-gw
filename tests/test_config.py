@@ -98,7 +98,6 @@ class ConfigTests(unittest.TestCase):
                 "kilo-particle-ai-particle-1-free",
                 "kilo-google-gemma-4-31b-it-free",
                 "google-native",
-                "g4f",
                 "freebuff",
             ],
         )
@@ -124,12 +123,11 @@ class ConfigTests(unittest.TestCase):
         provider_urls = {
             provider["name"]: provider["baseUrl"]
             for provider in providers
-            if provider["name"] in {"g4f", "freebuff"}
+            if provider["name"] in {"freebuff"}
         }
         self.assertEqual(
             provider_urls,
             {
-                "g4f": "http://127.0.0.1:1337/v1",
                 "freebuff": "http://127.0.0.1:8787/v1",
             },
         )

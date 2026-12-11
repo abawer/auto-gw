@@ -89,7 +89,6 @@ class ForwardingTests(GatewayTestCase):
         middle_url, _ = self.start_upstream(
             responder("middle-proxy", 404, b'{"error":"model retired"}')
         )
-        g4f_url, _ = self.start_upstream(responder("g4f", 429, b'{"error":"limited"}'))
         freebuff_url, _ = self.start_upstream(
             responder(
                 "freebuff",
@@ -122,12 +121,6 @@ class ForwardingTests(GatewayTestCase):
                 "model": "middle-model",
             },
             {
-                "name": "g4f",
-                "baseUrl": g4f_url + "/v1",
-                "model": "gemini-3.8-flash",
-                "extraBody": {"provider": "Gemini"},
-            },
-            {
                 "name": "freebuff",
                 "baseUrl": freebuff_url + "/v1",
                 "model": "Solar-Mini-4.5",
@@ -154,7 +147,7 @@ class ForwardingTests(GatewayTestCase):
         self.assertEqual(body, b'data: {"choices":[]}\n\n')
         self.assertEqual(
             calls,
-            ["opencode", "google-native", "middle-proxy", "g4f", "freebuff"],
+            ["opencode", "google-native", "middle-proxy", "freebuff"],
         )
         self.assertEqual(opencode.calls[0][1]["model"], "big-pickle")
         self.assertEqual(

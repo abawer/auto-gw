@@ -35,7 +35,7 @@ Fallback order (port `8790`):
 2. Kilo free models (skip opaque routers `kilo-auto/*`, `openrouter/*` and
    tools-only models), after blacklist filtering
 3. Google Gemini native API
-4. g4f (`:1337`) → Freebuff (`:8787`)
+4. Freebuff (`:8787`)
 
 - Blacklist (`/config/blacklist.json`, mounted read-only): `models` entries
   are case-insensitive substrings matched against OpenCode and Kilo IDs.
@@ -95,9 +95,10 @@ Running bare (`python3 -m src.gateway.serve`) needs the env config and
 
 ## Docker
 
-- `compose.yaml` runs gateway + Freebuff + g4f. (The Gemini web proxy was
-  sunset: prompt-injected tool calling on a weak/guest model was unreliable
-  for agentic use, and the other Gemini providers already cover Gemini.)
+- `compose.yaml` runs gateway + Freebuff. (The Gemini web proxy and g4f were
+  sunset: both relied on prompt-injected tool calling on a weak/guest model
+  and were unreliable for agentic use; the other Gemini providers already
+  cover Gemini.)
   Its on-host config/data dirs are left untouched by deploy.
   Freebuff is built from the pinned upstream in `freebuff/` with
   `sse-empty-lines.patch` applied — don't edit that patch casually.
