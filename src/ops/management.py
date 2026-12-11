@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 MAIN_CONTAINER = "model-fallback-gateway"
 COMPOSE_SERVICES = ("gateway", "freebuff-proxy", "g4f", "gemini-web")
@@ -287,7 +287,8 @@ def _print_stats_proxies(proxies: Mapping[str, Any]) -> None:
                 f"last_used_at={model.get('last_used_at')} "
                 f"total={req.get('total', 0)} "
                 f"succeeded={req.get('succeeded', 0)} "
-                f"failed={req.get('failed', 0)}",
+                f"failed={req.get('failed', 0)} "
+                f"rotated={model.get('rotated', 0)}",
             )
 
 
@@ -421,6 +422,38 @@ def cmd_purge(args: argparse.Namespace) -> int:
     return 1
 
 
+def cmd_next(args: argparse.Namespace) -> int:
+    url = f"http://{_docker_host()}:8790/cooldown"
+    body = json.dumps({"scope": args.scope}).encode("utf-8")
+    req = Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urlopen(req, timeout=5) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except HTTPError as error:
+        detail = error.read().decode("utf-8", errors="replace") if error.fp else ""
+        print(f"FAIL  next: {url} (HTTP {error.code}) {detail}".strip())
+        return 1
+    except Exception as error:
+        print(f"FAIL  next: {url} ({error})")
+        return 1
+    cooled = data.get("cooled_down") or {}
+    nxt = data.get("next")
+    print(
+        f"Cooled down {cooled.get('name')} ({cooled.get('model')}) "
+        f"[scope={cooled.get('scope')}]"
+    )
+    if nxt:
+        print(f"Next available: {nxt.get('name')} ({nxt.get('model')})")
+    else:
+        print("Next available: (none)")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="gateway",
@@ -452,6 +485,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Stop/remove services and delete configs in the installation folder (asks for confirmation).",
     )
     purge.set_defaults(func=cmd_purge)
+
+    nxt = sub.add_parser(
+        "next",
+        help="Intentionally cool down the current model to fall through to the next available one.",
+    )
+    nxt.add_argument(
+        "--scope",
+        choices=("provider", "model"),
+        default="provider",
+        help="Cooldown scope (default: provider).",
+    )
+    nxt.set_defaults(func=cmd_next)
 
     return parser
 

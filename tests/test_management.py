@@ -198,7 +198,63 @@ class CliTests(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("[opencode]", out)
         self.assertIn("big-pickle", out)
+        self.assertIn("rotated=0", out)
         self.assertLess(out.index("[opencode]"), out.index("[kilo]"))
+
+    def test_next_cools_down_current_and_shows_next_model(self):
+        payload = {
+            "cooled_down": {
+                "name": "opencode-big-pickle",
+                "model": "big-pickle",
+                "scope": "provider",
+            },
+            "next": {"name": "kilo-m1", "model": "m1"},
+        }
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps(payload).encode()
+        with captured() as stdout:
+            with mock.patch("src.ops.management.urlopen", return_value=response):
+                rc = management.main(["next"])
+
+        out = stdout.getvalue()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("opencode-big-pickle", out)
+        self.assertIn("kilo-m1", out)
+
+    def test_next_supports_model_scope_and_reports_http_failure(self):
+        payload = {
+            "cooled_down": {
+                "name": "opencode-big-pickle",
+                "model": "big-pickle",
+                "scope": "model",
+            },
+            "next": None,
+        }
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps(payload).encode()
+        with captured() as stdout:
+            with mock.patch(
+                "src.ops.management.urlopen", return_value=response
+            ) as urlopen_mock:
+                rc = management.main(["next", "--scope", "model"])
+        self.assertEqual(rc, 0)
+        self.assertIn("[scope=model]", stdout.getvalue())
+        self.assertIn("Next available: (none)", stdout.getvalue())
+        req = urlopen_mock.call_args.args[0]
+        self.assertEqual(json.loads(req.data.decode("utf-8")), {"scope": "model"})
+
+        err = HTTPError(
+            "http://localhost:8790/cooldown",
+            400,
+            "Bad Request",
+            None,
+            io.BytesIO(b"bad scope"),
+        )
+        with captured() as stdout:
+            with mock.patch("src.ops.management.urlopen", side_effect=err):
+                rc = management.main(["next"])
+        self.assertEqual(rc, 1)
+        self.assertIn("FAIL  next:", stdout.getvalue())
 
     def test_purge_aborts_without_changes_on_decline(self):
         with tempfile.TemporaryDirectory() as td:

@@ -70,7 +70,24 @@ class GatewayStatsTests(unittest.TestCase):
         model = snap["proxies"]["g4f"][0]
         self.assertIsNone(model["last_used_at"])
         self.assertEqual(model["requests"], {"total": 1, "succeeded": 0, "failed": 1})
+        self.assertEqual(model["rotated"], 0)
         self.assertEqual(snap["totals"], {"total": 1, "succeeded": 0, "failed": 1})
+
+    def test_record_rotated_increments_per_model_counter(self):
+        stats = GatewayStats(
+            providers=[
+                {"name": "opencode-big-pickle", "model": "big-pickle"},
+                {"name": "opencode-deepseek", "model": "deepseek-v4.1-flash-free"},
+            ]
+        )
+        stats.record_rotated("opencode-big-pickle", "big-pickle")
+        stats.record_rotated("opencode-big-pickle", "big-pickle")
+
+        snap = stats.snapshot()
+        models = {m["model"]: m for m in snap["proxies"]["opencode"]}
+        self.assertEqual(models["big-pickle"]["rotated"], 2)
+        self.assertEqual(models["deepseek-v4.1-flash-free"]["rotated"], 0)
+        self.assertNotIn("rotated", snap["totals"])
 
 
 if __name__ == "__main__":

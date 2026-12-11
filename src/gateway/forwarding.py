@@ -218,6 +218,12 @@ class _ForwardContext:
 
     def relay(self, index: int, result: dict[str, Any]) -> bool:
         if "body" in result and "upstream" not in result:
+            # Store before sending so a fast follow-up request cannot race
+            # ahead of capture finalization and miss restored signatures.
+            capture = result.get("capture")
+            if capture is not None:
+                capture.feed(result.get("body") or b"")
+                self._store_result_capture(result, capture)
             self._send_buffered(result)
             return True
         return self._relay_stream(result)
@@ -249,6 +255,9 @@ class _ForwardContext:
         self, result: dict[str, Any], upstream: Any, capture: Any
     ) -> bool:
         body = self._read_upstream_body(upstream, capture)
+        # Store before sending the buffered body (Content-Length lets the
+        # client finish as soon as it is written; see relay()).
+        self._store_result_capture(result, capture)
         repaired, changed = repair_sse_body(body)
         if changed:
             body = repaired
@@ -278,7 +287,7 @@ class _ForwardContext:
             self._start_stream(status, result["headers"], result["provider"])
             response_started = True
             if status not in (204, 304):
-                self._pump_stream(upstream, capture)
+                self._pump_stream(upstream, capture, result)
             completed = True
         except (BrokenPipeError, ConnectionResetError, http.client.HTTPException):
             pass
@@ -288,11 +297,7 @@ class _ForwardContext:
             self._handle_stream_timeout(response_started, result["provider"])
         finally:
             upstream.close()
-            self._store_captured(
-                capture,
-                result.get("session_key"),
-                result.get("store_signatures"),
-            )
+            self._store_result_capture(result, capture)
         return completed
 
     def _start_stream(
@@ -335,7 +340,7 @@ class _ForwardContext:
             chunks.append(chunk)
         return b"".join(chunks)
 
-    def _pump_stream(self, upstream: Any, capture: Any) -> None:
+    def _pump_stream(self, upstream: Any, capture: Any, result: dict[str, Any]) -> None:
         read_chunk = getattr(upstream, "read1", upstream.read)
         while True:
             chunk = read_chunk(64 * 1024)
@@ -344,6 +349,12 @@ class _ForwardContext:
             if capture is not None:
                 capture.feed(chunk)
             write_chunk(self.handler, chunk)
+        # Store before the terminating chunk: once it is flushed the client
+        # may immediately issue the next request, which restores signatures
+        # from the cache. Storing only in _relay_stream's finally races it.
+        # (The finally store remains as an idempotent fallback; finalize()
+        # recomputes the same mapping on a second call.)
+        self._store_result_capture(result, capture)
         self._finish_chunked()
 
     def _finish_chunked(self) -> None:
@@ -361,6 +372,13 @@ class _ForwardContext:
         # closing the connection (incomplete chunked stream) rather than falling
         # back or pretending success.
         self.handler.close_connection = True
+
+    def _store_result_capture(self, result: dict[str, Any], capture: Any) -> None:
+        self._store_captured(
+            capture,
+            result.get("session_key"),
+            result.get("store_signatures"),
+        )
 
     def _store_captured(
         self,

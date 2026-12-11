@@ -62,6 +62,11 @@ class GatewayStats:
             entry = self._entry(provider, model)
             entry["requests"]["failed"] += 1
 
+    def record_rotated(self, provider: str, model: str | None) -> None:
+        with self._lock:
+            entry = self._entry(provider, model)
+            entry["rotated"] = entry.get("rotated", 0) + 1
+
     def _entry(self, provider: str | None, model: str | None) -> dict[str, Any]:
         provider = provider_family(provider)
         model = str(model or "unknown")
@@ -71,6 +76,7 @@ class GatewayStats:
                 "model": model,
                 "last_used_at": None,
                 "requests": _empty_counter(),
+                "rotated": 0,
             }
         return proxy[model]
 
@@ -85,6 +91,7 @@ class GatewayStats:
                         "model": model["model"],
                         "last_used_at": model["last_used_at"],
                         "requests": dict(model["requests"]),
+                        "rotated": model.get("rotated", 0),
                     }
                     for model in models.values()
                 ]

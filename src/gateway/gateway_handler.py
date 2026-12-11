@@ -53,8 +53,50 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def _stats(self) -> None:
         send_json(self, 200, self.server.stats.snapshot())
 
+    def _cooldown(self) -> None:
+        payload = self._read_payload()
+        if payload is None:
+            return
+        scope = payload.get("scope", "provider")
+        if scope not in ("provider", "model"):
+            send_json(self, 400, {"error": {"message": "Invalid cooldown scope"}})
+            return
+        with self.server.providers_lock:
+            if not self.server.providers:
+                send_json(self, 400, {"error": {"message": "No providers configured"}})
+                return
+            current = self.server.providers[0]
+            current.mark_cooldown(scope=scope)
+            stats = getattr(self.server, "stats", None)
+            if stats is not None:
+                stats.record_rotated(current.name, current.model)
+            next_adapter = next(
+                (p for p in self.server.providers[1:] if not p.in_cooldown()),
+                None,
+            )
+        send_json(
+            self,
+            200,
+            {
+                "cooled_down": {
+                    "name": current.name,
+                    "model": current.model,
+                    "scope": scope,
+                },
+                "next": (
+                    {"name": next_adapter.name, "model": next_adapter.model}
+                    if next_adapter is not None
+                    else None
+                ),
+            },
+        )
+
     def do_POST(self) -> None:
-        if urlsplit(self.path).path != "/v1/chat/completions":
+        path = urlsplit(self.path).path
+        if path == "/cooldown":
+            self._cooldown()
+            return
+        if path != "/v1/chat/completions":
             self._not_found()
             return
         payload = self._read_payload()
