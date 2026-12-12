@@ -160,7 +160,11 @@ right behind the OpenCode models:
   the bridge adds developer instructions telling the model to use only the
   client's dynamic tools (never its built-in file/shell tools, which would
   run in the container), so edits execute on the client instead of failing
-  against the read-only container workspace. The bridge is a stdio child
+  against the read-only container workspace. If the model still uses its
+  built-in tools or ends with a read-only refusal and no client tool call,
+  the bridge starts corrective turns naming the client tools instead of
+  relaying the refusal, up to `CODEX_BRIDGE_MAX_RETRIES` (default `3`,
+  `0` disables). The bridge is a stdio child
   of the gateway: no new port, service, or secret. Requests without tools
   still use `codex exec --json`.
 

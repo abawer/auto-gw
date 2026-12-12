@@ -201,6 +201,36 @@ class ConfigTests(unittest.TestCase):
             providers = configured_providers({"models": []}, _environ())
         codex = next(p for p in providers if p["name"] == "codex-gpt-6-luna")
         self.assertTrue(codex["codexBridge"])
+        self.assertEqual(codex["codexBridgeMaxRetries"], 3)
+
+    def test_codex_bridge_max_retries_env_override(self):
+        with (
+            mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
+            mock.patch("src.ops.config.codex_signed_in", return_value=True),
+            mock.patch(
+                "src.ops.config.discover_codex_models",
+                return_value=["gpt-6-luna"],
+            ),
+        ):
+            providers = configured_providers(
+                {"models": []}, _environ(CODEX_BRIDGE_MAX_RETRIES="5")
+            )
+        codex = next(p for p in providers if p["name"] == "codex-gpt-6-luna")
+        self.assertEqual(codex["codexBridgeMaxRetries"], 5)
+
+    def test_codex_bridge_max_retries_invalid_env_rejected(self):
+        with (
+            mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
+            mock.patch("src.ops.config.codex_signed_in", return_value=True),
+            mock.patch(
+                "src.ops.config.discover_codex_models",
+                return_value=["gpt-6-luna"],
+            ),
+        ):
+            with self.assertRaises(ValueError):
+                configured_providers(
+                    {"models": []}, _environ(CODEX_BRIDGE_MAX_RETRIES="many")
+                )
 
     def test_codex_discovery_failure_does_not_break_other_providers(self):
         with (

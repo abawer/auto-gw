@@ -25,12 +25,16 @@ def turn_completed(text, phase=None):
     item = {"type": "agentMessage", "text": text}
     if phase:
         item["phase"] = phase
+    return turn_completed_items([item])
+
+
+def turn_completed_items(items):
     return {
         "jsonrpc": "2.0",
         "method": "turn/completed",
         "params": {
             "threadId": "t1",
-            "turn": {"id": "u1", "status": "completed", "items": [item]},
+            "turn": {"id": "u1", "status": "completed", "items": items},
         },
     }
 
@@ -103,9 +107,11 @@ def user(text):
 
 
 class CodexBridgeTests(unittest.TestCase):
-    def make_bridge(self, app=None):
+    def make_bridge(self, app=None, max_corrective_retries=3):
         app = app or FakeApp()
-        bridge = CodexBridge(app, model="gpt-6-luna")
+        bridge = CodexBridge(
+            app, model="gpt-6-luna", max_corrective_retries=max_corrective_retries
+        )
         self.addCleanup(bridge.close)
         return bridge, app
 
@@ -144,6 +150,58 @@ class CodexBridgeTests(unittest.TestCase):
         bridge.start([user("hi")], [], "be helpful", deadline())
         params = app.params_of("thread/start")[0]
         self.assertEqual(params["developerInstructions"], "be helpful")
+
+    def test_builtin_tool_use_triggers_corrective_retry(self):
+        bridge, app = self.make_bridge()
+        app.events("t1").put(
+            turn_completed_items(
+                [
+                    {"type": "fileChange", "status": "failed"},
+                    {
+                        "type": "agentMessage",
+                        "text": "The workspace is read-only, so I can't save it.",
+                        "phase": "final_answer",
+                    },
+                ]
+            )
+        )
+        app.events("t1").put(turn_completed("saved via the client tool"))
+        decision = bridge.start([user("save it")], [TOOL], None, deadline())
+        self.assertEqual(decision.text, "saved via the client tool")
+        self.assertEqual(app.turn_count, 2)
+        corrective = app.params_of("turn/start")[1]["input"][0]["text"]
+        self.assertIn("dynamic tool(s): run", corrective)
+
+    def test_refusal_text_retries_up_to_the_configured_limit(self):
+        bridge, app = self.make_bridge()
+        refusal = "I can't save the file because the filesystem is read-only."
+        for _ in range(5):
+            app.events("t1").put(turn_completed(refusal))
+        decision = bridge.start([user("save it")], [TOOL], None, deadline())
+        self.assertEqual(decision.text, refusal)
+        self.assertEqual(app.turn_count, 4)  # initial turn + 3 corrective retries
+
+    def test_zero_corrective_retry_limit_disables_correction(self):
+        bridge, app = self.make_bridge(max_corrective_retries=0)
+        refusal = "I can't save the file because the filesystem is read-only."
+        app.events("t1").put(turn_completed(refusal))
+        decision = bridge.start([user("save it")], [TOOL], None, deadline())
+        self.assertEqual(decision.text, refusal)
+        self.assertEqual(app.turn_count, 1)
+
+    def test_clean_final_answer_needs_no_correction(self):
+        bridge, app = self.make_bridge()
+        app.events("t1").put(turn_completed("the host is nuc"))
+        decision = bridge.start([user("what host?")], [TOOL], None, deadline())
+        self.assertEqual(decision.text, "the host is nuc")
+        self.assertEqual(app.turn_count, 1)
+
+    def test_no_dynamic_tools_no_correction(self):
+        bridge, app = self.make_bridge()
+        app.events("t1").put(turn_completed("the filesystem is read-only"))
+        decision = bridge.start([user("save")], [], None, deadline())
+        self.assertEqual(decision.text, "the filesystem is read-only")
+        self.assertEqual(app.turn_count, 1)
 
     def test_single_tool_call_returns_openai_tool_calls(self):
         bridge, app = self.make_bridge()

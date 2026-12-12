@@ -93,7 +93,11 @@ threads use `sandbox: "read-only"`, `approvalPolicy: "never"`, a non-project
 cwd, and the existing `CODEX_HOME`. When client dynamic tools are present,
 the bridge adds a developer instruction requiring the model to use only
 those dynamic tools for file or shell work; built-in Codex tools run in
-the container, so they are never used for client-scoped operations.
+the container, so they are never used for client-scoped operations. As an
+enforcement backstop, the bridge polices completed turns: if client tools
+exist but the model used built-ins or ended in a read-only refusal with no
+dynamic call, it starts corrective turns naming the client tools (capped
+by `CODEX_BRIDGE_MAX_RETRIES`, default 3) instead of relaying the refusal.
 Requests without tools keep the `codex exec` path. In compose, the deploy-managed
 `~/.config/model-fallback-gateway/codex-home` is bind-mounted into the
 container at `/root/codex-home` (not `/root/.codex`, which holds the CLI
@@ -141,7 +145,9 @@ Running bare (`python3 -m src.gateway.serve`) needs the env config and
 - Kilo: `KILO_ENABLED`, `KILO_MODELS` (empty/`auto` = catalog discovery),
   `KILO_API_KEY` (optional; raises the anonymous rate limit).
 - Codex: `CODEX_ENABLED` (default on; auto-detected when the CLI is signed
-  in), `CODEX_COMMAND`, `CODEX_HOME` (default `~/.codex`). Requests that
+  in), `CODEX_COMMAND`, `CODEX_HOME` (default `~/.codex`),
+  `CODEX_BRIDGE_MAX_RETRIES` (default `3`, range 0-10; cap on bridge
+  corrective retries when the model ignores client tools). Requests that
   carry client `tools` go through the Codex app-server bridge.
 - The gateway does **not** authenticate LAN clients. Port 8790 must stay
   restricted to trusted devices by host firewall.

@@ -39,6 +39,26 @@ CLIENT_TOOLS_INSTRUCTION = (
     "apply_patch): they run on the gateway host, not the client's "
     "workspace, and that workspace appears read-only to them."
 )
+# Enforcement backstop for the instruction above: the app-server protocol has
+# no "disable built-in tools" switch, so the bridge polices completed turns.
+# If client dynamic tools exist but the model used built-in tools or ended
+# with a read-only refusal and no dynamic call, the bridge starts corrective
+# turns naming the client tools instead of relaying the refusal. The number
+# of corrective turns per decision is capped by max_corrective_retries
+# (configurable via CODEX_BRIDGE_MAX_RETRIES) so a stubborn model cannot loop.
+BUILTIN_TOOL_ITEM_TYPES = {"commandExecution", "fileChange"}
+DEFAULT_MAX_CORRECTIVE_RETRIES = 3
+REFUSAL_MARKERS = (
+    "read-only",
+    "can't save",
+    "cannot save",
+    "can't create",
+    "cannot create",
+    "can't write",
+    "cannot write",
+    "unable to save",
+    "unable to create",
+)
 
 
 class BridgeError(RuntimeError):
@@ -105,6 +125,38 @@ def _developer_instructions(
     if dynamic_tools:
         parts.append(CLIENT_TOOLS_INSTRUCTION)
     return "\n\n".join(parts) if parts else None
+
+
+def _turn_items(event: Mapping[str, Any]) -> list[Any]:
+    params = event.get("params")
+    turn = params.get("turn") if isinstance(params, dict) else None
+    items = turn.get("items") if isinstance(turn, dict) else None
+    return items if isinstance(items, list) else []
+
+
+def _used_builtin_tools(event: Mapping[str, Any]) -> bool:
+    return any(
+        isinstance(item, dict) and item.get("type") in BUILTIN_TOOL_ITEM_TYPES
+        for item in _turn_items(event)
+    )
+
+
+def _is_tool_refusal(text: str) -> bool:
+    normalized = text.lower().replace("’", "'")
+    return any(marker in normalized for marker in REFUSAL_MARKERS)
+
+
+def _corrective_text(tool_names: Sequence[str]) -> str:
+    names = ", ".join(tool_names)
+    return (
+        "Your previous turn did not use the client tools. The files are on "
+        "the client machine and are only reachable through the dynamic "
+        "tools provided in this thread; your built-in file and shell tools "
+        "run on the gateway host and cannot access them, which is why they "
+        "appear read-only or missing. Do not use built-in tools (including "
+        f"apply_patch). Retry the task now by calling the appropriate "
+        f"dynamic tool(s): {names}."
+    )
 
 
 def _digest(value: Any) -> str:
@@ -192,17 +244,20 @@ class CodexBridge:
         model: str = "",
         cwd: str = DEFAULT_BRIDGE_CWD,
         clock: Callable[[], float] = time.monotonic,
+        max_corrective_retries: int = DEFAULT_MAX_CORRECTIVE_RETRIES,
     ) -> None:
         self.app = app_server
         self.model = model
         self.cwd = cwd
         self.clock = clock
+        self.max_corrective_retries = max(0, int(max_corrective_retries))
         self.lock = threading.RLock()
         self.thread_id: str | None = None
         self.turn_id: str | None = None
         self.pending: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self.deferred: list[dict[str, Any]] = []
         self.tools_signature: str | None = None
+        self.dynamic_tool_names: list[str] = []
         self.consumed = 0
         self.consumed_digest = ""
         self.last_request_key: str | None = None
@@ -215,6 +270,10 @@ class CodexBridge:
             if model != self.model:
                 self.model = model
                 self._reset_thread()
+
+    def set_max_corrective_retries(self, value: int) -> None:
+        with self.lock:
+            self.max_corrective_retries = max(0, int(value))
 
     def start(
         self,
@@ -354,7 +413,8 @@ class CodexBridge:
         instructions: str | None,
         deadline: float,
     ) -> None:
-        signature = _digest(_dynamic_tools(tools))
+        specs = _dynamic_tools(tools)
+        signature = _digest(specs)
         if self.thread_id is not None:
             if signature == self.tools_signature:
                 return
@@ -366,6 +426,7 @@ class CodexBridge:
         )
         self.thread_id = result["thread"]["id"]
         self.tools_signature = signature
+        self.dynamic_tool_names = [spec["name"] for spec in specs]
 
     def _thread_params(self, tools: Any, instructions: str | None) -> dict[str, Any]:
         dynamic_tools = _dynamic_tools(tools)
@@ -397,6 +458,7 @@ class CodexBridge:
 
     def _await_decision(self, deadline: float) -> Decision:
         event_queue = self.app.events(self.thread_id or "")
+        retries = 0
         while True:
             remaining = deadline - self.clock()
             if remaining <= 0:
@@ -413,7 +475,28 @@ class CodexBridge:
             if method in {"turn/failed", "error"}:
                 raise BridgeError(_error_text(event))
             if method == "turn/completed":
-                return self._completed(event)
+                decision = self._completed(event)
+                if retries < self.max_corrective_retries and self._needs_correction(
+                    event, decision
+                ):
+                    retries += 1
+                    print(
+                        "[fallback] codex bridge corrective retry: model did "
+                        "not use the client tools",
+                        flush=True,
+                    )
+                    self._start_turn(
+                        _corrective_text(self.dynamic_tool_names), deadline
+                    )
+                    continue
+                return decision
+
+    def _needs_correction(self, event: Mapping[str, Any], decision: Decision) -> bool:
+        if decision.kind != "final" or not self.dynamic_tool_names:
+            return False
+        if _used_builtin_tools(event):
+            return True
+        return _is_tool_refusal(decision.text or "")
 
     def _next_event(
         self, event_queue: queue.Queue[dict[str, Any]], timeout: float
@@ -527,6 +610,7 @@ class CodexBridge:
         self.thread_id = None
         self.turn_id = None
         self.tools_signature = None
+        self.dynamic_tool_names = []
         self.consumed = 0
         self.consumed_digest = ""
         self.last_request_key = None
@@ -552,11 +636,14 @@ class BridgeRegistry:
         session_key: str,
         payload: Mapping[str, Any],
         deadline: float,
+        max_corrective_retries: int = DEFAULT_MAX_CORRECTIVE_RETRIES,
     ) -> Decision:
         with self._lock:
             self._reap_locked()
             app = self._server_locked(command)
-            bridge = self._session_locked(command, session_key, model, app)
+            bridge = self._session_locked(
+                command, session_key, model, app, max_corrective_retries
+            )
         try:
             return self._run_turn(bridge, payload, deadline)
         except (AppServerError, OSError) as error:
@@ -605,6 +692,7 @@ class BridgeRegistry:
         session_key: str,
         model: str,
         app: AppServer,
+        max_corrective_retries: int = DEFAULT_MAX_CORRECTIVE_RETRIES,
     ) -> CodexBridge:
         key = (command, session_key)
         bridge = self._sessions.get(key)
@@ -612,9 +700,12 @@ class BridgeRegistry:
             bridge.close()
             bridge = None
         if bridge is None:
-            bridge = CodexBridge(app, model=model)
+            bridge = CodexBridge(
+                app, model=model, max_corrective_retries=max_corrective_retries
+            )
             self._sessions[key] = bridge
         bridge.set_model(model)
+        bridge.set_max_corrective_retries(max_corrective_retries)
         self._sessions.move_to_end(key)
         while len(self._sessions) > self.max_sessions:
             _, stale = self._sessions.popitem(last=False)
@@ -664,9 +755,12 @@ def run_bridge_turn(
     session_key: str,
     payload: Mapping[str, Any],
     deadline: float,
+    max_corrective_retries: int = DEFAULT_MAX_CORRECTIVE_RETRIES,
 ) -> Decision:
     """Run one gateway request through the shared Codex bridge."""
-    return _REGISTRY.turn(command, model, session_key, payload, deadline)
+    return _REGISTRY.turn(
+        command, model, session_key, payload, deadline, max_corrective_retries
+    )
 
 
 def close_bridge() -> None:

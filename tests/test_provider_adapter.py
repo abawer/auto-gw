@@ -249,6 +249,7 @@ class ProviderAdapterTests(unittest.TestCase):
         self.assertEqual(choice["message"]["tool_calls"][0]["id"], "call_1")
         self.assertEqual(bridge.call_args.args[0], "codex")
         self.assertEqual(bridge.call_args.args[1], "gpt-6-luna")
+        self.assertEqual(bridge.call_args.kwargs["max_corrective_retries"], 3)
 
     def test_codex_bridge_shapes_final_answer(self):
         decision = Decision(kind="final", text="host is nuc")

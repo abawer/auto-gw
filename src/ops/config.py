@@ -7,6 +7,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from src.headless.codex.bridge import DEFAULT_MAX_CORRECTIVE_RETRIES
 from src.providers.codex import (
     DEFAULT_CODEX_COMMAND,
     codex_home,
@@ -25,6 +26,7 @@ KILO_RETRY_STATUSES = [400, 401, 402, 403, 404, 429, 500, 502, 503, 504]
 CODEX_RETRY_STATUSES = [400, 401, 402, 403, 404, 429, 502, 503]
 DISABLED_VALUES = {"0", "false", "no", "off"}
 PROVIDER_SLUG_SEPARATOR_PATTERN = re.compile(r"[^a-z0-9]+")
+MAX_CODEX_BRIDGE_RETRIES = 10
 
 
 def _valid_model(value: str | None, separators: str) -> bool:
@@ -209,7 +211,27 @@ def _open_code_providers(
     return [_open_code_provider(base_url, command, model, api_key) for model in models]
 
 
-def _codex_provider(command: str, model: str) -> dict[str, Any]:
+def _codex_bridge_max_retries(environ: Mapping[str, str]) -> int:
+    configured = (environ.get("CODEX_BRIDGE_MAX_RETRIES") or "").strip()
+    if not configured:
+        return DEFAULT_MAX_CORRECTIVE_RETRIES
+    try:
+        value = int(configured)
+    except ValueError:
+        value = -1
+    if not 0 <= value <= MAX_CODEX_BRIDGE_RETRIES:
+        raise ValueError(
+            "CODEX_BRIDGE_MAX_RETRIES must be an integer between 0 and "
+            f"{MAX_CODEX_BRIDGE_RETRIES}"
+        )
+    return value
+
+
+def _codex_provider(
+    command: str,
+    model: str,
+    max_corrective_retries: int = DEFAULT_MAX_CORRECTIVE_RETRIES,
+) -> dict[str, Any]:
     provider = {
         "name": f"codex-{_provider_slug(model)}",
         "providerFamily": "codex",
@@ -218,6 +240,7 @@ def _codex_provider(command: str, model: str) -> dict[str, Any]:
         "codexHeadless": True,
         "codexCommand": command,
         "codexBridge": True,
+        "codexBridgeMaxRetries": max_corrective_retries,
         "retryStatuses": list(CODEX_RETRY_STATUSES),
         "retryOnNetworkError": True,
     }
@@ -237,7 +260,8 @@ def _codex_providers(
     except RuntimeError as error:
         print(f"[fallback] skipping Codex models: {error}", flush=True)
         return []
-    return [_codex_provider(command, model) for model in models]
+    retries = _codex_bridge_max_retries(environ)
+    return [_codex_provider(command, model, retries) for model in models]
 
 
 def _google_provider(gemini_api_key: str | None) -> dict[str, Any]:

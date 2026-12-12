@@ -20,7 +20,11 @@ from src.gateway.thought_signatures import (
     has_assistant_history,
     request_session_key,
 )
-from src.headless.codex.bridge import BridgeError, run_bridge_turn
+from src.headless.codex.bridge import (
+    DEFAULT_MAX_CORRECTIVE_RETRIES,
+    BridgeError,
+    run_bridge_turn,
+)
 from src.headless.codex.runner import build_command as codex_build_command
 from src.headless.codex.runner import parse_json_output as codex_parse_json_output
 from src.headless.opencode.runner import build_command as opencode_build_command
@@ -230,6 +234,7 @@ class ProviderAdapter:
         self.codex_headless = bool(self.config.get("codexHeadless"))
         self.codex_command = self.config.get("codexCommand", DEFAULT_CODEX_COMMAND)
         self.codex_bridge = bool(self.config.get("codexBridge"))
+        self.codex_bridge_max_retries = self._bridge_retry_setting()
         self.headless_timeout_seconds = self._timeout_setting()
         self.headless_cooldown_seconds = self.provider.cooldown_seconds
 
@@ -241,6 +246,15 @@ class ProviderAdapter:
     @property
     def _headless_command_name(self) -> str:
         return self.codex_command if self.codex_headless else self.opencode_command
+
+    def _bridge_retry_setting(self) -> int:
+        try:
+            value = int(
+                self.config.get("codexBridgeMaxRetries", DEFAULT_MAX_CORRECTIVE_RETRIES)
+            )
+        except (TypeError, ValueError):
+            return DEFAULT_MAX_CORRECTIVE_RETRIES
+        return max(0, value)
 
     def _timeout_setting(self) -> float:
         env_name = (
@@ -444,6 +458,7 @@ class ProviderAdapter:
                 session_key,
                 body,
                 time.monotonic() + attempt_timeout,
+                max_corrective_retries=self.codex_bridge_max_retries,
             )
         except BridgeError as error:
             return self._bridge_failure(error)
