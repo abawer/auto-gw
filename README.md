@@ -215,18 +215,21 @@ OpenCode auth, the gateway can still fall back to other providers. Kilo free
 models are discovered from Kilo's public catalog when the gateway starts, so
 restart the gateway after deploying to refresh them.
 
-`next` (`POST /cooldown`) durably rotates: the next candidate in queue order
-is promoted to front immediately and the model demoted by that call is
-flagged rotated-away, so following requests use the successor and repeated
-`next` calls walk the list without an intervening request. The rotated-away
-model is not revived as a last resort — if the successor errors, the gateway
-walks on to further candidates instead — and its flag clears once another
-candidate succeeds. A new `next` releases the previous rotation, so models
-you already rotated past are still available to the fallback chain. A
-failure cooldown does not block `next`; it always advances in queue order.
-`--scope model` (default) rotates to the next candidate; `--scope provider`
-rotates away from the whole provider family. Rotation is a no-op when no
-other candidate is available.
+`next` (`POST /cooldown`) durably rotates: the successor is promoted to front
+immediately and the model demoted by that call is flagged rotated-away, so
+following requests use the successor and repeated `next` calls walk the list
+without an intervening request. The demoted candidate is moved to the back of
+the queue, so rotation keeps moving forward instead of bouncing back once a
+request clears its flag: sibling models of the same provider are nexted first,
+then the next provider's models in queue order. The rotated-away model is not
+revived as a last resort — if the successor errors, the gateway walks on to
+further candidates instead — and its flag clears once another candidate
+succeeds. A new `next` releases the previous rotation, so models you already
+rotated past are still available to the fallback chain. A failure cooldown
+does not block `next`; it always advances in queue order. `--scope model`
+(default) rotates to the next candidate; `--scope provider` rotates away from
+the whole provider family. Rotation is a no-op when no other candidate is
+available.
 
 The gateway mounts the blacklist read-only.
 

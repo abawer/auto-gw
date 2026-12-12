@@ -439,6 +439,63 @@ class FallbackServerTests(GatewayTestCase):
         finally:
             server.server_close()
 
+    def test_model_rotation_walks_siblings_then_moves_to_next_provider(self):
+        providers = [
+            {
+                "name": f"opencode-{model}",
+                "providerFamily": "opencode",
+                "baseUrl": "http://127.0.0.1:1/v1",
+                "model": model,
+            }
+            for model in ("a", "b")
+        ]
+        providers.append(
+            {
+                "name": "kilo-c",
+                "providerFamily": "kilo",
+                "baseUrl": "http://127.0.0.1:2/v1",
+                "model": "c",
+            }
+        )
+        server = FallbackServer(("127.0.0.1", 0), providers, ["auto"])
+        try:
+            demoted, successor = server.rotate_front("model")
+            self.assertEqual(
+                (demoted.name, successor.name), ("opencode-a", "opencode-b")
+            )
+            # An intervening successful request clears the rotation flag;
+            # rotation must still move forward, not bounce back to opencode-a.
+            server.promote_adapter(successor)
+
+            demoted, successor = server.rotate_front("model")
+            # Only once the opencode family is exhausted does rotation reach
+            # the next provider's model in queue order.
+            self.assertEqual((demoted.name, successor.name), ("opencode-b", "kilo-c"))
+        finally:
+            server.server_close()
+
+    def test_model_rotation_between_family_siblings_after_success(self):
+        providers = [
+            {
+                "name": f"opencode-{model}",
+                "providerFamily": "opencode",
+                "baseUrl": "http://127.0.0.1:1/v1",
+                "model": model,
+            }
+            for model in ("a", "b", "c")
+        ]
+        server = FallbackServer(("127.0.0.1", 0), providers, ["auto"])
+        try:
+            _, successor = server.rotate_front("model")
+            self.assertEqual(successor.name, "opencode-b")
+            server.promote_adapter(successor)
+
+            _, successor = server.rotate_front("model")
+
+            self.assertEqual(successor.name, "opencode-c")
+        finally:
+            server.server_close()
+
     def test_rejects_empty_provider_or_model_lists(self):
         with self.assertRaisesRegex(ValueError, "Provider list is required"):
             FallbackServer(("127.0.0.1", 0), [])

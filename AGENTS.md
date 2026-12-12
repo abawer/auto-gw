@@ -51,11 +51,14 @@ Fallback order (port `8790`):
 - `./cli next` (`POST /cooldown`, default scope `model`) durably rotates:
   the successor is promoted to front immediately and the candidate demoted
   by that call is flagged `intentionally_rotated` — skipped until the next
-  rotation or another candidate succeeds. An earlier rotation is released
-  when `next` rotates again, so fallback can still reach it. Skipped
-  candidates stay behind the active ones. Transient failure cooldowns do
-  not block `next`: it walks the queue order. Repeated `next` walks the
-  list; no successor means no-op.
+  rotation or another candidate succeeds. The demoted candidate is moved to
+  the back of the queue, so repeated `next` calls walk forward instead of
+  bouncing back once a request clears the flag: sibling models of the same
+  provider first, then the next provider's models. `provider` scope demotes
+  the whole family. An earlier rotation is released when `next` rotates
+  again, so fallback can still reach it. Skipped candidates stay behind the
+  active ones. Transient failure cooldowns do not block `next`: it walks the
+  queue order. Repeated `next` walks the list; no successor means no-op.
 - `reasoning_effort` is floored at `medium`; higher client values are kept.
 - Thought signatures flush on new session or mid-session provider fallback,
   with Google's `skip_thought_signature_validator` marker as last resort.

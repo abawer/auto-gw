@@ -168,19 +168,30 @@ class FallbackServer(ThreadingHTTPServer):
             return provider
         return None
 
+    def _demote_to_back_locked(self, demoted: list[ProviderAdapter]) -> None:
+        """Send rotated-away candidates behind every unvisited one.
+
+        Keeping them at the front would make the next rotation bounce back to
+        them as soon as an intervening success clears their rotation flag.
+        Sending them to the back instead makes repeated `next` calls walk the
+        whole queue: siblings of the same provider first, then the next
+        provider's models.
+        """
+        remaining = [p for p in self.providers if p not in demoted]
+        self.providers[:] = remaining + demoted
+
     def rotate_front(
         self, scope: str = "model"
     ) -> tuple[ProviderAdapter | None, ProviderAdapter | None]:
         """Intentionally rotate away from the front provider.
 
         Demotes the front candidate (its whole family for provider scope),
-        promotes the next available candidate to front *immediately* — so
+        promotes the next candidate in queue order to front *immediately* — so
         repeated rotations walk the list without waiting for a successful
         request — and flags the demoted adapters so forwarding will not
-        revive them until a successor succeeds.
-
-        Returns (demoted, successor); both None when no successor exists
-        (no state change) or no providers are configured.
+        revive them until a successor succeeds. Demoted candidates go to the
+        back of the queue, so the next rotation advances instead of bouncing
+        back once a request clears the flag.
         """
         with self.providers_lock:
             if not self.providers:
@@ -200,6 +211,7 @@ class FallbackServer(ThreadingHTTPServer):
             self._clear_intentional_rotations_locked()
             for provider in demoted:
                 provider.intentionally_rotated = True
+            self._demote_to_back_locked(demoted)
             self._move_to_front_locked(successor)
         print(
             f"[fallback] rotated from {current.name} ({current.model}) "
