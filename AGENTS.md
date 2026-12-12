@@ -18,9 +18,12 @@ to one model, `auto`; the server owns provider routing and credentials.
 | `src/gateway/gateway_handler.py` | Endpoints: `GET /v1/models`, `POST /v1/chat/completions`, `POST /cooldown` (intentional rotation), `GET /healthz`, `GET /stats` |
 | `src/gateway/forwarding.py` | Fallback chain; streamed/chunked response relay |
 | `src/providers/adapter.py` | Upstream provider calls and retry/cooldown policy |
-| `src/ops/config.py` | Env + blacklist validation; provider/model selection (incl. Kilo) |
+| `src/ops/config.py` | Env + blacklist validation; provider/model selection (incl. Kilo, Codex) |
 | `src/providers/kilo.py` | Kilo free-model discovery (fetched once at startup) |
+| `src/providers/codex.py` | Codex sign-in probe + model-cache discovery (once at startup) |
 | `src/headless/opencode/runner.py` | Headless `opencode run` backend, used when `OPENCODE_API_KEY` is empty |
+| `src/headless/codex/runner.py` | Headless `codex exec --json` backend (user-signed CLI) |
+| `src/headless/runner.py` | Shared headless prompt rendering / error classification |
 | `src/gateway/thought_signatures.py`, `src/gateway/signature_capture.py` | Google `thought_signature` cache per session |
 | `src/gateway/tool_call_repair.py`, `src/gateway/reasoning.py` | Textual tool-call fence repair; `reasoning_effort` floor |
 | `src/gateway/gateway_stats.py` | In-memory per-proxy/model counters behind `GET /stats` |
@@ -32,13 +35,15 @@ to one model, `auto`; the server owns provider routing and credentials.
 Fallback order (port `8790`):
 
 1. `OPENCODE_MODELS`, after blacklist filtering
-2. Kilo free models (skip opaque routers `kilo-auto/*`, `openrouter/*` and
+2. Codex CLI models (headless; auto-discovered from the signed-in host CLI's
+   model cache), after blacklist filtering
+3. Kilo free models (skip opaque routers `kilo-auto/*`, `openrouter/*` and
    tools-only models), after blacklist filtering
-3. Google Gemini native API
-4. Freebuff (`:8787`)
+4. Google Gemini native API
+5. Freebuff (`:8787`)
 
 - Blacklist (`/config/blacklist.json`, mounted read-only): `models` entries
-  are case-insensitive substrings matched against OpenCode and Kilo IDs.
+  are case-insensitive substrings matched against OpenCode, Codex, and Kilo IDs.
 - Retryable upstream errors (quota, payment, unavailable model) continue to
   the next candidate/provider. On error the gateway itself rotates: the
   failing candidate is demoted to the back of the queue and the first 2xx
@@ -60,6 +65,20 @@ Fallback order (port `8790`):
 
 OpenCode backend has two modes: with `OPENCODE_API_KEY` the gateway calls the
 inference API directly; without it, it runs the OpenCode CLI headless.
+
+Codex is headless-only and sign-in based: at startup the gateway probes
+`codex login status`; when signed in, the visible models from the CLI's model
+cache (`$CODEX_HOME/models_cache.json`, default `~/.codex`) join the fallback
+chain behind the OpenCode models and are served via `codex exec --json`
+(sandbox/approval policy left to the CLI's own config, plus
+`--skip-git-repo-check` because the container cwd is not a git repo).
+`CODEX_ENABLED=false` opts out. In compose, the deploy-managed
+`~/.config/model-fallback-gateway/codex-home` is bind-mounted into the
+container at `/root/codex-home` (not `/root/.codex`, which holds the CLI
+install) with `CODEX_HOME=/root/codex-home`; `./cli deploy` seeds it from
+the workstation's sign-in (copy-if-missing). Caveat: embedded auth is a
+cloned ChatGPT refresh-token chain — concurrent refresh by workstation and
+gateway can invalidate the other; re-login + redeploy re-seeds.
 
 ## Commands
 
@@ -99,6 +118,8 @@ Running bare (`python3 -m src.gateway.serve`) needs the env config and
 - Never commit or print real API keys, passwords, or cookies.
 - Kilo: `KILO_ENABLED`, `KILO_MODELS` (empty/`auto` = catalog discovery),
   `KILO_API_KEY` (optional; raises the anonymous rate limit).
+- Codex: `CODEX_ENABLED` (default on; auto-detected when the CLI is signed
+  in), `CODEX_COMMAND`, `CODEX_HOME` (default `~/.codex`).
 - The gateway does **not** authenticate LAN clients. Port 8790 must stay
   restricted to trusted devices by host firewall.
 - Free providers may log prompts — never send confidential data through them.

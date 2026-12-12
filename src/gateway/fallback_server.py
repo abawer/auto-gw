@@ -7,7 +7,7 @@ from typing import Any
 
 from src.gateway.gateway_handler import GatewayHandler
 from src.gateway.gateway_stats import GatewayStats, provider_family
-from src.headless.opencode.runner import DEFAULT_HEADLESS_BUDGET_SECONDS
+from src.headless.runner import DEFAULT_HEADLESS_BUDGET_SECONDS
 from src.providers.adapter import Provider, ProviderAdapter
 
 

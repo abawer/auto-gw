@@ -13,6 +13,7 @@ from urllib.error import HTTPError
 import src
 from src.ops.deploy import (
     InvalidProviderAPIKey,
+    ensure_codex_credentials,
     ensure_docker_volumes,
     ensure_freebuff_admin_credentials,
     ensure_freebuff_gateway_api_key,
@@ -89,6 +90,44 @@ class DeployTests(unittest.TestCase):
             self.assertEqual(
                 (config_dir / "freebuff.env").read_text(),
                 "CUSTOM=value\n",
+            )
+
+    def test_copies_codex_credentials_copy_if_missing(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            config_dir = root / ".config" / "model-fallback-gateway"
+            home_dir = root / "home"
+            source = home_dir / ".codex"
+            source.mkdir(parents=True)
+            (source / "auth.json").write_text('{"token":"secret"}')
+            (source / "config.toml").write_text('model = "gpt-5.6-luna"')
+            (source / "models_cache.json").write_text('{"models":[]}')
+
+            ensure_codex_credentials(config_dir, home_dir)
+
+            target = config_dir / "codex-home"
+            self.assertTrue((target / "auth.json").is_file())
+            self.assertEqual((target / "auth.json").read_text(), '{"token":"secret"}')
+            self.assertEqual((target / "auth.json").stat().st_mode & 0o777, 0o600)
+            self.assertEqual(target.stat().st_mode & 0o777, 0o700)
+
+            # Re-running does not clobber a container-refreshed auth.json.
+            (target / "auth.json").write_text('{"token":"refreshed"}')
+            (source / "auth.json").write_text('{"token":"stale"}')
+            ensure_codex_credentials(config_dir, home_dir)
+            self.assertEqual(
+                (target / "auth.json").read_text(), '{"token":"refreshed"}'
+            )
+
+            # models_cache.json is refreshed when the source is newer.
+            (source / "models_cache.json").write_text('{"models":["new"]}')
+            # bump mtime
+            import os
+
+            os.utime(source / "models_cache.json", None)
+            ensure_codex_credentials(config_dir, home_dir)
+            self.assertEqual(
+                (target / "models_cache.json").read_text(), '{"models":["new"]}'
             )
 
     def test_persists_freebuff_admin_credentials_and_reuses_them(self):

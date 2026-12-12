@@ -7,6 +7,12 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from src.providers.codex import (
+    DEFAULT_CODEX_COMMAND,
+    codex_home,
+    codex_signed_in,
+    discover_codex_models,
+)
 from src.providers.kilo import (
     DEFAULT_KILO_BASE_URL,
     ROUTER_PREFIXES,
@@ -16,8 +22,9 @@ from src.providers.kilo import (
 BLACKLIST_PATH = "/config/blacklist.json"
 DEFAULT_OPEN_CODE_BASE_URL = "https://opencode.ai/inference/openai/v1"
 KILO_RETRY_STATUSES = [400, 401, 402, 403, 404, 429, 500, 502, 503, 504]
-KILO_DISABLED_VALUES = {"0", "false", "no", "off"}
-KILO_SLUG_SEPARATOR_PATTERN = re.compile(r"[^a-z0-9]+")
+CODEX_RETRY_STATUSES = [400, 401, 402, 403, 404, 429, 502, 503]
+DISABLED_VALUES = {"0", "false", "no", "off"}
+PROVIDER_SLUG_SEPARATOR_PATTERN = re.compile(r"[^a-z0-9]+")
 
 
 def _valid_model(value: str | None, separators: str) -> bool:
@@ -93,15 +100,15 @@ def read_blacklist(path: str | Path = BLACKLIST_PATH) -> dict[str, list[str]]:
         return configured_blacklist(json.load(blacklist_file))
 
 
-def _kilo_enabled(environ: Mapping[str, str]) -> bool:
-    configured = environ.get("KILO_ENABLED")
+def _env_enabled(environ: Mapping[str, str], name: str) -> bool:
+    configured = environ.get(name)
     if configured is None or not configured.strip():
         return True
-    return configured.strip().lower() not in KILO_DISABLED_VALUES
+    return configured.strip().lower() not in DISABLED_VALUES
 
 
-def _kilo_slug(model: str) -> str:
-    slug = KILO_SLUG_SEPARATOR_PATTERN.sub("-", model.lower()).strip("-")
+def _provider_slug(model: str) -> str:
+    slug = PROVIDER_SLUG_SEPARATOR_PATTERN.sub("-", model.lower()).strip("-")
     return slug or "model"
 
 
@@ -140,7 +147,7 @@ def _configured_kilo_models(
 
 def _kilo_provider(base_url: str, model: str, api_key: str | None) -> dict[str, Any]:
     provider = {
-        "name": f"kilo-{_kilo_slug(model)}",
+        "name": f"kilo-{_provider_slug(model)}",
         "providerFamily": "kilo",
         "providerCooldownSeconds": 60,
         "baseUrl": base_url,
@@ -156,7 +163,7 @@ def _kilo_provider(base_url: str, model: str, api_key: str | None) -> dict[str, 
 def _kilo_providers(
     environ: Mapping[str, str], exclusions: str | Iterable[str]
 ) -> list[dict[str, Any]]:
-    if not _kilo_enabled(environ):
+    if not _env_enabled(environ, "KILO_ENABLED"):
         return []
     base_url = (
         environ.get("KILO_BASE_URL", DEFAULT_KILO_BASE_URL).strip()
@@ -200,6 +207,35 @@ def _open_code_providers(
     command = environ.get("OPENCODE_COMMAND", "opencode")
     models = configured_open_code_models(environ.get("OPENCODE_MODELS", ""), exclusions)
     return [_open_code_provider(base_url, command, model, api_key) for model in models]
+
+
+def _codex_provider(command: str, model: str) -> dict[str, Any]:
+    return {
+        "name": f"codex-{_provider_slug(model)}",
+        "providerFamily": "codex",
+        "providerCooldownSeconds": 300,
+        "model": model,
+        "codexHeadless": True,
+        "codexCommand": command,
+        "retryStatuses": list(CODEX_RETRY_STATUSES),
+        "retryOnNetworkError": True,
+    }
+
+
+def _codex_providers(
+    environ: Mapping[str, str], exclusions: str | Iterable[str]
+) -> list[dict[str, Any]]:
+    if not _env_enabled(environ, "CODEX_ENABLED"):
+        return []
+    command = (environ.get("CODEX_COMMAND") or "").strip() or DEFAULT_CODEX_COMMAND
+    if not codex_signed_in(command):
+        return []
+    try:
+        models = discover_codex_models(codex_home(environ), exclusions)
+    except RuntimeError as error:
+        print(f"[fallback] skipping Codex models: {error}", flush=True)
+        return []
+    return [_codex_provider(command, model) for model in models]
 
 
 def _google_provider(gemini_api_key: str | None) -> dict[str, Any]:
@@ -257,6 +293,7 @@ def configured_providers(
         blacklist["models"],
         environ.get("OPENCODE_API_KEY"),
     )
+    providers.extend(_codex_providers(environ, blacklist["models"]))
     providers.extend(
         _static_providers(
             credentials,

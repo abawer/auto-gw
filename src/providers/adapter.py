@@ -20,14 +20,18 @@ from src.gateway.thought_signatures import (
     has_assistant_history,
     request_session_key,
 )
-from src.headless.opencode.runner import (
+from src.headless.codex.runner import build_command as codex_build_command
+from src.headless.codex.runner import parse_json_output as codex_parse_json_output
+from src.headless.opencode.runner import build_command as opencode_build_command
+from src.headless.opencode.runner import extract_fatal_stderr_error
+from src.headless.opencode.runner import parse_json_output as opencode_parse_json_output
+from src.headless.runner import (
     DEFAULT_HEADLESS_COOLDOWN_SECONDS,
     DEFAULT_HEADLESS_TIMEOUT_SECONDS,
     classify_headless_error,
-    extract_fatal_stderr_error,
-    parse_json_output,
     render_prompt_for_headless,
 )
+from src.providers.codex import DEFAULT_CODEX_COMMAND
 
 STREAM_READ_TIMEOUT_SECONDS = 60
 DEFAULT_PROVIDER_COOLDOWN_SECONDS = 60.0
@@ -133,8 +137,17 @@ def _provider_cooldown_seconds(config: Mapping[str, Any], family: str) -> float:
     env_value = os.environ.get("PROVIDER_COOLDOWN_SECONDS")
     if env_value is not None:
         return float(env_value)
-    if config.get("opencodeHeadless") or family == "opencode":
-        headless = os.environ.get("OPENCODE_HEADLESS_COOLDOWN_SECONDS")
+    if (
+        config.get("opencodeHeadless")
+        or config.get("codexHeadless")
+        or family in {"opencode", "codex"}
+    ):
+        env_name = (
+            "CODEX_HEADLESS_COOLDOWN_SECONDS"
+            if config.get("codexHeadless") or family == "codex"
+            else "OPENCODE_HEADLESS_COOLDOWN_SECONDS"
+        )
+        headless = os.environ.get(env_name)
         return float(
             DEFAULT_HEADLESS_COOLDOWN_SECONDS if headless is None else headless
         )
@@ -213,13 +226,29 @@ class ProviderAdapter:
     def _load_headless(self) -> None:
         self.opencode_headless = bool(self.config.get("opencodeHeadless"))
         self.opencode_command = self.config.get("opencodeCommand", "opencode")
+        self.codex_headless = bool(self.config.get("codexHeadless"))
+        self.codex_command = self.config.get("codexCommand", DEFAULT_CODEX_COMMAND)
         self.headless_timeout_seconds = self._timeout_setting()
         self.headless_cooldown_seconds = self.provider.cooldown_seconds
 
+    @property
+    def headless(self) -> bool:
+        """True when this candidate runs through a headless CLI subprocess."""
+        return self.opencode_headless or self.codex_headless
+
+    @property
+    def _headless_command_name(self) -> str:
+        return self.codex_command if self.codex_headless else self.opencode_command
+
     def _timeout_setting(self) -> float:
+        env_name = (
+            "CODEX_HEADLESS_TIMEOUT_SECONDS"
+            if self.codex_headless
+            else "OPENCODE_HEADLESS_TIMEOUT_SECONDS"
+        )
         return float(
             self.config.get("headlessTimeoutSeconds")
-            or os.environ.get("OPENCODE_HEADLESS_TIMEOUT_SECONDS")
+            or os.environ.get(env_name)
             or DEFAULT_HEADLESS_TIMEOUT_SECONDS
         )
 
@@ -285,7 +314,7 @@ class ProviderAdapter:
         if self.signature_cache is not None and not has_assistant_history(payload):
             self.signature_cache.flush_session(session_key)
         body, used_cached = self._build_body(payload, session_key)
-        if self.opencode_headless:
+        if self.headless:
             return self._execute_headless(body, session_key, deadline)
         return self._execute_http(
             body, headers, deadline, session_id, session_key, used_cached
@@ -398,21 +427,11 @@ class ProviderAdapter:
         return self._interpret_headless(output, body, session_key)
 
     def _headless_command(self, body: Mapping[str, Any], prompt: str) -> list[str]:
-        command = [
-            self.opencode_command,
-            "run",
-            "--format",
-            "json",
-            "--model",
-            f"opencode/{self.model}",
-            "--print-logs",
-            "--log-level",
-            "ERROR",
-        ]
-        if body.get("agent"):
-            command.extend(["--agent", str(body["agent"])])
-        command.append(prompt)
-        return command
+        if self.codex_headless:
+            return codex_build_command(self.codex_command, str(self.model), prompt)
+        return opencode_build_command(
+            self.opencode_command, str(self.model), prompt, body.get("agent")
+        )
 
     def _spawn(self, command: list[str]) -> subprocess.Popen[str]:
         return subprocess.Popen(
@@ -492,11 +511,18 @@ class ProviderAdapter:
         try:
             for line in process.stderr:
                 lines.append(line)
-                error = extract_fatal_stderr_error(line)
+                error = self._fatal_stderr_error(line)
                 if error:
                     self._record_fatal(process, fatal, fatal_lock, error)
         except (OSError, ValueError):
             pass
+
+    def _fatal_stderr_error(self, line: str) -> str | None:
+        # Only the OpenCode CLI emits structured fatal log lines; Codex
+        # progress on stderr is free-form and handled via timeout/returncode.
+        if self.codex_headless:
+            return None
+        return extract_fatal_stderr_error(line)
 
     def _record_fatal(
         self,
@@ -543,9 +569,14 @@ class ProviderAdapter:
         self, output: Mapping[str, Any], body: dict[str, Any], session_key: str
     ) -> dict[str, Any]:
         if output["timed_out"] and not output["early_error"]:
-            timeout_error = subprocess.TimeoutExpired(self.opencode_command, 0)
+            timeout_error = subprocess.TimeoutExpired(self._headless_command_name, 0)
             return self._headless_give_up(timeout_error)
-        text, error_message = parse_json_output(output["stdout"])
+        parser = (
+            codex_parse_json_output
+            if self.codex_headless
+            else (opencode_parse_json_output)
+        )
+        text, error_message = parser(output["stdout"])
         if output["early_error"] or output["returncode"] != 0 or not text:
             return self._headless_failure(output, error_message)
         self.clear_cooldown()
@@ -577,7 +608,8 @@ class ProviderAdapter:
         }
 
     def _error_body(self, message: Any) -> bytes:
-        text = str(message or "OpenCode headless request failed")[:500]
+        cli_name = "Codex" if self.codex_headless else "OpenCode"
+        text = str(message or f"{cli_name} headless request failed")[:500]
         return json.dumps({"error": {"message": text}}).encode("utf-8")
 
     def _headless_success(

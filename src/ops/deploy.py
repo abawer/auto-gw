@@ -5,6 +5,7 @@ import getpass
 import json
 import os
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,7 @@ PROVIDER_API_KEYS = (
 )
 OPTIONAL_PROVIDER_API_KEYS = {"OPENCODE_API_KEY", "GEMINI_API_KEY", "FREEBUFF_API_KEY"}
 DATA_VOLUMES = ("freebuff-proxy-data",)
+CODEX_CREDENTIAL_FILES = ("auth.json", "config.toml", "models_cache.json")
 GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 FREEBUFF_MODELS_URL = "http://127.0.0.1:8787/v1/models"
 OPENCODE_MODELS_URL = "https://opencode.ai/inference/openai/v1/models"
@@ -145,6 +147,49 @@ def ensure_local_files(
     config_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     config_dir.chmod(0o700)
     _ensure_config_examples(project_dir, config_dir)
+
+
+def _codex_source_home(home_dir: Path) -> Path:
+    configured = os.environ.get("CODEX_HOME", "").strip()
+    if configured:
+        return Path(configured).expanduser()
+    return home_dir / ".codex"
+
+
+def ensure_codex_credentials(config_dir: Path | str, home_dir: Path | str) -> None:
+    """Copy the workstation's Codex sign-in into the deploy-managed home.
+
+    Copy-if-missing: credentials already present in the managed directory are
+    kept (so container-refreshed tokens survive redeploys). ``models_cache.json``
+    is refreshed when the source is newer, so discovery stays current.
+    """
+    config_dir = Path(config_dir)
+    home_dir = Path(home_dir)
+    target = config_dir / "codex-home"
+    target.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target.chmod(0o700)
+    source = _codex_source_home(home_dir)
+    if not source.is_dir():
+        return
+    for name in CODEX_CREDENTIAL_FILES:
+        source_file = source / name
+        target_file = target / name
+        if not source_file.is_file():
+            continue
+        if name == "models_cache.json":
+            # Always refresh the cache so discovery reflects the latest list,
+            # but only when the source actually changed.
+            if (
+                not target_file.exists()
+                or source_file.stat().st_mtime > target_file.stat().st_mtime
+            ):
+                shutil.copy2(source_file, target_file)
+                target_file.chmod(0o600)
+            continue
+        if target_file.exists():
+            continue
+        shutil.copy2(source_file, target_file)
+        target_file.chmod(0o600)
 
 
 def _current_env_value(lines: Iterable[str], name: str) -> str | None:
@@ -559,10 +604,47 @@ def _run_remote_deploy(destination: str, port: str | None) -> int:
     return subprocess.run(command, check=False).returncode
 
 
+def _sync_codex_credentials(
+    config_dir: Path, destination: str, port: str | None
+) -> None:
+    codex_home = config_dir / "codex-home"
+    if not codex_home.is_dir() or not any(codex_home.iterdir()):
+        return
+    tar = subprocess.Popen(
+        ["tar", "-cf", "-", "-C", str(codex_home), "."],
+        stdout=subprocess.PIPE,
+    )
+    remote_command = (
+        "mkdir -p ~/.config/model-fallback-gateway/codex-home && "
+        "tar -xf - -C ~/.config/model-fallback-gateway/codex-home "
+        "--skip-old-files"
+    )
+    try:
+        sync_result = subprocess.run(
+            [*_ssh_base(port), destination, remote_command],
+            stdin=tar.stdout,
+            check=False,
+        )
+        if tar.stdout:
+            tar.stdout.close()
+        tar_returncode = tar.wait()
+    except Exception:
+        tar.kill()
+        tar.wait()
+        raise
+    if tar_returncode or sync_result.returncode:
+        raise RuntimeError(f"Unable to sync Codex credentials to {destination}")
+
+
 def deploy_over_ssh(
     project_dir: Path | str, destination: str, port: str | None = None
 ) -> int:
     """Sync the project directory and run deploy on the remote Docker host."""
+    home_dir = Path.home()
+    config_dir = home_dir / ".config" / "model-fallback-gateway"
+    ensure_local_files(project_dir, config_dir, home_dir)
+    ensure_codex_credentials(config_dir, home_dir)
+    _sync_codex_credentials(config_dir, destination, port)
     _sync_project(project_dir, destination, port)
     return _run_remote_deploy(destination, port)
 
@@ -600,6 +682,7 @@ def _local_deploy(project_dir: Path) -> int:
     home_dir = Path.home()
     config_dir = home_dir / ".config" / "model-fallback-gateway"
     ensure_local_files(project_dir, config_dir, home_dir)
+    ensure_codex_credentials(config_dir, home_dir)
     remove_client_key(config_dir)
     ensure_docker_volumes()
     ensure_provider_api_keys(config_dir)

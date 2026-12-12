@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -400,16 +401,44 @@ def _delete_purge_targets(
     return deleted, ok
 
 
+def _purge_codex_home(config_dir: Path) -> Path | None:
+    target = config_dir / "codex-home"
+    if not target.exists() and not target.is_symlink():
+        return None
+    base = config_dir.resolve()
+    resolved = target.resolve() if target.exists() else target
+    if resolved != base and base not in resolved.parents:
+        print(f"skipping non-install path: {target}", file=sys.stderr)
+        return None
+    if target.is_symlink():
+        print(f"skipping symlinked path: {target}", file=sys.stderr)
+        return None
+    return target
+
+
 def cmd_purge(args: argparse.Namespace) -> int:
     cwd = project_dir()
     config_dir = _install_config_dir()
     targets = _purge_targets(config_dir)
-    _print_purge_plan(cwd, config_dir, targets)
+    codex_home = _purge_codex_home(config_dir)
+    plan_targets = list(targets)
+    if codex_home is not None:
+        plan_targets = plan_targets + [codex_home]
+    _print_purge_plan(cwd, config_dir, plan_targets)
     if not confirm_purge():
         print("Aborted.")
         return 1
     ok = _run_compose_down(cwd)
     deleted, deleted_ok = _delete_purge_targets(config_dir, targets)
+    # Remove the managed Codex home directory tree (not handled by the
+    # file-only deletion above).
+    if codex_home is not None and codex_home.exists():
+        try:
+            shutil.rmtree(codex_home)
+            deleted.append(codex_home)
+        except OSError as error:
+            print(f"failed to delete {codex_home}: {error}", file=sys.stderr)
+            deleted_ok = False
     ok = ok and deleted_ok
     for path in deleted:
         print(f"deleted {path}")

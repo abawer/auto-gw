@@ -254,6 +254,61 @@ class FallbackServerTests(GatewayTestCase):
             self.assertLess(elapsed, 2.0)
             self.assertEqual(len(backup.calls), 1)
 
+    def test_headless_budget_skips_remaining_codex_models_for_fallback(self):
+        with TemporaryDirectory() as directory:
+            fake_cli = Path(directory) / "codex"
+            fake_cli.write_text(
+                f"#!{sys.executable}\nimport time\ntime.sleep(5)\n",
+                encoding="utf-8",
+            )
+            os.chmod(fake_cli, os.stat(fake_cli).st_mode | stat.S_IEXEC)
+
+            backup_url, backup = self.start_upstream(
+                lambda payload: {"status": 200, "body": b'{"ok":"backup"}'}
+            )
+            server = FallbackServer(
+                ("127.0.0.1", 0),
+                [
+                    {
+                        "name": "codex-gpt-6-luna",
+                        "model": "gpt-6-luna",
+                        "codexHeadless": True,
+                        "codexCommand": str(fake_cli),
+                        "headlessTimeoutSeconds": 0.25,
+                        "retryStatuses": [429, 502, 503],
+                        "retryOnNetworkError": True,
+                    },
+                    {
+                        "name": "codex-gpt-5-6-luna",
+                        "model": "gpt-5.6-luna",
+                        "codexHeadless": True,
+                        "codexCommand": str(fake_cli),
+                        "headlessTimeoutSeconds": 0.25,
+                        "retryStatuses": [429, 502, 503],
+                        "retryOnNetworkError": True,
+                    },
+                    {
+                        "name": "google-native",
+                        "baseUrl": backup_url + "/v1",
+                        "model": "gemini-3.5-flash-lite",
+                    },
+                ],
+            )
+            server.headless_budget_seconds = 0.2
+            gateway_url = self.start_server(server)
+            started = time.monotonic()
+            status, headers, body = self.request(
+                gateway_url + "/v1",
+                "/chat/completions",
+                {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+            )
+            elapsed = time.monotonic() - started
+            self.assertEqual(status, 200)
+            self.assertEqual(headers.get("X-Fallback-Provider"), "google-native")
+            self.assertEqual(body, b'{"ok":"backup"}')
+            self.assertLess(elapsed, 2.0)
+            self.assertEqual(len(backup.calls), 1)
+
     def test_promotes_successful_provider_to_front_for_subsequent_requests(self):
         calls = []
 

@@ -10,11 +10,20 @@ services:
     network_mode: host
     env_file:
       - ${HOME}/.config/model-fallback-gateway/gateway.env
+    environment:
+      CODEX_HOME: /root/codex-home
     volumes:
       - type: bind
         source: ${HOME}/.config/model-fallback-gateway/blacklist.json
         target: /config/blacklist.json
         read_only: true
+      # Deploy-managed Codex home (populated from the workstation sign-in by
+      # `./cli deploy`). Mounted away from /root/.codex so it does not hide the
+      # Codex CLI's own install; CODEX_HOME points the CLI/gateway at it.
+      # Read-write: the CLI writes lock/session files and refreshes tokens.
+      - type: bind
+        source: ${HOME}/.config/model-fallback-gateway/codex-home
+        target: /root/codex-home
     depends_on:
       - freebuff-proxy
     restart: unless-stopped

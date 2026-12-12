@@ -19,6 +19,8 @@ def provider_family(name: str | None) -> str:
     name = str(name or "unknown")
     if name.startswith("opencode-"):
         return "opencode"
+    if name.startswith("codex-"):
+        return "codex"
     if name.startswith("kilo-"):
         return "kilo"
     return name

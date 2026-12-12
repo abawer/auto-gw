@@ -1,11 +1,7 @@
 import unittest
 
-from src.headless.opencode.runner import (
-    classify_headless_error,
-    extract_fatal_stderr_error,
-    parse_json_output,
-    render_prompt_for_headless,
-)
+from src.headless.opencode.runner import extract_fatal_stderr_error, parse_json_output
+from src.headless.runner import classify_headless_error, render_prompt_for_headless
 
 
 class HeadlessRunnerTests(unittest.TestCase):

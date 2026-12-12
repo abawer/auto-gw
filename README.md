@@ -25,6 +25,7 @@ flowchart LR
   OC -->|"fallback/auto"| GW
   BL -. read-only policy .-> GW
   GW -->|"OpenCode model candidates"| ZEN["OpenCode inference API"]
+  GW -->|"headless exec"| CODEX["Codex CLI<br/>user-signed"]
   GW -->|"fallback"| KILO
   GW -->|"fallback"| GEM
   GW --> FREE
@@ -36,15 +37,19 @@ The gateway exposes `GET /v1/models` and `POST /v1/chat/completions` on
 `<server-host>:8790`. It advertises only `auto`, then tries providers in order:
 
 1. Each model in the server's `OPENCODE_MODELS`, after model-family blacklist filtering.
-2. Kilo free models discovered from Kilo's public `/models` catalog, after
+2. Codex CLI models, auto-discovered when the host is signed in to the Codex
+   CLI (`codex login status`), from the CLI's model cache (`~/.codex`), after
+   blacklist filtering. Codex is headless-only: the gateway runs `codex exec`
+   as a subprocess under the user's sign-in and uses `--json` events.
+3. Kilo free models discovered from Kilo's public `/models` catalog, after
    blacklist filtering. Opaque auto-routers (`kilo-auto/*`, `openrouter/*`) and
    tools-only models are skipped so a filtered weak model cannot be served.
-3. Google Gemini native API.
-4. Freebuff.
+4. Google Gemini native API.
+5. Freebuff.
 
 The server blacklist excludes model IDs containing `nemotron`; entries are
-case-insensitive substrings applied to both OpenCode model IDs and Kilo catalog
-IDs, so entries like `nvidia/nemotron` or `lfm-3-1.7b` also work. OpenCode quota,
+case-insensitive substrings applied to OpenCode model IDs, Codex model slugs,
+and Kilo catalog IDs, so entries like `nvidia/nemotron` or `lfm-3-1.7b` also work. OpenCode quota,
 unavailable-model, and payment errors are retryable, so the gateway continues
 to the next candidate/provider. On a retryable error the gateway itself
 rotates: the failing candidate is demoted to the back of the queue and the
@@ -96,6 +101,8 @@ the resolved provider and upstream model in a few places:
 - For OpenCode models, the gateway supports two modes:
   - **Free-tier/headless (no key):** leave `OPENCODE_API_KEY` empty during deploy and the gateway runs OpenCode CLI headless (`opencode run`) as the backend (official-client path).
   - **API-key mode:** set `OPENCODE_API_KEY` and the gateway calls the OpenCode inference API directly (for paid/Go/credits external-API use).
+- For Codex models, the gateway is headless-only and sign-in based: when the host is signed in to the Codex CLI (`codex login`), its visible models are added automatically and served via `codex exec --json`. `./cli deploy` copies the workstation's Codex sign-in (`auth.json`, `config.toml`, `models_cache.json`) into the deploy-managed directory `~/.config/model-fallback-gateway/codex-home/` (copy-if-missing, so container-refreshed tokens survive redeploys) and Compose bind-mounts that directory into the container at `/root/codex-home` (`CODEX_HOME=/root/codex-home`, kept separate from the CLI's own install under `/root/.codex`). OpenCode's free-tier headless mode needs no credentials (its free models are anonymous), so nothing is embedded for it.
+  - **Refresh-token caveat:** the embedded sign-in is a cloned ChatGPT refresh-token chain. If the workstation Codex CLI and the deployed gateway both refresh it, the refresh token rotates and the one that refreshed second may be invalidated (need `codex login` again, then redeploy to re-seed). In practice the gateway is the main consumer, so this is usually fine; to avoid it entirely, sign in once on the Docker host instead of embedding.
 
 ## Client configuration
 
@@ -134,10 +141,18 @@ containers:
 }
 ```
 
-Each entry in `models` is a case-insensitive substring filter applied to both
-OpenCode model IDs and Kilo catalog IDs, so `nemotron` removes every NVIDIA
-Nemotron variant. The OpenCode candidate list remains in `gateway.env` as
-`OPENCODE_MODELS`. Kilo is configured in the same file:
+Each entry in `models` is a case-insensitive substring filter applied to
+OpenCode model IDs, Codex model slugs, and Kilo catalog IDs, so `nemotron`
+removes every NVIDIA Nemotron variant. The OpenCode candidate list remains in `gateway.env` as
+`OPENCODE_MODELS`. Codex is auto-detected: when the host is signed in to the
+Codex CLI, its visible models (from the CLI's model cache) join the chain
+right behind the OpenCode models:
+
+- `CODEX_ENABLED` (default `true`) enables the auto-detected Codex family; set it to `false` to skip it.
+- `CODEX_COMMAND` overrides the codex binary (default `codex`; the image sets `/usr/local/bin/codex`).
+- `CODEX_HOME` overrides the Codex home directory (default `~/.codex`), used for both the sign-in probe and the model cache.
+
+Kilo is configured in the same file:
 
 - `KILO_ENABLED` (default `true`) enables keyless Kilo free models.
 - `KILO_BASE_URL` overrides the default

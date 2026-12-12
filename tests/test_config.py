@@ -81,10 +81,17 @@ class ConfigTests(unittest.TestCase):
     def test_orders_open_code_and_kilo_candidates_before_native_and_proxy_providers(
         self,
     ):
-        with mock.patch(
-            "src.ops.config.discover_kilo_free_models",
-            side_effect=lambda base_url, exclusions: filter_kilo_free_models(
-                KILO_CATALOG, exclusions
+        with (
+            mock.patch(
+                "src.ops.config.discover_kilo_free_models",
+                side_effect=lambda base_url, exclusions: filter_kilo_free_models(
+                    KILO_CATALOG, exclusions
+                ),
+            ),
+            mock.patch("src.ops.config.codex_signed_in", return_value=True),
+            mock.patch(
+                "src.ops.config.discover_codex_models",
+                return_value=["gpt-6-luna", "gpt-5.6-luna"],
             ),
         ):
             providers = configured_providers(
@@ -95,6 +102,8 @@ class ConfigTests(unittest.TestCase):
             [provider["name"] for provider in providers],
             [
                 "opencode-big-pickle",
+                "codex-gpt-6-luna",
+                "codex-gpt-5-6-luna",
                 "kilo-particle-ai-particle-1-free",
                 "kilo-google-gemma-4-31b-it-free",
                 "google-native",
@@ -108,6 +117,12 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(providers[0]["apiKey"], "test-opencode-key")
         self.assertTrue(providers[0]["forwardOpenCodeSession"])
         self.assertFalse(providers[0]["opencodeHeadless"])
+        codex = next(p for p in providers if p["name"] == "codex-gpt-6-luna")
+        self.assertEqual(codex["providerFamily"], "codex")
+        self.assertTrue(codex["codexHeadless"])
+        self.assertEqual(codex["codexCommand"], "codex")
+        self.assertNotIn("apiKey", codex)
+        self.assertNotIn("baseUrl", codex)
         google = next(p for p in providers if p["name"] == "google-native")
         self.assertTrue(google["addMissingGoogleThoughtSignatures"])
         self.assertIn(400, providers[0]["retryStatuses"])
@@ -143,10 +158,49 @@ class ConfigTests(unittest.TestCase):
             "FREEBUFF_API_KEY": "test-freebuff-key",
             "OPENCODE_MODELS": "big-pickle",
         }
-        with mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]):
+        with (
+            mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
+            mock.patch("src.ops.config.codex_signed_in", return_value=False),
+        ):
             providers = configured_providers({"models": []}, environ)
         self.assertTrue(providers[0]["opencodeHeadless"])
         self.assertNotIn("apiKey", providers[0])
+
+    def test_codex_skipped_when_not_signed_in(self):
+        with (
+            mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
+            mock.patch("src.ops.config.codex_signed_in", return_value=False),
+        ):
+            providers = configured_providers({"models": []}, _environ())
+        self.assertFalse(any(p["name"].startswith("codex-") for p in providers))
+
+    def test_codex_can_be_disabled(self):
+        with (
+            mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
+            mock.patch("src.ops.config.codex_signed_in", return_value=True),
+            mock.patch(
+                "src.ops.config.discover_codex_models",
+                return_value=["gpt-6-luna"],
+            ),
+        ):
+            providers = configured_providers(
+                {"models": []},
+                _environ(CODEX_ENABLED="false"),
+            )
+        self.assertFalse(any(p["name"].startswith("codex-") for p in providers))
+
+    def test_codex_discovery_failure_does_not_break_other_providers(self):
+        with (
+            mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
+            mock.patch("src.ops.config.codex_signed_in", return_value=True),
+            mock.patch(
+                "src.ops.config.discover_codex_models",
+                side_effect=RuntimeError("cache unreadable"),
+            ),
+        ):
+            providers = configured_providers({"models": []}, _environ())
+        self.assertFalse(any(p["name"].startswith("codex-") for p in providers))
+        self.assertIn("google-native", [p["name"] for p in providers])
 
     def test_adds_optional_kilo_api_key(self):
         with mock.patch(

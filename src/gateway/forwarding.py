@@ -10,7 +10,7 @@ from typing import Any
 from src.gateway.gateway_errors import GatewayRequestError
 from src.gateway.thought_signatures import request_session_key
 from src.gateway.tool_call_repair import repair_openai_response_body, repair_sse_body
-from src.headless.opencode.runner import DEFAULT_HEADLESS_BUDGET_SECONDS
+from src.headless.runner import DEFAULT_HEADLESS_BUDGET_SECONDS
 
 MAX_BODY_BYTES = 20 * 1024 * 1024
 RESPONSE_HEADERS = ("Content-Type", "Cache-Control", "Retry-After", "X-Request-Id")
@@ -120,14 +120,14 @@ class _ForwardContext:
         self.session_key = request_session_key(handler.headers, payload)
 
     def attempt_deadline(self, index: int, adapter: Any) -> float | None:
-        if not adapter.opencode_headless:
+        if not adapter.headless:
             return self.deadline
         if self.headless_deadline is None:
             self.headless_deadline = min(
                 self.deadline, time.monotonic() + self.headless_budget
             )
         has_non_headless_after = any(
-            not provider.opencode_headless for provider in self.snapshot[index + 1 :]
+            not provider.headless for provider in self.snapshot[index + 1 :]
         )
         if time.monotonic() >= self.headless_deadline and has_non_headless_after:
             self._log_skipped_budget()
@@ -139,7 +139,7 @@ class _ForwardContext:
     def _log_skipped_budget(self) -> None:
         if not self.skipped_budget_logged:
             print(
-                "[fallback] opencode headless budget exhausted; "
+                "[fallback] headless budget exhausted; "
                 "skipping remaining headless models",
                 flush=True,
             )

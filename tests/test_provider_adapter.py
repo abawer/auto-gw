@@ -116,6 +116,91 @@ class ProviderAdapterTests(unittest.TestCase):
         self.assertEqual(result["kind"], "retry")
         self.assertEqual(result["status"], 429)
 
+    def test_headless_codex_adapter_uses_cli_and_returns_openai_response(self):
+        payload = {
+            "model": "auto",
+            "messages": [{"role": "user", "content": "Reply with exactly: pong"}],
+        }
+        adapter = ProviderAdapter(
+            {
+                "name": "codex-gpt-6-luna",
+                "model": "gpt-6-luna",
+                "codexHeadless": True,
+                "codexCommand": "codex",
+                "retryStatuses": [429, 502, 503],
+                "retryOnNetworkError": True,
+            }
+        )
+
+        stdout = "\n".join(
+            [
+                '{"type":"thread.started","thread_id":"abc"}',
+                '{"type":"turn.started"}',
+                '{"type":"item.completed","item":{"type":"agent_message","text":"pong"}}',
+                '{"type":"turn.completed","usage":{}}',
+            ]
+        )
+        process = fake_popen(stdout=stdout + "\n")
+        with mock.patch(
+            "src.providers.adapter.subprocess.Popen",
+            return_value=process,
+        ) as popen:
+            result = adapter.execute(
+                payload,
+                {"Accept": "application/json"},
+                time.monotonic() + 10,
+                session_id="s1",
+                session_key="hdr:s1",
+            )
+
+        self.assertEqual(result["kind"], "success")
+        self.assertEqual(result["status"], 200)
+        body = json.loads(result["body"])
+        self.assertEqual(body["choices"][0]["message"]["content"], "pong")
+        self.assertEqual(body["model"], "gpt-6-luna")
+        command = popen.call_args.args[0]
+        self.assertEqual(
+            command[:5],
+            ["codex", "exec", "--json", "--skip-git-repo-check", "--model"],
+        )
+        self.assertEqual(command[5], "gpt-6-luna")
+        self.assertIn("USER:", command[-1])
+        self.assertIn("pong", command[-1])
+        self.assertTrue(adapter.headless)
+
+    def test_headless_codex_adapter_retries_on_turn_failure(self):
+        payload = {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}
+        adapter = ProviderAdapter(
+            {
+                "name": "codex-gpt-6-luna",
+                "model": "gpt-6-luna",
+                "codexHeadless": True,
+                "codexCommand": "codex",
+                "retryStatuses": [429, 502, 503],
+                "retryOnNetworkError": True,
+            }
+        )
+        process = fake_popen(
+            returncode=1,
+            stdout='{"type":"turn.failed","error":{"message":"usage limit reached"}}\n',
+        )
+        with mock.patch("src.providers.adapter.subprocess.Popen", return_value=process):
+            result = adapter.execute(
+                payload,
+                {},
+                time.monotonic() + 10,
+                session_id="s1",
+                session_key="hdr:s1",
+            )
+        self.assertEqual(result["kind"], "retry")
+        self.assertEqual(result["status"], 429)
+
+    def test_http_adapter_is_not_headless(self):
+        adapter = ProviderAdapter(
+            {"name": "http", "baseUrl": "http://127.0.0.1:1/v1", "model": "m1"}
+        )
+        self.assertFalse(adapter.headless)
+
     def test_headless_adapter_marks_and_clears_cooldown(self):
         adapter = ProviderAdapter(
             {
