@@ -27,6 +27,18 @@ PARKED_CALL_TTL_SECONDS = 600.0
 IDLE_SESSION_TTL_SECONDS = 3600.0
 MAX_SESSIONS = 32
 PROMPT_ROLES = {"user", "system", "developer"}
+# The thread's sandbox stays read-only on purpose: Codex's built-in tools run
+# on the gateway host, not the client's machine. Without this instruction the
+# model prefers its built-in apply_patch/shell tools, finds the client's
+# files missing or the workspace read-only, and gives up instead of calling
+# the client's dynamic tools (which the client executes locally).
+CLIENT_TOOLS_INSTRUCTION = (
+    "Use only the dynamic tools provided in this thread for file reads, "
+    "edits, writes, and shell commands; the client executes them in its own "
+    "workspace. Never use your built-in file or shell tools (including "
+    "apply_patch): they run on the gateway host, not the client's "
+    "workspace, and that workspace appears read-only to them."
+)
 
 
 class BridgeError(RuntimeError):
@@ -84,6 +96,15 @@ def _dynamic_tools(tools: Any) -> list[dict[str, Any]]:
             }
         )
     return specs
+
+
+def _developer_instructions(
+    instructions: str | None, dynamic_tools: Sequence[Any]
+) -> str | None:
+    parts = [instructions] if instructions else []
+    if dynamic_tools:
+        parts.append(CLIENT_TOOLS_INSTRUCTION)
+    return "\n\n".join(parts) if parts else None
 
 
 def _digest(value: Any) -> str:
@@ -347,16 +368,18 @@ class CodexBridge:
         self.tools_signature = signature
 
     def _thread_params(self, tools: Any, instructions: str | None) -> dict[str, Any]:
+        dynamic_tools = _dynamic_tools(tools)
         params: dict[str, Any] = {
             "cwd": self.cwd,
             "sandbox": "read-only",
             "approvalPolicy": "never",
-            "dynamicTools": _dynamic_tools(tools),
+            "dynamicTools": dynamic_tools,
         }
         if self.model:
             params["model"] = self.model
-        if instructions:
-            params["developerInstructions"] = instructions
+        developer_instructions = _developer_instructions(instructions, dynamic_tools)
+        if developer_instructions:
+            params["developerInstructions"] = developer_instructions
         return params
 
     def _start_turn(self, text: str, deadline: float) -> None:

@@ -84,14 +84,17 @@ cache (`$CODEX_HOME/models_cache.json`, default `~/.codex`) join the fallback
 chain behind the OpenCode models and are served via `codex exec --json`
 (sandbox/approval policy left to the CLI's own config, plus
 `--skip-git-repo-check` because the container cwd is not a git repo).
-`CODEX_ENABLED=false` opts out. With `CODEX_BRIDGE=1` (default off), requests
-that carry client `tools` instead go to the Codex app-server bridge: the
+`CODEX_ENABLED=false` opts out. Requests that carry client `tools` instead
+go to the Codex app-server bridge: the
 gateway spawns `codex app-server --listen stdio://` as a stdio child (one per
 gateway, no new port or compose service) and answers its `item/tool/call`
 requests with OpenAI `tool_calls`, so the client executes tools locally. Bridge
 threads use `sandbox: "read-only"`, `approvalPolicy: "never"`, a non-project
-cwd, and the existing `CODEX_HOME`. Requests without tools keep the
-`codex exec` path. In compose, the deploy-managed
+cwd, and the existing `CODEX_HOME`. When client dynamic tools are present,
+the bridge adds a developer instruction requiring the model to use only
+those dynamic tools for file or shell work; built-in Codex tools run in
+the container, so they are never used for client-scoped operations.
+Requests without tools keep the `codex exec` path. In compose, the deploy-managed
 `~/.config/model-fallback-gateway/codex-home` is bind-mounted into the
 container at `/root/codex-home` (not `/root/.codex`, which holds the CLI
 install) with `CODEX_HOME=/root/codex-home`; `./cli deploy` seeds it from
@@ -138,8 +141,8 @@ Running bare (`python3 -m src.gateway.serve`) needs the env config and
 - Kilo: `KILO_ENABLED`, `KILO_MODELS` (empty/`auto` = catalog discovery),
   `KILO_API_KEY` (optional; raises the anonymous rate limit).
 - Codex: `CODEX_ENABLED` (default on; auto-detected when the CLI is signed
-  in), `CODEX_COMMAND`, `CODEX_HOME` (default `~/.codex`), `CODEX_BRIDGE`
-  (default off; enables tool-calling via the app-server bridge).
+  in), `CODEX_COMMAND`, `CODEX_HOME` (default `~/.codex`). Requests that
+  carry client `tools` go through the Codex app-server bridge.
 - The gateway does **not** authenticate LAN clients. Port 8790 must stay
   restricted to trusted devices by host firewall.
 - Free providers may log prompts — never send confidential data through them.

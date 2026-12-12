@@ -4,7 +4,12 @@ import unittest
 from unittest import mock
 
 from src.headless.codex.appserver import AppServerError
-from src.headless.codex.bridge import BridgeError, BridgeRegistry, CodexBridge
+from src.headless.codex.bridge import (
+    CLIENT_TOOLS_INSTRUCTION,
+    BridgeError,
+    BridgeRegistry,
+    CodexBridge,
+)
 
 TOOL = {
     "type": "function",
@@ -115,13 +120,30 @@ class CodexBridgeTests(unittest.TestCase):
         self.assertEqual(params["approvalPolicy"], "never")
         self.assertEqual(params["cwd"], "/tmp")
         self.assertEqual(params["model"], "gpt-6-luna")
-        self.assertEqual(params["developerInstructions"], "be helpful")
+        self.assertEqual(
+            params["developerInstructions"],
+            f"be helpful\n\n{CLIENT_TOOLS_INSTRUCTION}",
+        )
         tool = params["dynamicTools"][0]
         self.assertEqual(tool["type"], "function")
         self.assertEqual(tool["name"], "run")
         self.assertEqual(tool["inputSchema"], TOOL["function"]["parameters"])
         turn = app.params_of("turn/start")[0]
         self.assertIn("USER:\nhi", turn["input"][0]["text"])
+
+    def test_client_tools_instruction_without_client_instructions(self):
+        bridge, app = self.make_bridge()
+        app.events("t1").put(turn_completed("hello"))
+        bridge.start([user("hi")], [TOOL], None, deadline())
+        params = app.params_of("thread/start")[0]
+        self.assertEqual(params["developerInstructions"], CLIENT_TOOLS_INSTRUCTION)
+
+    def test_no_client_tools_instruction_without_dynamic_tools(self):
+        bridge, app = self.make_bridge()
+        app.events("t1").put(turn_completed("hello"))
+        bridge.start([user("hi")], [], "be helpful", deadline())
+        params = app.params_of("thread/start")[0]
+        self.assertEqual(params["developerInstructions"], "be helpful")
 
     def test_single_tool_call_returns_openai_tool_calls(self):
         bridge, app = self.make_bridge()
