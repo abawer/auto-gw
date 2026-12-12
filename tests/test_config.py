@@ -189,6 +189,22 @@ class ConfigTests(unittest.TestCase):
             )
         self.assertFalse(any(p["name"].startswith("codex-") for p in providers))
 
+    def test_codex_bridge_flag_adds_bridge_candidates(self):
+        with (
+            mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
+            mock.patch("src.ops.config.codex_signed_in", return_value=True),
+            mock.patch(
+                "src.ops.config.discover_codex_models",
+                return_value=["gpt-6-luna"],
+            ),
+        ):
+            without = configured_providers({"models": []}, _environ())
+            with_flag = configured_providers({"models": []}, _environ(CODEX_BRIDGE="1"))
+        plain = next(p for p in without if p["name"] == "codex-gpt-6-luna")
+        bridged = next(p for p in with_flag if p["name"] == "codex-gpt-6-luna")
+        self.assertNotIn("codexBridge", plain)
+        self.assertTrue(bridged["codexBridge"])
+
     def test_codex_discovery_failure_does_not_break_other_providers(self):
         with (
             mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),

@@ -23,6 +23,8 @@ to one model, `auto`; the server owns provider routing and credentials.
 | `src/providers/codex.py` | Codex sign-in probe + model-cache discovery (once at startup) |
 | `src/headless/opencode/runner.py` | Headless `opencode run` backend, used when `OPENCODE_API_KEY` is empty |
 | `src/headless/codex/runner.py` | Headless `codex exec --json` backend (user-signed CLI) |
+| `src/headless/codex/appserver.py` | Codex app-server stdio JSON-RPC transport (per-thread queues, parked tool calls) |
+| `src/headless/codex/bridge.py` | Codex `dynamicTools` bridge: session state machine, tool-call parking, replay |
 | `src/headless/runner.py` | Shared headless prompt rendering / error classification |
 | `src/gateway/thought_signatures.py`, `src/gateway/signature_capture.py` | Google `thought_signature` cache per session |
 | `src/gateway/tool_call_repair.py`, `src/gateway/reasoning.py` | Textual tool-call fence repair; `reasoning_effort` floor |
@@ -60,6 +62,13 @@ Fallback order (port `8790`):
   active ones. Transient failure cooldowns do not block `next`: it walks the
   queue order. Repeated `next` walks the list; no successor means no-op.
 - `reasoning_effort` is floored at `medium`; higher client values are kept.
+- Codex bridge invariants: the Codex thread owns history after seeding, so a
+  changed client history prefix resets the thread; parked calls return
+  `tool_calls` immediately and are answered by the next request's `tool`
+  messages; parallel calls are batched; identical retried POSTs replay the
+  stored decision; parked calls expire and idle sessions are reaped; a
+  transport crash fails in-flight work and the next request starts a fresh
+  thread; unknown server requests get a JSON-RPC error instead of parking.
 - Thought signatures flush on new session or mid-session provider fallback,
   with Google's `skip_thought_signature_validator` marker as last resort.
 - The resolved provider is observable: `X-Fallback-Provider` header,
@@ -75,7 +84,14 @@ cache (`$CODEX_HOME/models_cache.json`, default `~/.codex`) join the fallback
 chain behind the OpenCode models and are served via `codex exec --json`
 (sandbox/approval policy left to the CLI's own config, plus
 `--skip-git-repo-check` because the container cwd is not a git repo).
-`CODEX_ENABLED=false` opts out. In compose, the deploy-managed
+`CODEX_ENABLED=false` opts out. With `CODEX_BRIDGE=1` (default off), requests
+that carry client `tools` instead go to the Codex app-server bridge: the
+gateway spawns `codex app-server --listen stdio://` as a stdio child (one per
+gateway, no new port or compose service) and answers its `item/tool/call`
+requests with OpenAI `tool_calls`, so the client executes tools locally. Bridge
+threads use `sandbox: "read-only"`, `approvalPolicy: "never"`, a non-project
+cwd, and the existing `CODEX_HOME`. Requests without tools keep the
+`codex exec` path. In compose, the deploy-managed
 `~/.config/model-fallback-gateway/codex-home` is bind-mounted into the
 container at `/root/codex-home` (not `/root/.codex`, which holds the CLI
 install) with `CODEX_HOME=/root/codex-home`; `./cli deploy` seeds it from
@@ -122,7 +138,8 @@ Running bare (`python3 -m src.gateway.serve`) needs the env config and
 - Kilo: `KILO_ENABLED`, `KILO_MODELS` (empty/`auto` = catalog discovery),
   `KILO_API_KEY` (optional; raises the anonymous rate limit).
 - Codex: `CODEX_ENABLED` (default on; auto-detected when the CLI is signed
-  in), `CODEX_COMMAND`, `CODEX_HOME` (default `~/.codex`).
+  in), `CODEX_COMMAND`, `CODEX_HOME` (default `~/.codex`), `CODEX_BRIDGE`
+  (default off; enables tool-calling via the app-server bridge).
 - The gateway does **not** authenticate LAN clients. Port 8790 must stay
   restricted to trusted devices by host firewall.
 - Free providers may log prompts — never send confidential data through them.

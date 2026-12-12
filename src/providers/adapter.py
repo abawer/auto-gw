@@ -20,6 +20,7 @@ from src.gateway.thought_signatures import (
     has_assistant_history,
     request_session_key,
 )
+from src.headless.codex.bridge import BridgeError, run_bridge_turn
 from src.headless.codex.runner import build_command as codex_build_command
 from src.headless.codex.runner import parse_json_output as codex_parse_json_output
 from src.headless.opencode.runner import build_command as opencode_build_command
@@ -228,6 +229,7 @@ class ProviderAdapter:
         self.opencode_command = self.config.get("opencodeCommand", "opencode")
         self.codex_headless = bool(self.config.get("codexHeadless"))
         self.codex_command = self.config.get("codexCommand", DEFAULT_CODEX_COMMAND)
+        self.codex_bridge = bool(self.config.get("codexBridge"))
         self.headless_timeout_seconds = self._timeout_setting()
         self.headless_cooldown_seconds = self.provider.cooldown_seconds
 
@@ -315,6 +317,8 @@ class ProviderAdapter:
             self.signature_cache.flush_session(session_key)
         body, used_cached = self._build_body(payload, session_key)
         if self.headless:
+            if self.codex_bridge and body.get("tools"):
+                return self._execute_bridge(body, session_key, deadline)
             return self._execute_headless(body, session_key, deadline)
         return self._execute_http(
             body, headers, deadline, session_id, session_key, used_cached
@@ -425,6 +429,42 @@ class ProviderAdapter:
             return self._headless_give_up(error)
         output = self._run_process(process, attempt_timeout)
         return self._interpret_headless(output, body, session_key)
+
+    def _execute_bridge(
+        self, body: dict[str, Any], session_key: str, deadline: float
+    ) -> dict[str, Any]:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return self._headless_give_up(TimeoutError("Fallback request timed out"))
+        attempt_timeout = min(remaining, self.headless_timeout_seconds)
+        try:
+            decision = run_bridge_turn(
+                str(self.codex_command),
+                str(self.model),
+                session_key,
+                body,
+                time.monotonic() + attempt_timeout,
+            )
+        except BridgeError as error:
+            return self._bridge_failure(error)
+        self.clear_cooldown()
+        return self._completion_result(
+            decision.text, list(decision.tool_calls), body, session_key
+        )
+
+    def _bridge_failure(self, error: BridgeError) -> dict[str, Any]:
+        detail = str(error).replace("\n", " ")[:180]
+        print(f"[fallback] {self.name} codex bridge failed: {detail}", flush=True)
+        status = classify_headless_error(str(error))
+        if status not in self.retry_statuses:
+            status = 502
+        self._apply_cooldown(status, str(error), headless=True)
+        return _retry_response(
+            self.name,
+            status,
+            self._error_body(str(error)),
+            {"Content-Type": "application/json; charset=utf-8"},
+        )
 
     def _headless_command(self, body: Mapping[str, Any], prompt: str) -> list[str]:
         if self.codex_headless:
@@ -615,16 +655,25 @@ class ProviderAdapter:
     def _headless_success(
         self, text: str, body: Mapping[str, Any], session_key: str
     ) -> dict[str, Any]:
+        return self._completion_result(text, [], body, session_key)
+
+    def _completion_result(
+        self,
+        text: str | None,
+        tool_calls: list[dict[str, Any]],
+        body: Mapping[str, Any],
+        session_key: str,
+    ) -> dict[str, Any]:
         created = int(time.time())
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
         if body.get("stream"):
-            payload = self._sse_body(completion_id, created, text)
+            payload = self._sse_body(completion_id, created, text, tool_calls)
             headers = {
                 "Content-Type": "text/event-stream; charset=utf-8",
                 "Cache-Control": "no-cache",
             }
         else:
-            payload = self._json_body(completion_id, created, text)
+            payload = self._json_body(completion_id, created, text, tool_calls)
             headers = {"Content-Type": "application/json; charset=utf-8"}
         return {
             "kind": "success",
@@ -650,10 +699,34 @@ class ProviderAdapter:
             "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
         }
 
-    def _sse_body(self, completion_id: str, created: int, text: str) -> bytes:
+    def _sse_body(
+        self,
+        completion_id: str,
+        created: int,
+        text: str | None,
+        tool_calls: list[dict[str, Any]],
+    ) -> bytes:
+        if tool_calls:
+            delta = {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "index": index,
+                        "id": call["id"],
+                        "type": "function",
+                        "function": call["function"],
+                    }
+                    for index, call in enumerate(tool_calls)
+                ],
+            }
+            finish_reason = "tool_calls"
+        else:
+            delta = {"role": "assistant", "content": text or ""}
+            finish_reason = "stop"
         chunks = [
-            self._chunk(completion_id, created, {"role": "assistant", "content": text}),
-            self._chunk(completion_id, created, {}, "stop"),
+            self._chunk(completion_id, created, delta),
+            self._chunk(completion_id, created, {}, finish_reason),
         ]
         events = "".join(
             f"data: {json.dumps(chunk, separators=(',', ':'), ensure_ascii=False)}\n\n"
@@ -661,7 +734,18 @@ class ProviderAdapter:
         )
         return (events + "data: [DONE]\n\n").encode("utf-8")
 
-    def _json_body(self, completion_id: str, created: int, text: str) -> bytes:
+    def _json_body(
+        self,
+        completion_id: str,
+        created: int,
+        text: str | None,
+        tool_calls: list[dict[str, Any]],
+    ) -> bytes:
+        message: dict[str, Any] = {"role": "assistant", "content": text}
+        finish_reason = "stop"
+        if tool_calls:
+            message["tool_calls"] = tool_calls
+            finish_reason = "tool_calls"
         response = {
             "id": completion_id,
             "object": "chat.completion",
@@ -670,8 +754,8 @@ class ProviderAdapter:
             "choices": [
                 {
                     "index": 0,
-                    "message": {"role": "assistant", "content": text},
-                    "finish_reason": "stop",
+                    "message": message,
+                    "finish_reason": finish_reason,
                 }
             ],
         }

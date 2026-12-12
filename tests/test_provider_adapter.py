@@ -3,6 +3,7 @@ import time
 import unittest
 from unittest import mock
 
+from src.headless.codex.bridge import BridgeError, Decision
 from src.providers.adapter import Provider, ProviderAdapter, cooldown_scope
 from tests.gateway_support import fake_popen
 
@@ -194,6 +195,112 @@ class ProviderAdapterTests(unittest.TestCase):
             )
         self.assertEqual(result["kind"], "retry")
         self.assertEqual(result["status"], 429)
+
+    def _bridge_adapter(self):
+        return ProviderAdapter(
+            {
+                "name": "codex-gpt-6-luna",
+                "model": "gpt-6-luna",
+                "codexHeadless": True,
+                "codexBridge": True,
+                "codexCommand": "codex",
+                "retryStatuses": [429, 502, 503],
+                "retryOnNetworkError": True,
+            }
+        )
+
+    def _tools_payload(self):
+        return {
+            "model": "auto",
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {"name": "run", "parameters": {"type": "object"}},
+                }
+            ],
+            "messages": [{"role": "user", "content": "run hostname"}],
+        }
+
+    def test_codex_bridge_shapes_tool_calls_response(self):
+        decision = Decision(
+            kind="tool_calls",
+            tool_calls=(
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "run", "arguments": '{"cmd":"hostname"}'},
+                },
+            ),
+        )
+        with mock.patch(
+            "src.providers.adapter.run_bridge_turn", return_value=decision
+        ) as bridge:
+            result = self._bridge_adapter().execute(
+                self._tools_payload(),
+                {},
+                time.monotonic() + 10,
+                session_id="s1",
+                session_key="hdr:s1",
+            )
+        self.assertEqual(result["kind"], "success")
+        body = json.loads(result["body"])
+        choice = body["choices"][0]
+        self.assertEqual(choice["finish_reason"], "tool_calls")
+        self.assertEqual(choice["message"]["tool_calls"][0]["id"], "call_1")
+        self.assertEqual(bridge.call_args.args[0], "codex")
+        self.assertEqual(bridge.call_args.args[1], "gpt-6-luna")
+
+    def test_codex_bridge_shapes_final_answer(self):
+        decision = Decision(kind="final", text="host is nuc")
+        with mock.patch("src.providers.adapter.run_bridge_turn", return_value=decision):
+            result = self._bridge_adapter().execute(
+                self._tools_payload(),
+                {},
+                time.monotonic() + 10,
+                session_id="s1",
+                session_key="hdr:s1",
+            )
+        body = json.loads(result["body"])
+        choice = body["choices"][0]
+        self.assertEqual(choice["finish_reason"], "stop")
+        self.assertEqual(choice["message"]["content"], "host is nuc")
+
+    def test_codex_bridge_failure_is_retryable(self):
+        with mock.patch(
+            "src.providers.adapter.run_bridge_turn",
+            side_effect=BridgeError("usage limit reached"),
+        ):
+            result = self._bridge_adapter().execute(
+                self._tools_payload(),
+                {},
+                time.monotonic() + 10,
+                session_id="s1",
+                session_key="hdr:s1",
+            )
+        self.assertEqual(result["kind"], "retry")
+        self.assertEqual(result["status"], 429)
+
+    def test_codex_bridge_not_used_without_tools(self):
+        payload = {
+            "model": "auto",
+            "messages": [{"role": "user", "content": "pong"}],
+        }
+        process = fake_popen(
+            stdout='{"type":"item.completed","item":{"type":"agent_message","text":"pong"}}\n'
+        )
+        with (
+            mock.patch("src.providers.adapter.run_bridge_turn") as bridge,
+            mock.patch("src.providers.adapter.subprocess.Popen", return_value=process),
+        ):
+            result = self._bridge_adapter().execute(
+                payload,
+                {},
+                time.monotonic() + 10,
+                session_id="s1",
+                session_key="hdr:s1",
+            )
+        bridge.assert_not_called()
+        self.assertEqual(result["kind"], "success")
 
     def test_http_adapter_is_not_headless(self):
         adapter = ProviderAdapter(

@@ -40,6 +40,7 @@ The gateway exposes `GET /v1/models` and `POST /v1/chat/completions` on
 2. Codex CLI models, auto-discovered when the host is signed in to the Codex
    CLI (`codex login status`), from the CLI's model cache (`~/.codex`), after
    blacklist filtering. Codex is headless-only: the gateway runs `codex exec`
+   (or, with `CODEX_BRIDGE=1` and client tools, the app-server bridge)
    as a subprocess under the user's sign-in and uses `--json` events.
 3. Kilo free models discovered from Kilo's public `/models` catalog, after
    blacklist filtering. Opaque auto-routers (`kilo-auto/*`, `openrouter/*`) and
@@ -151,6 +152,14 @@ right behind the OpenCode models:
 - `CODEX_ENABLED` (default `true`) enables the auto-detected Codex family; set it to `false` to skip it.
 - `CODEX_COMMAND` overrides the codex binary (default `codex`; the image sets `/usr/local/bin/codex`).
 - `CODEX_HOME` overrides the Codex home directory (default `~/.codex`), used for both the sign-in probe and the model cache.
+- `CODEX_BRIDGE` (default off) enables the Codex app-server bridge for
+  requests that carry client `tools`. Codex then decides which tools to call
+  and the client executes them locally; the bridge only relays the calls.
+  Bridge threads run with `sandbox: "read-only"` and
+  `approvalPolicy: "never"` in a non-project working directory, so the
+  container cannot edit files or run commands. The bridge is a stdio child
+  of the gateway: no new port, service, or secret. Requests without tools
+  still use `codex exec --json`.
 
 Kilo is configured in the same file:
 

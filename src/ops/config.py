@@ -107,6 +107,13 @@ def _env_enabled(environ: Mapping[str, str], name: str) -> bool:
     return configured.strip().lower() not in DISABLED_VALUES
 
 
+def _env_flag(environ: Mapping[str, str], name: str, default: bool = False) -> bool:
+    configured = environ.get(name)
+    if configured is None or not configured.strip():
+        return default
+    return configured.strip().lower() not in DISABLED_VALUES
+
+
 def _provider_slug(model: str) -> str:
     slug = PROVIDER_SLUG_SEPARATOR_PATTERN.sub("-", model.lower()).strip("-")
     return slug or "model"
@@ -209,8 +216,8 @@ def _open_code_providers(
     return [_open_code_provider(base_url, command, model, api_key) for model in models]
 
 
-def _codex_provider(command: str, model: str) -> dict[str, Any]:
-    return {
+def _codex_provider(command: str, model: str, bridge: bool = False) -> dict[str, Any]:
+    provider = {
         "name": f"codex-{_provider_slug(model)}",
         "providerFamily": "codex",
         "providerCooldownSeconds": 300,
@@ -220,6 +227,9 @@ def _codex_provider(command: str, model: str) -> dict[str, Any]:
         "retryStatuses": list(CODEX_RETRY_STATUSES),
         "retryOnNetworkError": True,
     }
+    if bridge:
+        provider["codexBridge"] = True
+    return provider
 
 
 def _codex_providers(
@@ -235,7 +245,8 @@ def _codex_providers(
     except RuntimeError as error:
         print(f"[fallback] skipping Codex models: {error}", flush=True)
         return []
-    return [_codex_provider(command, model) for model in models]
+    bridge = _env_flag(environ, "CODEX_BRIDGE")
+    return [_codex_provider(command, model, bridge) for model in models]
 
 
 def _google_provider(gemini_api_key: str | None) -> dict[str, Any]:
