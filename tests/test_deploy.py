@@ -110,7 +110,6 @@ class DeployTests(unittest.TestCase):
             self.assertEqual((target / "auth.json").read_text(), '{"token":"secret"}')
             self.assertEqual((target / "auth.json").stat().st_mode & 0o777, 0o600)
             self.assertEqual(target.stat().st_mode & 0o777, 0o700)
-
             # Re-running does not clobber a container-refreshed auth.json.
             (target / "auth.json").write_text('{"token":"refreshed"}')
             (source / "auth.json").write_text('{"token":"stale"}')

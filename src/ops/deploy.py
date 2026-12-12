@@ -156,6 +156,24 @@ def _codex_source_home(home_dir: Path) -> Path:
     return home_dir / ".codex"
 
 
+def _without_codex_mcp_config(content: str) -> str:
+    kept: list[str] = []
+    skip_section = False
+    for line in content.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped.strip("[]").strip()
+            skip_section = section == "mcp_servers" or section.startswith(
+                "mcp_servers."
+            )
+        if skip_section:
+            continue
+        if stripped.split("=", 1)[0].strip() == "mcp_servers":
+            continue
+        kept.append(line)
+    return "\n".join(kept).rstrip() + "\n"
+
+
 def ensure_codex_credentials(config_dir: Path | str, home_dir: Path | str) -> None:
     """Copy the workstation's Codex sign-in into the deploy-managed home.
 
@@ -170,11 +188,32 @@ def ensure_codex_credentials(config_dir: Path | str, home_dir: Path | str) -> No
     target.chmod(0o700)
     source = _codex_source_home(home_dir)
     if not source.is_dir():
+        target_config = target / "config.toml"
+        if target_config.is_file():
+            existing = target_config.read_text(encoding="utf-8")
+            cleaned = _without_codex_mcp_config(existing)
+            if cleaned != existing:
+                target_config.write_text(cleaned, encoding="utf-8")
+                target_config.chmod(0o600)
         return
     for name in CODEX_CREDENTIAL_FILES:
         source_file = source / name
         target_file = target / name
         if not source_file.is_file():
+            continue
+        if name == "config.toml":
+            if not target_file.exists():
+                target_file.write_text(
+                    _without_codex_mcp_config(source_file.read_text(encoding="utf-8")),
+                    encoding="utf-8",
+                )
+            else:
+                existing = target_file.read_text(encoding="utf-8")
+                cleaned = _without_codex_mcp_config(existing)
+                if cleaned != existing:
+                    target_file.write_text(cleaned, encoding="utf-8")
+            if target_file.exists():
+                target_file.chmod(0o600)
             continue
         if name == "models_cache.json":
             # Always refresh the cache so discovery reflects the latest list,
@@ -190,6 +229,13 @@ def ensure_codex_credentials(config_dir: Path | str, home_dir: Path | str) -> No
             continue
         shutil.copy2(source_file, target_file)
         target_file.chmod(0o600)
+    target_config = target / "config.toml"
+    if target_config.is_file():
+        existing = target_config.read_text(encoding="utf-8")
+        cleaned = _without_codex_mcp_config(existing)
+        if cleaned != existing:
+            target_config.write_text(cleaned, encoding="utf-8")
+            target_config.chmod(0o600)
 
 
 def _current_env_value(lines: Iterable[str], name: str) -> str | None:
