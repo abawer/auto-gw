@@ -33,7 +33,8 @@ flowchart LR
 
 ## Request flow
 
-The gateway exposes `GET /v1/models` and `POST /v1/chat/completions` on
+The gateway exposes `GET /v1/models`, `POST /v1/chat/completions`, and an
+Anthropic-compatible `POST /v1/messages` (plus `/v1/messages/count_tokens`) on
 `<server-host>:8790`. It advertises only `auto`, then tries providers in order:
 
 1. Each model in the server's `OPENCODE_MODELS`, after model-family blacklist filtering.
@@ -46,6 +47,18 @@ The gateway exposes `GET /v1/models` and `POST /v1/chat/completions` on
    tools-only models are skipped so a filtered weak model cannot be served.
 4. Google Gemini native API.
 5. Freebuff.
+
+Requests that carry client `tools` work on the headless providers through a
+stdio MCP bridge. The gateway starts the CLI with an MCP server that advertises
+the client's tools, returns their calls to the client as OpenAI `tool_calls`
+(or Anthropic `tool_use`), and unblocks the parked CLI call when the client
+sends the `tool` results in its next request. The CLI process stays alive
+between the two requests, so its history is not re-sent. Pi, OpenCode, Claude
+Code, and other OpenAI/Anthropic clients use the same contract. This is the
+only tool path: there is no separate app-server bridge.
+`MCP_BRIDGE_ENDPOINT` overrides the loopback URL the MCP child uses (default
+`http://127.0.0.1:<PORT>`). The `POST /internal/bridge/call` route is
+loopback-only and token-guarded; never expose it through a reverse proxy.
 
 The server blacklist excludes model IDs containing `nemotron`; entries are
 case-insensitive substrings applied to OpenCode model IDs, Codex model slugs,
@@ -127,6 +140,49 @@ The gateway does not authenticate LAN clients. Restrict access to port 8790
 to trusted devices using the host firewall; any reachable client can use the
 configured providers and consume their quotas.
 
+### Claude Code
+
+Claude Code speaks the Anthropic Messages API, so it uses the gateway's
+`/v1/messages` surface instead of the OpenAI one — no second proxy is needed.
+Merge [`claude-settings.json.example`](config/claude-settings.json.example) into
+`~/.claude/settings.json`:
+
+```json
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://<server-host>:8790",
+    "ANTHROPIC_AUTH_TOKEN": "unused",
+    "ANTHROPIC_MODEL": "auto",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "auto",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "auto",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "auto"
+  }
+}
+```
+
+`ANTHROPIC_BASE_URL` takes no `/v1` suffix; the client appends `/v1/messages`.
+The token is a placeholder — Claude Code refuses to start without one, and the
+gateway ignores it. Prefer the dummy value over a real Anthropic token so the
+client never tries to refresh Anthropic credentials while pointed at the
+gateway.
+
+The gateway translates Messages requests into the same chat payloads Pi and
+OpenCode send, so routing, rotation, `GET /stats`, and the cache all behave
+identically. Notes:
+
+- A gateway serving a single model (`GATEWAY_MODELS=auto`) routes every
+  requested Anthropic model name to it, which keeps Claude Code's hardcoded
+  subagent and background model names working. With several gateway models the
+  requested name must match one of them.
+- Responses are buffered before translation, the same as any tool-using client
+  on `/v1/chat/completions` (tool-call repair needs the whole stream). Live
+  token-by-token output is not preserved.
+- Tool-call IDs are passed through unchanged, so the MCP bridge matches parked
+  calls across turns.
+- Claude Code warns that `auto` is an unrecognized model and assumes a 1M-token
+  window. The warning is cosmetic; set `CLAUDE_CODE_MAX_CONTEXT_TOKENS` to size
+  compaction for your providers.
+
 ## Server configuration
 
 Keep actual secrets in protected files under
@@ -151,22 +207,16 @@ right behind the OpenCode models:
 - `CODEX_ENABLED` (default `true`) enables the auto-detected Codex family; set it to `false` to skip it.
 - `CODEX_COMMAND` overrides the codex binary (default `codex`; the image sets `/usr/local/bin/codex`).
 - `CODEX_HOME` overrides the Codex home directory (default `~/.codex`), used for both the sign-in probe and the model cache.
-- Requests that carry client `tools` go through the Codex app-server bridge:
-  Codex then decides which tools to call and the client executes them
-  locally; the bridge only relays the calls.
-  Bridge threads run with `sandbox: "read-only"` and
-  `approvalPolicy: "never"` in a non-project working directory, so the
-  container cannot edit files or run commands. That sandbox is deliberate:
-  the bridge adds developer instructions telling the model to use only the
-  client's dynamic tools (never its built-in file/shell tools, which would
-  run in the container), so edits execute on the client instead of failing
-  against the read-only container workspace. If the model still uses its
-  built-in tools or ends with a read-only refusal and no client tool call,
-  the bridge starts corrective turns naming the client tools instead of
-  relaying the refusal, up to `CODEX_BRIDGE_MAX_RETRIES` (default `3`,
-  `0` disables). The bridge is a stdio child
-  of the gateway: no new port, service, or secret. Requests without tools
-  still use `codex exec --json`.
+- Requests that carry client `tools` go through the MCP bridge by default:
+  Codex decides which tools to call, the client executes them locally, and the
+  bridge only relays the calls. Codex runs with `sandbox: "read-only"` and
+  `approvals_reviewer: "auto_review"` so its built-in tools cannot edit files
+  or run commands in the container. The bridge adds developer instructions
+  telling the model to use only the MCP tools; if the model still uses a
+  built-in tool, the gateway restarts the turn with a corrective instruction,
+  up to `MCP_BRIDGE_MAX_RETRIES` (default `3`, `0` disables). The MCP child
+  is a stdio child of the CLI: no new port, service, or secret. Requests
+  without tools still use `codex exec --json`.
 
 Kilo is configured in the same file:
 
@@ -248,6 +298,20 @@ the whole provider family. Rotation is a no-op when no other candidate is
 available.
 
 The gateway mounts the blacklist read-only.
+
+## How the MCP tool bridge works
+
+The design and failure modes are in
+[`docs/mcp-tool-bridge.md`](docs/mcp-tool-bridge.md). In short: the gateway
+spawns `opencode run` or `codex exec --json` with a per-run stdio MCP server
+(`gwbridge`) that exposes the request's tools. A `tools/call` blocks on the
+loopback-only `POST /internal/bridge/call`; the gateway answers the client
+with `tool_calls` and keeps the CLI process parked. The client's next request
+carries the `tool` results, which unblock the MCP call and let the CLI finish
+its turn. No prompt is re-sent: the CLI owns its history. Parked calls expire
+after 600 seconds, idle sessions after one hour, and the bridge keeps at most
+32 sessions. OpenCode's built-in tools are denied for the bridge agent, and
+Codex gets a corrective retry when it ignores the MCP tools.
 
 ## Tests
 

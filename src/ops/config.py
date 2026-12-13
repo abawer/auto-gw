@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from src.headless.codex.bridge import DEFAULT_MAX_CORRECTIVE_RETRIES
+from src.gateway.tool_bridge import DEFAULT_MAX_CORRECTIVE_RETRIES
 from src.providers.codex import (
     DEFAULT_CODEX_COMMAND,
     codex_home,
@@ -211,8 +211,8 @@ def _open_code_providers(
     return [_open_code_provider(base_url, command, model, api_key) for model in models]
 
 
-def _codex_bridge_max_retries(environ: Mapping[str, str]) -> int:
-    configured = (environ.get("CODEX_BRIDGE_MAX_RETRIES") or "").strip()
+def _mcp_bridge_max_retries(environ: Mapping[str, str]) -> int:
+    configured = (environ.get("MCP_BRIDGE_MAX_RETRIES") or "").strip()
     if not configured:
         return DEFAULT_MAX_CORRECTIVE_RETRIES
     try:
@@ -221,7 +221,7 @@ def _codex_bridge_max_retries(environ: Mapping[str, str]) -> int:
         value = -1
     if not 0 <= value <= MAX_CODEX_BRIDGE_RETRIES:
         raise ValueError(
-            "CODEX_BRIDGE_MAX_RETRIES must be an integer between 0 and "
+            "MCP_BRIDGE_MAX_RETRIES must be an integer between 0 and "
             f"{MAX_CODEX_BRIDGE_RETRIES}"
         )
     return value
@@ -239,8 +239,7 @@ def _codex_provider(
         "model": model,
         "codexHeadless": True,
         "codexCommand": command,
-        "codexBridge": True,
-        "codexBridgeMaxRetries": max_corrective_retries,
+        "mcpBridgeMaxRetries": max_corrective_retries,
         "retryStatuses": list(CODEX_RETRY_STATUSES),
         "retryOnNetworkError": True,
     }
@@ -260,7 +259,7 @@ def _codex_providers(
     except RuntimeError as error:
         print(f"[fallback] skipping Codex models: {error}", flush=True)
         return []
-    retries = _codex_bridge_max_retries(environ)
+    retries = _mcp_bridge_max_retries(environ)
     return [_codex_provider(command, model, retries) for model in models]
 
 

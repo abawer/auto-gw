@@ -15,7 +15,10 @@ to one model, `auto`; the server owns provider routing and credentials.
 | Module | Role |
 | --- | --- |
 | `src/gateway/serve.py`, `src/gateway/fallback_server.py` | Server bootstrap (`ThreadingHTTPServer`) |
-| `src/gateway/gateway_handler.py` | Endpoints: `GET /v1/models`, `POST /v1/chat/completions`, `POST /cooldown` (intentional rotation), `GET /healthz`, `GET /stats` |
+| `src/gateway/gateway_handler.py` | Endpoints: `GET /v1/models`, `POST /v1/chat/completions`, `POST /cooldown` (intentional rotation), `GET /healthz`, `GET /stats`, `POST /internal/bridge/call` (loopback only) |
+| `src/gateway/anthropic_messages.py` | Anthropic surface: `POST /v1/messages`, `/v1/messages/count_tokens`; captures the fallback response and relays the translated body |
+| `src/gateway/anthropic_request.py` | Anthropic Messages request → gateway chat payload (system, tool_use/tool_result, tools, images, thinking) |
+| `src/gateway/anthropic_response.py` | OpenAI response → Anthropic message / SSE events, plus Anthropic-shaped errors |
 | `src/gateway/forwarding.py` | Fallback chain; streamed/chunked response relay |
 | `src/providers/adapter.py` | Upstream provider calls and retry/cooldown policy |
 | `src/ops/config.py` | Env + blacklist validation; provider/model selection (incl. Kilo, Codex) |
@@ -23,8 +26,10 @@ to one model, `auto`; the server owns provider routing and credentials.
 | `src/providers/codex.py` | Codex sign-in probe + model-cache discovery (once at startup) |
 | `src/headless/opencode/runner.py` | Headless `opencode run` backend, used when `OPENCODE_API_KEY` is empty |
 | `src/headless/codex/runner.py` | Headless `codex exec --json` backend (user-signed CLI) |
-| `src/headless/codex/appserver.py` | Codex app-server stdio JSON-RPC transport (per-thread queues, parked tool calls) |
-| `src/headless/codex/bridge.py` | Codex `dynamicTools` bridge: session state machine, tool-call parking, replay |
+| `src/gateway/tool_bridge.py` | MCP bridge registry: CLI session state machine, parked calls, replay, TTLs, reaping |
+| `src/gateway/tool_bridge_handler.py` | `POST /internal/bridge/call` (loopback + per-run token) |
+| `src/headless/mcp_bridge/server.py` | stdio MCP server child: JSON-RPC framing, `tools/list`, blocking `tools/call` |
+| `src/headless/mcp_bridge/config.py` | Per-run OpenCode/Codex MCP config and tool-name sanitisation |
 | `src/headless/runner.py` | Shared headless prompt rendering / error classification |
 | `src/gateway/thought_signatures.py`, `src/gateway/signature_capture.py` | Google `thought_signature` cache per session |
 | `src/gateway/tool_call_repair.py`, `src/gateway/reasoning.py` | Textual tool-call fence repair; `reasoning_effort` floor |
@@ -69,11 +74,26 @@ Fallback order (port `8790`):
   stored decision; parked calls expire and idle sessions are reaped; a
   transport crash fails in-flight work and the next request starts a fresh
   thread; unknown server requests get a JSON-RPC error instead of parking.
+- Client `tools` on headless providers go through the MCP bridge: the CLI
+  runs with a stdio MCP child whose `tools/call` blocks on
+  `POST /internal/bridge/call`; the gateway returns `tool_calls` and keeps the
+  process parked until the client's next request delivers the `tool` results.
+  The CLI owns history (no prompt re-send). Match parked calls by id and fail
+  closed on unknown ids; the route is loopback-only with a per-run token and
+  must never be proxied.
 - Thought signatures flush on new session or mid-session provider fallback,
   with Google's `skip_thought_signature_validator` marker as last resort.
 - The resolved provider is observable: `X-Fallback-Provider` header,
   upstream `model` in the response body, `[gateway] served by …` log line,
   and `GET /stats`.
+- The Anthropic surface (`/v1/messages`) is a translation layer over the same
+  chain, not a second path. It must keep going through `forward()` so routing,
+  rotation, cooldowns, stats, and the signature cache stay shared. Invariants:
+  tool-call IDs are passed through unchanged (the Codex bridge matches parked
+  calls by ID), responses are buffered before translation (tool-call repair
+  already buffers every tool-using stream), a single-model gateway routes any
+  requested Anthropic model name to it while a multi-model gateway rejects
+  unknown names, and errors use the Anthropic `{"type":"error",…}` envelope.
 
 OpenCode backend has two modes: with `OPENCODE_API_KEY` the gateway calls the
 inference API directly; without it, it runs the OpenCode CLI headless.
@@ -84,27 +104,33 @@ cache (`$CODEX_HOME/models_cache.json`, default `~/.codex`) join the fallback
 chain behind the OpenCode models and are served via `codex exec --json`
 (sandbox/approval policy left to the CLI's own config, plus
 `--skip-git-repo-check` because the container cwd is not a git repo).
-`CODEX_ENABLED=false` opts out. Requests that carry client `tools` instead
-go to the Codex app-server bridge: the
-gateway spawns `codex app-server --listen stdio://` as a stdio child (one per
-gateway, no new port or compose service) and answers its `item/tool/call`
-requests with OpenAI `tool_calls`, so the client executes tools locally. Bridge
-threads use `sandbox: "read-only"`, `approvalPolicy: "never"`, a non-project
-cwd, and the existing `CODEX_HOME`. When client dynamic tools are present,
-the bridge adds a developer instruction requiring the model to use only
-those dynamic tools for file or shell work; built-in Codex tools run in
-the container, so they are never used for client-scoped operations. As an
-enforcement backstop, the bridge polices completed turns: if client tools
-exist but the model used built-ins or ended in a read-only refusal with no
-dynamic call, it starts corrective turns naming the client tools (capped
-by `CODEX_BRIDGE_MAX_RETRIES`, default 3) instead of relaying the refusal.
-Requests without tools keep the `codex exec` path. In compose, the deploy-managed
+`CODEX_ENABLED=false` opts out. Requests that carry client `tools` normally
+go through the MCP bridge (see below): `codex exec --json` runs with a stdio
+MCP child exposing the client's tools, so the client executes them locally.
+Codex runs with `sandbox: "read-only"` and `approvals_reviewer: "auto_review"`
+so built-ins cannot touch the container. If the model ignores the MCP tools,
+the gateway restarts the turn with a corrective instruction (capped by
+`MCP_BRIDGE_MAX_RETRIES`, default 3). Requests without tools keep the plain
+`codex exec` path. In compose, the deploy-managed
 `~/.config/model-fallback-gateway/codex-home` is bind-mounted into the
 container at `/root/codex-home` (not `/root/.codex`, which holds the CLI
 install) with `CODEX_HOME=/root/codex-home`; `./cli deploy` seeds it from
 the workstation's sign-in (copy-if-missing). Caveat: embedded auth is a
 cloned ChatGPT refresh-token chain — concurrent refresh by workstation and
 gateway can invalidate the other; re-login + redeploy re-seeds.
+
+## MCP tool bridge (implemented)
+
+Client `tools` on headless providers go through a stdio MCP server spawned per
+CLI run (see [`docs/mcp-tool-bridge.md`](docs/mcp-tool-bridge.md)). Its
+`tools/call` blocks on the loopback-only `POST /internal/bridge/call`; the
+gateway answers the client with `tool_calls` and keeps the CLI process parked.
+The next request's `tool` messages unblock the call and the CLI resumes. The
+CLI owns history, so no prompt is re-sent. The MCP child is a stdio child of
+the CLI inside the gateway container; no third service or port. `codex exec`
+runs with `-c approvals_reviewer="auto_review"`, and Codex keeps the
+corrective-retry backstop when the model ignores the MCP tools. This is the
+only tool path; the old app-server bridge and its tests were deleted.
 
 ## Commands
 
@@ -146,9 +172,11 @@ Running bare (`python3 -m src.gateway.serve`) needs the env config and
   `KILO_API_KEY` (optional; raises the anonymous rate limit).
 - Codex: `CODEX_ENABLED` (default on; auto-detected when the CLI is signed
   in), `CODEX_COMMAND`, `CODEX_HOME` (default `~/.codex`),
-  `CODEX_BRIDGE_MAX_RETRIES` (default `3`, range 0-10; cap on bridge
-  corrective retries when the model ignores client tools). Requests that
-  carry client `tools` go through the Codex app-server bridge.
+  `MCP_BRIDGE_MAX_RETRIES` (default `3`, range 0-10; cap on MCP-bridge
+  corrective retries when the model ignores client tools).
+- MCP bridge: `MCP_BRIDGE_ENDPOINT` (default `http://127.0.0.1:<PORT>`).
+  Parked calls expire after 600 s, idle sessions after 1 h, `MAX_SESSIONS`
+  is 32.
 - The gateway does **not** authenticate LAN clients. Port 8790 must stay
   restricted to trusted devices by host firewall.
 - Free providers may log prompts — never send confidential data through them.

@@ -189,7 +189,7 @@ class ConfigTests(unittest.TestCase):
             )
         self.assertFalse(any(p["name"].startswith("codex-") for p in providers))
 
-    def test_codex_candidates_always_use_the_bridge(self):
+    def test_codex_candidates_carry_corrective_retry_setting(self):
         with (
             mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
             mock.patch("src.ops.config.codex_signed_in", return_value=True),
@@ -200,10 +200,9 @@ class ConfigTests(unittest.TestCase):
         ):
             providers = configured_providers({"models": []}, _environ())
         codex = next(p for p in providers if p["name"] == "codex-gpt-6-luna")
-        self.assertTrue(codex["codexBridge"])
-        self.assertEqual(codex["codexBridgeMaxRetries"], 3)
+        self.assertEqual(codex["mcpBridgeMaxRetries"], 3)
 
-    def test_codex_bridge_max_retries_env_override(self):
+    def test_mcp_bridge_max_retries_env_override(self):
         with (
             mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
             mock.patch("src.ops.config.codex_signed_in", return_value=True),
@@ -213,12 +212,12 @@ class ConfigTests(unittest.TestCase):
             ),
         ):
             providers = configured_providers(
-                {"models": []}, _environ(CODEX_BRIDGE_MAX_RETRIES="5")
+                {"models": []}, _environ(MCP_BRIDGE_MAX_RETRIES="5")
             )
         codex = next(p for p in providers if p["name"] == "codex-gpt-6-luna")
-        self.assertEqual(codex["codexBridgeMaxRetries"], 5)
+        self.assertEqual(codex["mcpBridgeMaxRetries"], 5)
 
-    def test_codex_bridge_max_retries_invalid_env_rejected(self):
+    def test_mcp_bridge_max_retries_invalid_env_rejected(self):
         with (
             mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
             mock.patch("src.ops.config.codex_signed_in", return_value=True),
@@ -229,7 +228,7 @@ class ConfigTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 configured_providers(
-                    {"models": []}, _environ(CODEX_BRIDGE_MAX_RETRIES="many")
+                    {"models": []}, _environ(MCP_BRIDGE_MAX_RETRIES="many")
                 )
 
     def test_codex_discovery_failure_does_not_break_other_providers(self):

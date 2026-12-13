@@ -5,8 +5,15 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 from urllib.parse import urlsplit
 
+from src.gateway.anthropic_messages import serve_count_tokens, serve_messages
+from src.gateway.anthropic_response import send_error as anthropic_error
 from src.gateway.forwarding import forward, read_request_body, send_json
 from src.gateway.gateway_errors import GatewayRequestError
+from src.gateway.tool_bridge_handler import handle_bridge_call
+
+
+def _openai_error(handler: Any, status: int, message: str) -> None:
+    send_json(handler, status, {"error": {"message": message}})
 
 
 class GatewayHandler(BaseHTTPRequestHandler):
@@ -95,6 +102,15 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if path == "/cooldown":
             self._cooldown()
             return
+        if path == "/v1/messages":
+            self._anthropic(serve_messages)
+            return
+        if path == "/v1/messages/count_tokens":
+            self._anthropic(serve_count_tokens)
+            return
+        if path == "/internal/bridge/call":
+            self._bridge_call()
+            return
         if path != "/v1/chat/completions":
             self._not_found()
             return
@@ -103,17 +119,36 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return
         self._forward(payload)
 
-    def _read_payload(self) -> dict[str, Any] | None:
+    def _bridge_call(self) -> None:
+        # Only the stdio MCP child inside this container may park calls; the
+        # route must never be reachable through a reverse proxy or LAN.
+        payload = self._read_payload()
+        if payload is None:
+            return
+        status, result = handle_bridge_call(self.server, payload, self.client_address)
+        send_json(self, status, result)
+
+    def _anthropic(self, serve: Any) -> None:
+        payload = self._read_payload(anthropic=True)
+        if payload is None:
+            return
+        try:
+            serve(self, self.server, payload)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+
+    def _read_payload(self, anthropic: bool = False) -> dict[str, Any] | None:
+        error = anthropic_error if anthropic else _openai_error
         try:
             payload = json.loads(read_request_body(self).decode("utf-8"))
-        except GatewayRequestError as error:
-            send_json(self, error.status, {"error": {"message": str(error)}})
+        except GatewayRequestError as exc:
+            error(self, exc.status, str(exc))
             return None
         except (UnicodeDecodeError, json.JSONDecodeError):
-            send_json(self, 400, {"error": {"message": "Invalid JSON"}})
+            error(self, 400, "Invalid JSON")
             return None
         if not isinstance(payload, dict):
-            send_json(self, 400, {"error": {"message": "Invalid JSON request"}})
+            error(self, 400, "Invalid JSON request")
             return None
         return payload
 

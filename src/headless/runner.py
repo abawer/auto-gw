@@ -1,41 +1,18 @@
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from typing import Any
+
+from src.headless.messages import content_text
 
 DEFAULT_HEADLESS_TIMEOUT_SECONDS = 45.0
 DEFAULT_HEADLESS_BUDGET_SECONDS = 25.0
 DEFAULT_HEADLESS_COOLDOWN_SECONDS = 300.0
 
 
-def _content_chunks(content: Any) -> list[str]:
-    chunks = []
-    for item in content:
-        if (
-            isinstance(item, dict)
-            and item.get("type") == "text"
-            and isinstance(item.get("text"), str)
-        ):
-            chunks.append(item["text"])
-        elif isinstance(item, str):
-            chunks.append(item)
-    return chunks
-
-
-def _content_text(content: Any) -> str:
-    if isinstance(content, str):
-        return content
-    if content is None:
-        return ""
-    if isinstance(content, list):
-        return "\n".join(_content_chunks(content))
-    return json.dumps(content, ensure_ascii=False)
-
-
 def _message_text(message: Mapping[str, Any]) -> str | None:
     role = str(message.get("role") or "user")
-    text = _content_text(message.get("content"))
+    text = content_text(message.get("content"))
     return f"{role.upper()}:\n{text}" if text else None
 
 

@@ -7,6 +7,7 @@ from typing import Any
 
 from src.gateway.gateway_handler import GatewayHandler
 from src.gateway.gateway_stats import GatewayStats, provider_family
+from src.gateway.tool_bridge import ToolBridgeRegistry
 from src.headless.runner import DEFAULT_HEADLESS_BUDGET_SECONDS
 from src.providers.adapter import Provider, ProviderAdapter
 
@@ -35,6 +36,24 @@ class FallbackServer(ThreadingHTTPServer):
         self.models = ["auto"] if models is None else models
         self.stats = GatewayStats(providers=self.providers)
         super().__init__(address, GatewayHandler)
+        self.tool_bridge = self._build_tool_bridge()
+
+    def _build_tool_bridge(self) -> ToolBridgeRegistry | None:
+        if not any(adapter.headless for adapter in self.providers):
+            return None
+        port = self.server_address[1]
+        endpoint = os.environ.get("MCP_BRIDGE_ENDPOINT") or (f"http://127.0.0.1:{port}")
+        registry = ToolBridgeRegistry(endpoint=endpoint)
+        for adapter in self.providers:
+            adapter.tool_bridge = registry
+        print(f"[gateway] MCP tool bridge listening via {endpoint}", flush=True)
+        return registry
+
+    def server_close(self) -> None:
+        bridge = getattr(self, "tool_bridge", None)
+        if bridge is not None:
+            bridge.close()
+        super().server_close()
 
     @staticmethod
     def _validate(providers: list[dict[str, Any]], models: list[str] | None) -> None:

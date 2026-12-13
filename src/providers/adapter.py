@@ -20,10 +20,9 @@ from src.gateway.thought_signatures import (
     has_assistant_history,
     request_session_key,
 )
-from src.headless.codex.bridge import (
+from src.gateway.tool_bridge import (
     DEFAULT_MAX_CORRECTIVE_RETRIES,
-    BridgeError,
-    run_bridge_turn,
+    ToolBridgeError,
 )
 from src.headless.codex.runner import build_command as codex_build_command
 from src.headless.codex.runner import parse_json_output as codex_parse_json_output
@@ -233,8 +232,7 @@ class ProviderAdapter:
         self.opencode_command = self.config.get("opencodeCommand", "opencode")
         self.codex_headless = bool(self.config.get("codexHeadless"))
         self.codex_command = self.config.get("codexCommand", DEFAULT_CODEX_COMMAND)
-        self.codex_bridge = bool(self.config.get("codexBridge"))
-        self.codex_bridge_max_retries = self._bridge_retry_setting()
+        self.bridge_max_retries = self._bridge_retry_setting()
         self.headless_timeout_seconds = self._timeout_setting()
         self.headless_cooldown_seconds = self.provider.cooldown_seconds
 
@@ -250,7 +248,7 @@ class ProviderAdapter:
     def _bridge_retry_setting(self) -> int:
         try:
             value = int(
-                self.config.get("codexBridgeMaxRetries", DEFAULT_MAX_CORRECTIVE_RETRIES)
+                self.config.get("mcpBridgeMaxRetries", DEFAULT_MAX_CORRECTIVE_RETRIES)
             )
         except (TypeError, ValueError):
             return DEFAULT_MAX_CORRECTIVE_RETRIES
@@ -331,8 +329,10 @@ class ProviderAdapter:
             self.signature_cache.flush_session(session_key)
         body, used_cached = self._build_body(payload, session_key)
         if self.headless:
-            if self.codex_bridge and body.get("tools"):
-                return self._execute_bridge(body, session_key, deadline)
+            if body.get("tools"):
+                bridged = self._execute_mcp_bridge(body, session_key, deadline)
+                if bridged is not None:
+                    return bridged
             return self._execute_headless(body, session_key, deadline)
         return self._execute_http(
             body, headers, deadline, session_id, session_key, used_cached
@@ -444,32 +444,36 @@ class ProviderAdapter:
         output = self._run_process(process, attempt_timeout)
         return self._interpret_headless(output, body, session_key)
 
-    def _execute_bridge(
+    def _execute_mcp_bridge(
         self, body: dict[str, Any], session_key: str, deadline: float
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
+        registry = getattr(self, "tool_bridge", None)
+        if registry is None:
+            return None
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return self._headless_give_up(TimeoutError("Fallback request timed out"))
         attempt_timeout = min(remaining, self.headless_timeout_seconds)
         try:
-            decision = run_bridge_turn(
-                str(self.codex_command),
-                str(self.model),
-                session_key,
-                body,
-                time.monotonic() + attempt_timeout,
-                max_corrective_retries=self.codex_bridge_max_retries,
+            decision = registry.turn(
+                cli="codex" if self.codex_headless else "opencode",
+                command=self._headless_command_name,
+                model=str(self.model),
+                body=body,
+                session_key=session_key,
+                deadline=time.monotonic() + attempt_timeout,
+                max_corrective_retries=self.bridge_max_retries,
             )
-        except BridgeError as error:
+        except ToolBridgeError as error:
             return self._bridge_failure(error)
         self.clear_cooldown()
         return self._completion_result(
             decision.text, list(decision.tool_calls), body, session_key
         )
 
-    def _bridge_failure(self, error: BridgeError) -> dict[str, Any]:
+    def _bridge_failure(self, error: Exception) -> dict[str, Any]:
         detail = str(error).replace("\n", " ")[:180]
-        print(f"[fallback] {self.name} codex bridge failed: {detail}", flush=True)
+        print(f"[fallback] {self.name} MCP bridge failed: {detail}", flush=True)
         status = classify_headless_error(str(error))
         if status not in self.retry_statuses:
             status = 502
