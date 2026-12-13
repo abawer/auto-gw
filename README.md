@@ -1,16 +1,18 @@
 # auto-gw
 
-An OpenAI-compatible fallback gateway for Pi and OpenCode. Clients use one
-model, `auto`; the server owns provider routing, credentials, and the configurable
-OpenCode model list. The gateway is implemented in Python.
+A multi-provider fallback gateway for coding agents, including Pi and OpenCode
+(OpenAI-compatible Chat Completions) and Claude Code (Anthropic Messages). Clients
+use one model, `auto`; the server owns provider routing, credentials, and the
+configurable OpenCode model list. The gateway is implemented in Python.
 
 ## System diagram
 
 ```mermaid
 flowchart LR
   subgraph Client
-    PI["Pi agents<br/>model: auto"]
-    OC["OpenCode<br/>model: fallback/auto"]
+    PI["Pi agents<br/>OpenAI-compatible"]
+    OC["OpenCode<br/>OpenAI-compatible"]
+    CC["Claude Code<br/>Anthropic Messages"]
   end
 
   subgraph Server
@@ -23,6 +25,7 @@ flowchart LR
 
   PI -->|"auto"| GW
   OC -->|"fallback/auto"| GW
+  CC -->|"auto"| GW
   BL -. read-only policy .-> GW
   GW -->|"OpenCode model candidates"| ZEN["OpenCode inference API"]
   GW -->|"headless exec"| CODEX["Codex CLI<br/>user-signed"]
@@ -86,7 +89,7 @@ data.
 
 ### Which model served a request?
 
-Pi and OpenCode only show the requested `fallback/auto`. The gateway reports
+OpenAI-compatible clients show the requested `fallback/auto` (or `auto`). The gateway reports
 the resolved provider and upstream model in a few places:
 
 - The response header `X-Fallback-Provider` (for example
@@ -107,8 +110,8 @@ the resolved provider and upstream model in a few places:
 
 ## Deployment layout
 
-- **Client:** Pi and OpenCode each have a thin provider config pointing to the
-  server gateway and expose only `auto`.
+- **Client:** Pi, OpenCode, and Claude Code point to the same gateway through
+  their respective OpenAI-compatible or Anthropic-compatible API surfaces.
 - **Server:** gateway on port `8790`; provider services and credentials stay on
   the server.
 - For OpenCode models, the gateway supports two modes:

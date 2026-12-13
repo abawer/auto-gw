@@ -39,8 +39,9 @@ agent ──POST (with "tool" results)──▶ gateway unblocks the parked call
        CLI continues; gateway waits for the next park or the final text
 ```
 
-Nothing about the *client* contract changes: one OpenAI-compatible endpoint,
-same `tool_calls` / `tool` message shapes, same streaming.
+The bridge preserves each client's API contract: OpenAI-compatible clients use
+`tool_calls` / `tool` messages, while Anthropic-compatible clients use
+`tool_use` / `tool_result`. Both surfaces share the same parked-call bridge.
 
 ## Why not a third container
 
