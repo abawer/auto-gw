@@ -53,9 +53,12 @@ Fallback order (port `8790`):
 - Blacklist (`/config/blacklist.json`, mounted read-only): `models` entries
   are case-insensitive substrings matched against OpenCode, Codex, and Kilo IDs.
 - Retryable upstream errors (quota, payment, unavailable model) continue to
-  the next candidate/provider. On error the gateway itself rotates: the
-  failing candidate is demoted to the back of the queue and the first 2xx
-  responder is promoted to front (by identity, not snapshot index).
+  the next candidate/provider. Freebuff's 403/409 (its upstream channel is
+  blocked or busy) are retryable for that reason: relaying them would end the
+  chain and hand the client a raw 403/409 instead of the next provider. On
+  error the gateway itself rotates: the failing candidate is demoted to the
+  back of the queue and the first 2xx responder is promoted to front (by
+  identity, not snapshot index).
 - `./cli next` (`POST /cooldown`, default scope `model`) durably rotates:
   the successor is promoted to front immediately and the candidate demoted
   by that call is flagged `intentionally_rotated` — skipped until the next

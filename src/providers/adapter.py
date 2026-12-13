@@ -53,7 +53,7 @@ def cooldown_scope(status: int, body: Any = b"", headless: bool = False) -> str 
 
     Quota/rate-limit/auth failures are scoped to the whole provider family:
     on free tiers one model hitting 429 means its siblings will too.
-    Model-missing/bad-model failures stay scoped to that single model.
+    Model-missing/bad-model/conflict failures stay scoped to that single model.
     """
     if isinstance(body, (bytes, bytearray)):
         text = body.decode("utf-8", errors="replace").lower()
@@ -63,7 +63,7 @@ def cooldown_scope(status: int, body: Any = b"", headless: bool = False) -> str 
         return "provider"
     if status in (401, 402, 403):
         return "provider"
-    if status in (400, 404):
+    if status in (400, 404, 409):
         return "model"
     if headless and status >= 500:
         return "provider"

@@ -199,6 +199,62 @@ class FallbackServerTests(GatewayTestCase):
         self.assertTrue(candidates["kilo-m1"].in_cooldown())
         self.assertFalse(candidates["kilo-m2"].in_cooldown())
 
+    def _freebuff_fallthrough(self, status):
+        freebuff_url, freebuff = self.start_upstream(
+            lambda payload: {"status": status, "body": b""}
+        )
+        backup_url, backup = self.start_upstream(
+            lambda payload: {"status": 200, "body": b'{"ok":"backup"}'}
+        )
+        server, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "freebuff",
+                    "providerFamily": "freebuff",
+                    "providerCooldownSeconds": 60,
+                    "baseUrl": freebuff_url + "/v1",
+                    "model": "Solar-Mini-4.5",
+                    "retryStatuses": [403, 409, 429, 502, 503],
+                },
+                {
+                    "name": "backup",
+                    "baseUrl": backup_url + "/v1",
+                    "model": "backup-model",
+                },
+            ]
+        )
+        received, headers, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        candidates = {c.name: c for c in server.provider_snapshot()}
+        return {
+            "status": received,
+            "served_by": headers.get("X-Fallback-Provider"),
+            "body": body,
+            "freebuff_calls": len(freebuff.calls),
+            "backup_calls": len(backup.calls),
+            "freebuff_cooled": candidates["freebuff"].in_cooldown(),
+        }
+
+    def test_freebuff_403_falls_through_instead_of_ending_the_chain(self):
+        result = self._freebuff_fallthrough(403)
+        self.assertEqual(result["status"], 200)
+        self.assertEqual(result["served_by"], "backup")
+        self.assertIn(b"backup", result["body"])
+        self.assertEqual(result["freebuff_calls"], 1)
+        self.assertEqual(result["backup_calls"], 1)
+        self.assertTrue(result["freebuff_cooled"])
+
+    def test_freebuff_409_falls_through_instead_of_ending_the_chain(self):
+        result = self._freebuff_fallthrough(409)
+        self.assertEqual(result["status"], 200)
+        self.assertEqual(result["served_by"], "backup")
+        self.assertEqual(result["freebuff_calls"], 1)
+        self.assertEqual(result["backup_calls"], 1)
+        self.assertTrue(result["freebuff_cooled"])
+
     def test_headless_budget_skips_remaining_headless_models_for_fallback(self):
         with TemporaryDirectory() as directory:
             fake_cli = Path(directory) / "opencode"

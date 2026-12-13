@@ -24,6 +24,10 @@ BLACKLIST_PATH = "/config/blacklist.json"
 DEFAULT_OPEN_CODE_BASE_URL = "https://opencode.ai/inference/openai/v1"
 KILO_RETRY_STATUSES = [400, 401, 402, 403, 404, 429, 500, 502, 503, 504]
 CODEX_RETRY_STATUSES = [400, 401, 402, 403, 404, 429, 502, 503]
+# The free web-backed provider answers 403/409 (empty body) when its upstream
+# channel is blocked or busy; those must fall through instead of ending the
+# chain, so the client never sees its raw 403/409.
+FREEBUFF_RETRY_STATUSES = [400, 401, 402, 403, 404, 408, 409, 429, 500, 502, 503, 504]
 DISABLED_VALUES = {"0", "false", "no", "off"}
 PROVIDER_SLUG_SEPARATOR_PATTERN = re.compile(r"[^a-z0-9]+")
 MAX_CODEX_BRIDGE_RETRIES = 10
@@ -286,7 +290,7 @@ def _freebuff_provider(freebuff_api_key: str | None) -> dict[str, Any]:
         "baseUrl": "http://127.0.0.1:8787/v1",
         "model": "Solar-Mini-4.5",
         "apiKey": freebuff_api_key,
-        "retryStatuses": [404, 429, 502, 503],
+        "retryStatuses": list(FREEBUFF_RETRY_STATUSES),
         "retryOnNetworkError": True,
     }
 

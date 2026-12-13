@@ -150,6 +150,11 @@ class ConfigTests(unittest.TestCase):
             self.assertTrue(provider.get("retryOnNetworkError"))
             self.assertIn(502, provider.get("retryStatuses", []))
             self.assertIn(503, provider.get("retryStatuses", []))
+        freebuff = next(p for p in providers if p["name"] == "freebuff")
+        # The free web-backed provider answers 403/409 when its upstream channel
+        # is blocked or busy; both must fall through to the next candidate.
+        self.assertIn(403, freebuff["retryStatuses"])
+        self.assertIn(409, freebuff["retryStatuses"])
         self.assertEqual(configured_models("auto"), ["auto"])
 
     def test_uses_headless_opencode_mode_when_api_key_is_missing(self):
