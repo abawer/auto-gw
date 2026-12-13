@@ -6,9 +6,10 @@ when behavior changes.
 
 ## Project
 
-`auto-gw` is an OpenAI-compatible fallback gateway (Python 3.12, **stdlib
-only** — no runtime dependencies). Clients (Pi, OpenCode) send every request
-to one model, `auto`; the server owns provider routing and credentials.
+`auto-gw` is a fallback gateway (Python 3.12, **stdlib only** — no runtime
+dependencies) with OpenAI-compatible Chat Completions and Anthropic Messages
+API surfaces. Clients such as Pi, OpenCode, and Claude Code send requests to
+one model, `auto`; the server owns provider routing and credentials.
 
 ## Architecture
 
@@ -226,7 +227,17 @@ Running bare (`python3 -m src.gateway.serve`) needs the env config and
   instead (`unittest.mock.patch` on module attributes, `SimpleNamespace`
   fakes — see `tests/`).
 - Tests mirror modules: `tests/test_<module>.py` (unittest style, helpers in
-  `tests/gateway_support.py`). Add or update tests with any behavior change.
+  `tests/gateway_support.py`). Add or update unit tests with any behavior
+  change; verify with the focused test module and full `python3 -m pytest` suite.
+- End-to-end validation must cover the client/provider matrix through the
+  modified gateway: Pi and OpenCode CLI agents using the OpenAI-compatible
+  surface, and Claude Code CLI using Anthropic Messages; exercise each enabled
+  provider with requests both without tools and with a complete tool-call /
+  tool-result continuation. Include OpenCode API and headless modes separately
+  when enabled, plus Codex, Kilo, Gemini, and Freebuff when configured. Confirm
+  which provider served each case from gateway observability; record unavailable
+  or unconfigured combinations as skipped rather than passed. Keep this matrix
+  current when clients, API surfaces, provider paths, or tool handling change.
 - Update `README.md` when endpoints, env vars, fallback order, or CLI
   commands change; keep this file accurate when architecture changes.
 
