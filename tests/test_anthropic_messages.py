@@ -148,6 +148,32 @@ class AnthropicRequestTests(unittest.TestCase):
             {"role": "tool", "tool_call_id": "call_1", "content": "a.txt"},
         )
 
+    def test_preserves_assistant_thinking_as_reasoning_content(self):
+        body = to_openai_payload(
+            {
+                "model": "auto",
+                "max_tokens": 64,
+                "messages": [
+                    {"role": "user", "content": "quiz me"},
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "thinking",
+                                "thinking": "Correct: D. Hidden hint.",
+                                "signature": "auto-gateway",
+                            },
+                            {"type": "text", "text": "Q1. Pick one?"},
+                        ],
+                    },
+                    {"role": "user", "content": "D"},
+                ],
+            }
+        )
+        assistant = body["messages"][1]
+        self.assertEqual(assistant["content"], "Q1. Pick one?")
+        self.assertEqual(assistant["reasoning_content"], "Correct: D. Hidden hint.")
+
     def test_translates_images_and_thinking(self):
         body = to_openai_payload(
             {
@@ -295,6 +321,88 @@ class AnthropicResponseTests(unittest.TestCase):
         self.assertEqual(message["content"][0]["input"], {"command": "ls"})
         self.assertEqual(message["stop_reason"], "tool_use")
 
+    def test_reasoning_becomes_thinking_block_without_encrypted_leak(self):
+        response = completion("Hello")
+        message = response["choices"][0]["message"]
+        message["reasoning"] = "drafting the greeting"
+        message["reasoning_details"] = [
+            {"type": "reasoning.summary", "summary": "drafting the greeting"},
+            {"type": "reasoning.encrypted", "data": "secret-signed-blob"},
+        ]
+        anthropic = message_from_response(response, "auto")
+        self.assertEqual(anthropic["content"][0]["type"], "thinking")
+        self.assertEqual(anthropic["content"][0]["thinking"], "drafting the greeting")
+        self.assertTrue(anthropic["content"][0]["signature"])
+        self.assertEqual(anthropic["content"][1], {"type": "text", "text": "Hello"})
+        self.assertNotIn("secret-signed-blob", json.dumps(anthropic))
+
+    def test_details_answer_becomes_thinking_block(self):
+        text = (
+            "Q1. Pick renew vs replace?\n\n"
+            "<details><summary>Answer</summary>\n\n"
+            "Correct: D\n\nBecause the description says when to call.</details>\n\n"
+            "Reply answers, or next."
+        )
+        anthropic = message_from_response(completion(text), "auto")
+        kinds = [block["type"] for block in anthropic["content"]]
+        self.assertEqual(kinds, ["text", "thinking", "text"])
+        thinking = anthropic["content"][1]["thinking"]
+        self.assertIn("Correct: D", thinking)
+        self.assertNotIn("<details", thinking)
+        self.assertNotIn("<summary", thinking)
+        self.assertIn("Q1.", anthropic["content"][0]["text"])
+        self.assertIn("Reply answers", anthropic["content"][2]["text"])
+        self.assertNotIn("<details", json.dumps(anthropic["content"][0]))
+
+    def test_streamed_details_split_across_chunks_becomes_thinking(self):
+        body = b"".join(
+            sse_chunks(
+                [
+                    {
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {
+                                    "reasoning_content": "checking the answer",
+                                    "content": "Q? <det",
+                                },
+                            }
+                        ]
+                    },
+                    {
+                        "choices": [
+                            {"index": 0, "delta": {"content": "ails>Correct: B</det"}}
+                        ]
+                    },
+                    {"choices": [{"index": 0, "delta": {"content": "ails> done"}}]},
+                    {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+                ]
+            )
+        )
+        events = events_from_stream(body, "auto")
+        starts = [
+            data["content_block"]
+            for name, data in events
+            if name == "content_block_start"
+        ]
+        self.assertEqual(
+            [block["type"] for block in starts],
+            ["thinking", "text", "thinking", "text"],
+        )
+        deltas = [
+            data["delta"] for name, data in events if name == "content_block_delta"
+        ]
+        thinking_text = "".join(
+            delta["thinking"] for delta in deltas if delta["type"] == "thinking_delta"
+        )
+        self.assertIn("checking the answer", thinking_text)
+        self.assertIn("Correct: B", thinking_text)
+        text_deltas = [
+            delta["text"] for delta in deltas if delta["type"] == "text_delta"
+        ]
+        self.assertEqual(text_deltas, ["Q? ", " done"])
+        self.assertTrue(any(delta["type"] == "signature_delta" for delta in deltas))
+
     def test_upstream_error_message_variants(self):
         self.assertEqual(
             upstream_error_message(b'{"error":{"message":"quota"}}'), "quota"
@@ -379,6 +487,87 @@ class AnthropicMessagesEndpointTests(GatewayTestCase):
         self.assertEqual(sent["model"], "model-a")
         self.assertEqual(sent["messages"][0]["role"], "system")
         self.assertEqual(sent["tools"][0]["function"]["name"], "Bash")
+
+    def test_stream_hides_details_and_reasoning_in_thinking_blocks(self):
+        payloads = [
+            {
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {
+                            "reasoning": "drafting a quiz",
+                            "reasoning_details": [
+                                {
+                                    "type": "reasoning.summary",
+                                    "summary": "drafting a quiz",
+                                },
+                                {
+                                    "type": "reasoning.encrypted",
+                                    "data": "secret-signed-blob",
+                                },
+                            ],
+                            "content": "Q1?",
+                        },
+                    }
+                ]
+            },
+            {
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {
+                            "content": (
+                                "<details><summary>Answer</summary>"
+                                "Correct: B</details>Reply."
+                            )
+                        },
+                    }
+                ]
+            },
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        ]
+
+        def responder(_body):
+            return {
+                "status": 200,
+                "headers": {"Content-Type": "text/event-stream"},
+                "chunks": sse_chunks(payloads),
+            }
+
+        upstream_url, _ = self.start_upstream(responder)
+        _, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "opencode-a",
+                    "baseUrl": upstream_url + "/v1",
+                    "model": "model-a",
+                }
+            ]
+        )
+        status, _, body = self.request(
+            gateway_url, "/v1/messages", {**ANTHROPIC_REQUEST, "stream": True}
+        )
+        self.assertEqual(status, 200)
+        self.assertNotIn(b"<details", body)
+        self.assertNotIn(b"<summary", body)
+        self.assertNotIn(b"secret-signed-blob", body)
+        starts = [
+            data["content_block"]
+            for name, data in parse_sse(body)
+            if name == "content_block_start"
+        ]
+        self.assertEqual(starts[0]["type"], "thinking")
+        deltas = [
+            data["delta"]
+            for name, data in parse_sse(body)
+            if name == "content_block_delta"
+        ]
+        thinking = "".join(
+            delta["thinking"] for delta in deltas if delta["type"] == "thinking_delta"
+        )
+        self.assertIn("drafting a quiz", thinking)
+        self.assertIn("Correct: B", thinking)
+        self.assertEqual(thinking.count("drafting a quiz"), 1)
 
     def test_tool_result_turn_returns_role_tool_message(self):
         def responder(_body):

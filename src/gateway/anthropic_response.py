@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import Mapping
 from typing import Any
@@ -16,6 +17,17 @@ STOP_REASONS = {
     "function_call": "tool_use",
     "content_filter": "end_turn",
 }
+
+# Anthropic thinking blocks carry a signature the client must echo back.
+# This gateway is the server, so a stable placeholder is enough for the
+# round trip; the request translator ignores it.
+THINKING_SIGNATURE = "auto-gateway"
+
+_DETAILS_RE = re.compile(
+    r"<details\b[^>]*>(.*?)</details\s*>", re.IGNORECASE | re.DOTALL
+)
+_DETAILS_OPEN_RE = re.compile(r"<details\b[^>]*>", re.IGNORECASE)
+_SUMMARY_RE = re.compile(r"<summary\b[^>]*>.*?</summary\s*>", re.IGNORECASE | re.DOTALL)
 
 ERROR_TYPES = {
     400: "invalid_request_error",
@@ -217,6 +229,8 @@ def _block_events(index: int, block: Any) -> list[tuple[str, dict[str, Any]]]:
             ),
             ("content_block_stop", {"type": "content_block_stop", "index": index}),
         ]
+    if block.get("type") == "thinking":
+        return _thinking_events(index, block)
     text = str(block.get("text") or "")
     events: list[tuple[str, dict[str, Any]]] = [
         (
@@ -239,6 +253,48 @@ def _block_events(index: int, block: Any) -> list[tuple[str, dict[str, Any]]]:
                 },
             )
         )
+    events.append(
+        ("content_block_stop", {"type": "content_block_stop", "index": index})
+    )
+    return events
+
+
+def _thinking_events(
+    index: int, block: Mapping[str, Any]
+) -> list[tuple[str, dict[str, Any]]]:
+    text = str(block.get("thinking") or "")
+    signature = str(block.get("signature") or THINKING_SIGNATURE)
+    events: list[tuple[str, dict[str, Any]]] = [
+        (
+            "content_block_start",
+            {
+                "type": "content_block_start",
+                "index": index,
+                "content_block": {"type": "thinking", "thinking": ""},
+            },
+        )
+    ]
+    if text:
+        events.append(
+            (
+                "content_block_delta",
+                {
+                    "type": "content_block_delta",
+                    "index": index,
+                    "delta": {"type": "thinking_delta", "thinking": text},
+                },
+            )
+        )
+    events.append(
+        (
+            "content_block_delta",
+            {
+                "type": "content_block_delta",
+                "index": index,
+                "delta": {"type": "signature_delta", "signature": signature},
+            },
+        )
+    )
     events.append(
         ("content_block_stop", {"type": "content_block_stop", "index": index})
     )
@@ -290,14 +346,109 @@ def _as_int(value: Any) -> int:
     return int(value)
 
 
+def _thinking_block(text: str) -> dict[str, Any]:
+    return {"type": "thinking", "thinking": text, "signature": THINKING_SIGNATURE}
+
+
+def _text_block(text: str) -> dict[str, Any]:
+    return {"type": "text", "text": text}
+
+
+def _is_empty_text(block: Mapping[str, Any]) -> bool:
+    return block.get("type") == "text" and not block.get("text")
+
+
+def _reasoning_text(source: Mapping[str, Any]) -> str:
+    """Plaintext reasoning from an OpenAI delta/message, deduplicated.
+
+    Providers such as Kilo send the same summary twice: once in
+    ``reasoning`` and again in ``reasoning_details``. Prefer the structured
+    details and ignore encrypted entries, which must never surface.
+    """
+    summaries = []
+    details = source.get("reasoning_details")
+    for item in details if isinstance(details, list) else []:
+        if not isinstance(item, Mapping) or item.get("type") == "reasoning.encrypted":
+            continue
+        for field in ("summary", "text"):
+            value = item.get(field)
+            if isinstance(value, str) and value:
+                summaries.append(value)
+                break
+    if summaries:
+        return "".join(summaries)
+    for field in ("reasoning_content", "reasoning"):
+        value = source.get(field)
+        if isinstance(value, str) and value:
+            return value
+    return ""
+
+
+def _strip_summary(inner: str) -> str:
+    return _SUMMARY_RE.sub("", inner).strip()
+
+
+def _split_details(text: str) -> list[dict[str, Any]]:
+    """Split text on collapsible ``<details>`` spans into text/thinking blocks.
+
+    Terminal clients (Claude Code) cannot render collapsible HTML, so hidden
+    answer/hint sections would otherwise show as raw tags with the answer
+    spoiled. Anthropic thinking blocks are the native hidden channel there.
+    An unclosed ``<details>`` (truncated reply) hides the remainder too.
+    """
+    blocks: list[dict[str, Any]] = []
+    position = 0
+    for match in _DETAILS_RE.finditer(text):
+        if match.start() > position:
+            blocks.append(_text_block(text[position : match.start()]))
+        inner = _strip_summary(match.group(1))
+        if inner:
+            blocks.append(_thinking_block(inner))
+        position = match.end()
+    tail = text[position:]
+    opening = _DETAILS_OPEN_RE.search(tail)
+    if opening is None:
+        if tail:
+            blocks.append(_text_block(tail))
+        return blocks
+    if opening.start() > 0:
+        blocks.append(_text_block(tail[: opening.start()]))
+    inner = _strip_summary(tail[opening.end() :])
+    if inner:
+        blocks.append(_thinking_block(inner))
+    return blocks
+
+
+def _merge_adjacent(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = []
+    for block in blocks:
+        if (
+            merged
+            and block.get("type") in ("text", "thinking")
+            and merged[-1].get("type") == block["type"]
+        ):
+            field = "text" if block["type"] == "text" else "thinking"
+            merged[-1][field] = str(merged[-1].get(field) or "") + str(
+                block.get(field) or ""
+            )
+        else:
+            merged.append(dict(block))
+    return merged
+
+
 class _Translator:
-    """Accumulate OpenAI deltas into both Anthropic events and a message."""
+    """Accumulate OpenAI deltas into an Anthropic message.
+
+    Blocks are buffered raw (text may still carry ``<details>`` spans) and
+    split into text/thinking blocks only at finalization, so streamed
+    chunks can be classified regardless of where chunk boundaries fall.
+    Events are synthesized from that final message.
+    """
 
     def __init__(self, model: str) -> None:
         self.model = model
         self.identifier = f"msg_{uuid.uuid4().hex}"
         self.blocks: list[dict[str, Any]] = []
-        self.emitted: list[tuple[str, dict[str, Any]]] = []
         self.arguments: dict[int, str] = {}
         self.tool_blocks: dict[int, int] = {}
         self.stop_reason: str | None = None
@@ -314,7 +465,8 @@ class _Translator:
             return
         delta = choice.get("delta")
         if isinstance(delta, Mapping):
-            self._text(delta.get("content"))
+            self._thinking(_reasoning_text(delta))
+            self._content(delta.get("content"))
             calls = delta.get("tool_calls")
             for call in calls if isinstance(calls, list) else []:
                 if isinstance(call, Mapping):
@@ -327,9 +479,12 @@ class _Translator:
             self.stop_reason = finish
 
     def message(self) -> dict[str, Any]:
-        content = [
-            self._final_block(index, block) for index, block in enumerate(self.blocks)
-        ]
+        final: list[dict[str, Any]] = []
+        for index, block in enumerate(self.blocks):
+            final.extend(self._final_blocks(index, block))
+        content = _merge_adjacent(
+            [block for block in final if not _is_empty_text(block)]
+        )
         if not content:
             content = [{"type": "text", "text": ""}]
         return {
@@ -344,40 +499,22 @@ class _Translator:
         }
 
     def events(self) -> list[tuple[str, dict[str, Any]]]:
-        if not self.blocks:
-            self._open({"type": "text", "text": ""})
-        self._close()
-        head = (
-            "message_start",
-            {
-                "type": "message_start",
-                "message": {
-                    "id": self.identifier,
-                    "type": "message",
-                    "role": "assistant",
-                    "model": self.model,
-                    "content": [],
-                    "stop_reason": None,
-                    "stop_sequence": None,
-                    "usage": {
-                        "input_tokens": self.usage["input_tokens"],
-                        "output_tokens": 0,
-                    },
-                },
-            },
-        )
-        tail = [
-            (
-                "message_delta",
-                {
-                    "type": "message_delta",
-                    "delta": {"stop_reason": self._stop(), "stop_sequence": None},
-                    "usage": {"output_tokens": self.usage["output_tokens"]},
-                },
-            ),
-            ("message_stop", {"type": "message_stop"}),
-        ]
-        return [head, *self.emitted, *tail]
+        return events_from_message(self.message())
+
+    def _content(self, content: Any) -> None:
+        if isinstance(content, str):
+            self._text(content)
+            return
+        for part in content if isinstance(content, list) else []:
+            if not isinstance(part, Mapping):
+                continue
+            kind = part.get("type")
+            if kind == "text":
+                self._text(part.get("text"))
+            elif kind in ("thinking", "reasoning"):
+                self._thinking(
+                    part.get("thinking") or part.get("text") or part.get("reasoning")
+                )
 
     def _text(self, text: Any) -> None:
         if not isinstance(text, str) or not text:
@@ -386,7 +523,17 @@ class _Translator:
             self._close()
             self._open({"type": "text", "text": ""})
         self.blocks[self.open_index]["text"] += text
-        self._delta({"type": "text_delta", "text": text})
+
+    def _thinking(self, text: Any) -> None:
+        if not isinstance(text, str) or not text:
+            return
+        if (
+            self.open_index is None
+            or self.blocks[self.open_index]["type"] != "thinking"
+        ):
+            self._close()
+            self._open(_thinking_block(""))
+        self.blocks[self.open_index]["thinking"] += text
 
     def _tool(self, call: Mapping[str, Any]) -> None:
         function = call.get("function")
@@ -411,62 +558,23 @@ class _Translator:
         arguments = function.get("arguments")
         if isinstance(arguments, str) and arguments:
             self.arguments[index] = self.arguments.get(index, "") + arguments
-            self.emitted.append(
-                (
-                    "content_block_delta",
-                    {
-                        "type": "content_block_delta",
-                        "index": index,
-                        "delta": {
-                            "type": "input_json_delta",
-                            "partial_json": arguments,
-                        },
-                    },
-                )
-            )
 
     def _open(self, block: dict[str, Any]) -> None:
         self.open_index = len(self.blocks)
         self.blocks.append(block)
-        self.emitted.append(
-            (
-                "content_block_start",
-                {
-                    "type": "content_block_start",
-                    "index": self.open_index,
-                    "content_block": dict(block),
-                },
-            )
-        )
 
     def _close(self) -> None:
-        if self.open_index is None:
-            return
-        self.emitted.append(
-            (
-                "content_block_stop",
-                {"type": "content_block_stop", "index": self.open_index},
-            )
-        )
         self.open_index = None
 
-    def _delta(self, delta: dict[str, Any]) -> None:
-        self.emitted.append(
-            (
-                "content_block_delta",
-                {
-                    "type": "content_block_delta",
-                    "index": self.open_index,
-                    "delta": delta,
-                },
-            )
-        )
-
-    def _final_block(self, index: int, block: dict[str, Any]) -> dict[str, Any]:
+    def _final_blocks(self, index: int, block: dict[str, Any]) -> list[dict[str, Any]]:
+        if block.get("type") == "text":
+            return _split_details(str(block.get("text") or ""))
         final = dict(block)
         if final.get("type") == "tool_use":
             final["input"] = _tool_input(self.arguments.get(index, ""))
-        return final
+        if final.get("type") == "thinking" and not final.get("thinking"):
+            return []
+        return [final]
 
     def _stop(self) -> str:
         if self.stop_reason in STOP_REASONS:

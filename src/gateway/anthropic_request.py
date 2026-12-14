@@ -96,12 +96,23 @@ def _assistant(content: Any) -> dict[str, Any] | None:
     texts = [_text_part(block) for block in blocks if block.get("type") == "text"]
     calls = [_call(block) for block in blocks if block.get("type") == "tool_use"]
     calls = [call for call in calls if call is not None]
-    if not any(texts) and not calls:
+    # Preserve thinking (the gateway's hidden-hint channel, e.g. collapsed
+    # <details> answers) as reasoning_content so the next turn still sees
+    # what it hid. The Anthropic signature is ours, so it is dropped.
+    thinkings = [
+        str(block.get("thinking") or "")
+        for block in blocks
+        if block.get("type") == "thinking"
+    ]
+    thinkings = [text for text in thinkings if text]
+    if not any(texts) and not calls and not thinkings:
         return None
     message: dict[str, Any] = {
         "role": "assistant",
         "content": "\n\n".join(text for text in texts if text),
     }
+    if thinkings:
+        message["reasoning_content"] = "\n\n".join(thinkings)
     if calls:
         message["tool_calls"] = calls
     return message
