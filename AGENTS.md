@@ -22,15 +22,17 @@ one model, `auto`; the server owns provider routing and credentials.
 | `src/gateway/anthropic_response.py` | OpenAI response → Anthropic message / SSE events, plus Anthropic-shaped errors |
 | `src/gateway/forwarding.py` | Fallback chain; streamed/chunked response relay |
 | `src/providers/adapter.py` | Upstream provider calls and retry/cooldown policy |
-| `src/ops/config.py` | Env + blacklist validation; provider/model selection (incl. Kilo, Codex) |
+| `src/ops/config.py` | Env + blacklist validation; provider/model selection (OpenCode, Codex, FreePi, Kilo, Gemini, Freebuff) |
 | `src/providers/kilo.py` | Kilo free-model discovery (fetched once at startup) |
 | `src/providers/codex.py` | Codex sign-in probe + model-cache discovery (once at startup) |
 | `src/headless/opencode/runner.py` | Headless `opencode run` backend, used when `OPENCODE_API_KEY` is empty |
 | `src/headless/codex/runner.py` | Headless `codex exec --json` backend (user-signed CLI) |
-| `src/gateway/tool_bridge.py` | MCP bridge registry: CLI session state machine, parked calls, replay, TTLs, reaping |
+| `src/headless/freepi/runner.py`, `register-provider.js` | Headless `pi --print --mode json --no-session` backend + free-pi provider registration extension |
+| `src/gateway/tool_bridge.py` | MCP bridge registry: CLI session state machine (OpenCode/Codex/Pi), parked calls, replay, TTLs, reaping |
 | `src/gateway/tool_bridge_handler.py` | `POST /internal/bridge/call` (loopback + per-run token) |
 | `src/headless/mcp_bridge/server.py` | stdio MCP server child: JSON-RPC framing, `tools/list`, blocking `tools/call` |
-| `src/headless/mcp_bridge/config.py` | Per-run OpenCode/Codex MCP config and tool-name sanitisation |
+| `src/headless/mcp_bridge/config.py` | Per-run OpenCode/Codex/Pi MCP config and tool-name sanitisation |
+| `src/headless/messages.py` | Request/tool-result digests and matching tool results to parked calls |
 | `src/headless/runner.py` | Shared headless prompt rendering / error classification |
 | `src/gateway/thought_signatures.py`, `src/gateway/signature_capture.py` | Google `thought_signature` cache per session |
 | `src/gateway/tool_call_repair.py`, `src/gateway/reasoning.py` | Textual tool-call fence repair; `reasoning_effort` floor |
@@ -42,16 +44,21 @@ one model, `auto`; the server owns provider routing and credentials.
 
 Fallback order (port `8790`):
 
-1. `OPENCODE_MODELS`, after blacklist filtering
+1. `OPENCODE_MODELS`, after blacklist filtering (API-key mode when
+   `OPENCODE_API_KEY` is set, otherwise headless OpenCode CLI)
 2. Codex CLI models (headless; auto-discovered from the signed-in host CLI's
    model cache), after blacklist filtering
-3. Kilo free models (skip opaque routers `kilo-auto/*`, `openrouter/*` and
+3. FreePi free models (headless; discovered from the signed-in free-pi agent
+   dir `/client-version` catalog or pinned in `FREEPI_MODELS`), after blacklist
+   filtering
+4. Kilo free models (skip opaque routers `kilo-auto/*`, `openrouter/*` and
    tools-only models), after blacklist filtering
-4. Google Gemini native API
-5. Freebuff (`:8787`)
+5. Google Gemini native API (when `GEMINI_API_KEY` is configured)
+6. Freebuff (`:8787`, when `FREEBUFF_API_KEY` is configured)
 
 - Blacklist (`/config/blacklist.json`, mounted read-only): `models` entries
-  are case-insensitive substrings matched against OpenCode, Codex, and Kilo IDs.
+  are case-insensitive substrings matched against OpenCode, Codex, FreePi, and
+  Kilo IDs.
 - Retryable upstream errors (quota, payment, unavailable model) continue to
   the next candidate/provider. Freebuff's 403/409 (its upstream channel is
   blocked or busy) are retryable for that reason: relaying them would end the
@@ -71,20 +78,24 @@ Fallback order (port `8790`):
   active ones. Transient failure cooldowns do not block `next`: it walks the
   queue order. Repeated `next` walks the list; no successor means no-op.
 - `reasoning_effort` is floored at `medium`; higher client values are kept.
-- Codex bridge invariants: the Codex thread owns history after seeding, so a
-  changed client history prefix resets the thread; parked calls return
-  `tool_calls` immediately and are answered by the next request's `tool`
-  messages; parallel calls are batched; identical retried POSTs replay the
-  stored decision; parked calls expire and idle sessions are reaped; a
-  transport crash fails in-flight work and the next request starts a fresh
-  thread; unknown server requests get a JSON-RPC error instead of parking.
+- MCP bridge invariants (headless providers — OpenCode CLI, Codex CLI, Pi):
+  the CLI owns history after seeding, so a changed client history prefix or
+  tools list resets the session; parked calls return `tool_calls` /
+  `tool_use` immediately and are answered by the next request's tool results;
+  parallel calls are batched; identical retried POSTs replay the stored
+  decision; parked calls expire and idle sessions are reaped; a transport
+  crash/dead session fails in-flight work and the next request starts fresh;
+  unknown/missing tool result ids fail closed; unknown MCP methods return an
+  empty result instead of parking. Codex keeps the corrective retry when the
+  model ignores MCP tools (capped by `MCP_BRIDGE_MAX_RETRIES`).
 - Client `tools` on headless providers go through the MCP bridge: the CLI
   runs with a stdio MCP child whose `tools/call` blocks on
   `POST /internal/bridge/call`; the gateway returns `tool_calls` and keeps the
   process parked until the client's next request delivers the `tool` results.
   The CLI owns history (no prompt re-send). Match parked calls by id and fail
   closed on unknown ids; the route is loopback-only with a per-run token and
-  must never be proxied.
+  must never be proxied. HTTP-API providers (OpenCode API mode, Kilo, Gemini,
+  Freebuff) use native upstream tool calling instead.
 - Thought signatures flush on new session or mid-session provider fallback,
   with Google's `skip_thought_signature_validator` marker as last resort.
 - The resolved provider is observable: `X-Fallback-Provider` header,
@@ -93,7 +104,7 @@ Fallback order (port `8790`):
 - The Anthropic surface (`/v1/messages`) is a translation layer over the same
   chain, not a second path. It must keep going through `forward()` so routing,
   rotation, cooldowns, stats, and the signature cache stay shared. Invariants:
-  tool-call IDs are passed through unchanged (the Codex bridge matches parked
+  tool-call IDs are passed through unchanged (the MCP bridge matches parked
   calls by ID), responses are buffered before translation (tool-call repair
   already buffers every tool-using stream), a single-model gateway routes any
   requested Anthropic model name to it while a multi-model gateway rejects
@@ -101,6 +112,8 @@ Fallback order (port `8790`):
 
 OpenCode backend has two modes: with `OPENCODE_API_KEY` the gateway calls the
 inference API directly; without it, it runs the OpenCode CLI headless.
+Tool-bearing headless OpenCode requests use the MCP bridge with a per-run
+config that denies built-in tools via top-level permissions.
 
 Codex is headless-only and sign-in based: at startup the gateway probes
 `codex login status`; when signed in, the visible models from the CLI's model
@@ -123,18 +136,35 @@ the workstation's sign-in (copy-if-missing). Caveat: embedded auth is a
 cloned ChatGPT refresh-token chain — concurrent refresh by workstation and
 gateway can invalidate the other; re-login + redeploy re-seeds.
 
+FreePi is headless-only and sign-in based: at startup `src/ops/config.py`
+reads the free-pi `credentials.json` token from `FREEPI_AGENT_DIR` (default
+`PI_CODING_AGENT_DIR` or `~/.free-pi/agent`), discovers free models from the
+free-pi `/client-version` catalog (or uses explicit `FREEPI_MODELS`
+`provider:model` entries), and serves them via `pi --print --mode json
+--no-session` with `src/headless/freepi/register-provider.js`. `FREEPI_ENABLED=false`
+opts out. `./cli deploy` seeds `~/.config/model-fallback-gateway/freepi-agent`
+from the workstation sign-in (copy-if-missing), pins discovered models into
+`FREEPI_MODELS` in `gateway.env` when empty, and compose bind-mounts it at
+`/root/freepi-agent` (`PI_CODING_AGENT_DIR=/root/freepi-agent`). Requests with
+client `tools` use the MCP bridge: a per-run agent dir links/copies auth files
+and holds a generated `mcp.json`, and `pi` runs with `--no-builtin-tools` plus
+the provider extension. Requests without tools use the plain headless path.
+
 ## MCP tool bridge (implemented)
 
-Client `tools` on headless providers go through a stdio MCP server spawned per
-CLI run (see [`docs/mcp-tool-bridge.md`](docs/mcp-tool-bridge.md)). Its
-`tools/call` blocks on the loopback-only `POST /internal/bridge/call`; the
-gateway answers the client with `tool_calls` and keeps the CLI process parked.
-The next request's `tool` messages unblock the call and the CLI resumes. The
-CLI owns history, so no prompt is re-sent. The MCP child is a stdio child of
-the CLI inside the gateway container; no third service or port. `codex exec`
-runs with `-c approvals_reviewer="auto_review"`, and Codex keeps the
+Client `tools` on headless providers (OpenCode CLI, Codex CLI, free-pi `pi`) go
+through a stdio MCP server spawned per CLI run (see
+[`docs/mcp-tool-bridge.md`](docs/mcp-tool-bridge.md)). Its `tools/call` blocks
+on the loopback-only `POST /internal/bridge/call`; the gateway answers the
+client with `tool_calls` / `tool_use` and keeps the CLI process parked. The
+next request's tool results unblock the call and the CLI resumes. The CLI owns
+history, so no prompt is re-sent. The MCP child is a stdio child of the CLI
+inside the gateway container; no third service or port. OpenCode built-ins are
+denied via per-run permissions, Pi runs with `--no-builtin-tools`, and
+`codex exec` runs with `-c approvals_reviewer="auto_review"` plus the
 corrective-retry backstop when the model ignores the MCP tools. This is the
-only tool path; the old app-server bridge and its tests were deleted.
+only tool path on headless providers; HTTP-API providers use native upstream
+tool calling. The old app-server bridge and its tests were deleted.
 
 ## Commands
 
@@ -152,15 +182,17 @@ pre-commit run --all-files               # same checks as the commit hook
 ./cli check    # compose state/health + gateway reachability
 ./cli logs     # gateway logs (-f follow, -a all services)
 ./cli stats    # per-proxy/model usage from GET /stats
+./cli next     # rotate away from the current model to the next candidate
 ./cli purge    # remove stack + install-folder configs (interactive)
 ```
 
 A pre-commit hook (`.pre-commit-config.yaml`) runs Ruff at commit time and
 aborts the commit if anything needs fixing — re-`git add` the formatted
-files and commit again. It also runs the full test suite (`pytest`) on
-every commit and aborts if any test fails (~30s; requires
-`pip install -r requirements-dev.txt`). Install it once per clone with
-`pre-commit install`. Run format + lint + tests before finishing any change.
+files and commit again. It also runs the full test suite (`pytest`) and
+aborts if any test fails (~30s; requires `pip install -r requirements-dev.txt`);
+docs-only changes (Markdown files and `docs/`) skip the test hook. Install it
+once per clone with `pre-commit install`. Run format + lint + tests before
+finishing any code change.
 
 Running bare (`python3 -m src.gateway.serve`) needs the env config and
 `/config/blacklist.json`; the container/CLI path is the realistic way to run.
@@ -168,19 +200,26 @@ Running bare (`python3 -m src.gateway.serve`) needs the env config and
 ## Config and secrets
 
 - Real secrets live only in `~/.config/model-fallback-gateway/`
-  (`gateway.env`, `freebuff.env`, `blacklist.json`). Templates are in
+  (`gateway.env`, `freebuff.env`, `blacklist.json`, plus the deploy-managed
+  `codex-home/` and `freepi-agent/` sign-in directories). Templates are in
   [`config/`](config/) (`*.env.example`, `blacklist.json.example`,
-  `opencode.json.example`, `pi-*.json.example`).
+  `opencode.json.example`, `claude-settings.json.example`, `pi-*.json.example`).
 - Never commit or print real API keys, passwords, or cookies.
 - Kilo: `KILO_ENABLED`, `KILO_MODELS` (empty/`auto` = catalog discovery),
   `KILO_API_KEY` (optional; raises the anonymous rate limit).
 - Codex: `CODEX_ENABLED` (default on; auto-detected when the CLI is signed
   in), `CODEX_COMMAND`, `CODEX_HOME` (default `~/.codex`),
-  `MCP_BRIDGE_MAX_RETRIES` (default `3`, range 0-10; cap on MCP-bridge
+  `MCP_BRIDGE_MAX_RETRIES` (default `3`, range 0-10; cap on Codex MCP-bridge
   corrective retries when the model ignores client tools).
+- FreePi: `FREEPI_ENABLED` (default on; requires an agent dir/sign-in),
+  `FREEPI_COMMAND` (default `pi`), `FREEPI_AGENT_DIR` (default
+  `PI_CODING_AGENT_DIR` or `~/.free-pi/agent`), `FREEPI_MODELS` (optional
+  comma-separated `provider:model` pins; empty = `/client-version` catalog
+  discovery), `FREEPI_BASE_URL` (catalog/API base override).
 - MCP bridge: `MCP_BRIDGE_ENDPOINT` (default `http://127.0.0.1:<PORT>`).
   Parked calls expire after 600 s, idle sessions after 1 h, `MAX_SESSIONS`
-  is 32.
+  is 32. The stdio child is spawned per CLI run with a per-run token and
+  tools file; the internal route is loopback-only.
 - The gateway does **not** authenticate LAN clients. Port 8790 must stay
   restricted to trusted devices by host firewall.
 - Free providers may log prompts — never send confidential data through them.
@@ -194,6 +233,9 @@ Running bare (`python3 -m src.gateway.serve`) needs the env config and
   Its on-host config/data dirs are left untouched by deploy.
   Freebuff is built from the pinned upstream in `freebuff/` with
   `sse-empty-lines.patch` applied — don't edit that patch casually.
+- The gateway image installs the OpenCode, Codex, free-pi, and Pi CLIs and
+  bind-mounts `blacklist.json` (read-only), `codex-home`, and `freepi-agent`;
+  `CODEX_HOME=/root/codex-home` and `PI_CODING_AGENT_DIR=/root/freepi-agent`.
 - Volumes are declared `external: true` on purpose so
   `docker compose down -v` cannot destroy data. Don't remove that.
 - The gateway image (`Dockerfile`) copies only `src/`; dev dependencies
@@ -237,7 +279,8 @@ Running bare (`python3 -m src.gateway.serve`) needs the env config and
   surface, and Claude Code CLI using Anthropic Messages; exercise each enabled
   provider with requests both without tools and with a complete tool-call /
   tool-result continuation. Include OpenCode API and headless modes separately
-  when enabled, plus Codex, Kilo, Gemini, and Freebuff when configured. Confirm
+  when enabled, plus Codex, FreePi, Kilo, Gemini, and Freebuff when configured.
+  Confirm
   which provider served each case from gateway observability; record unavailable
   or unconfigured combinations as skipped rather than passed. Keep this matrix
   current when clients, API surfaces, provider paths, or tool handling change.

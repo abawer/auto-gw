@@ -9,29 +9,50 @@ configurable OpenCode model list. The gateway is implemented in Python.
 
 ```mermaid
 flowchart LR
-  subgraph Client
+  subgraph Clients["Clients"]
     PI["Pi agents<br/>OpenAI-compatible"]
     OC["OpenCode<br/>OpenAI-compatible"]
     CC["Claude Code<br/>Anthropic Messages"]
   end
 
-  subgraph Server
-    GW["Fallback Gateway :8790<br/>model list and routing"]
-    BL["blacklist.json<br/>models: nemotron"]
+  subgraph Server["Gateway container :8790"]
+    GW["Fallback gateway<br/>/v1/chat/completions + /v1/messages<br/>routing, rotation, cooldowns, stats"]
+    BL["blacklist.json<br/>read-only model filter"]
+    BRIDGE["MCP tool bridge<br/>POST /internal/bridge/call<br/>loopback only"]
+  end
+
+  subgraph Providers["Provider chain (fallback order)"]
+    OCAPI["OpenCode inference API<br/>API-key mode"]
+    OCCLI["OpenCode CLI<br/>headless"]
+    CODEX["Codex CLI<br/>headless, user-signed"]
+    FREEPI["free-pi CLI<br/>headless, user-signed"]
+    KILO["Kilo free models<br/>keyless catalog"]
     GEM["Gemini native API"]
     FREE["Freebuff :8787"]
-    KILO["Kilo free models<br/>keyless"]
+  end
+
+  subgraph Tooling["Tool execution on headless providers"]
+    MCP["stdio MCP child 'gwbridge'<br/>tools = this request's tools"]
+    CLIENTTOOLS["Client executes tools<br/>on its own machine"]
   end
 
   PI -->|"auto"| GW
   OC -->|"fallback/auto"| GW
   CC -->|"auto"| GW
-  BL -. read-only policy .-> GW
-  GW -->|"OpenCode model candidates"| ZEN["OpenCode inference API"]
-  GW -->|"headless exec"| CODEX["Codex CLI<br/>user-signed"]
-  GW -->|"fallback"| KILO
-  GW -->|"fallback"| GEM
+  BL -.->|"model filters"| GW
+  GW --> OCAPI
+  GW --> OCCLI
+  GW --> CODEX
+  GW --> FREEPI
+  GW --> KILO
+  GW --> GEM
   GW --> FREE
+  OCCLI -.->|"tools present"| MCP
+  CODEX -.->|"tools present"| MCP
+  FREEPI -.->|"tools present"| MCP
+  MCP -->|"tools/call blocks"| BRIDGE
+  GW -.->|"returns tool_calls / tool_use"| CLIENTTOOLS
+  CLIENTTOOLS -.->|"next request carries tool results"| GW
 ```
 
 ## Request flow
@@ -59,21 +80,24 @@ Anthropic-compatible `POST /v1/messages` (plus `/v1/messages/count_tokens`) on
 5. Google Gemini native API.
 6. Freebuff.
 
-Requests that carry client `tools` work on the headless providers through a
-stdio MCP bridge. The gateway starts the CLI with an MCP server that advertises
-the client's tools, returns their calls to the client as OpenAI `tool_calls`
-(or Anthropic `tool_use`), and unblocks the parked CLI call when the client
-sends the `tool` results in its next request. The CLI process stays alive
-between the two requests, so its history is not re-sent. Pi, OpenCode, Claude
-Code, and other OpenAI/Anthropic clients use the same contract. This is the
-only tool path: there is no separate app-server bridge.
+Requests that carry client `tools` work on the headless providers (OpenCode
+CLI, Codex CLI, and free-pi `pi`) through a stdio MCP bridge. The gateway
+starts the CLI with an MCP server that advertises the client's tools, returns
+their calls to the client as OpenAI `tool_calls` (or Anthropic `tool_use`),
+and unblocks the parked CLI call when the client sends the `tool` results in
+its next request. The CLI process stays alive between the two requests, so its
+history is not re-sent. Pi, OpenCode, Claude Code, and other OpenAI/Anthropic
+clients use the same contract. HTTP-API providers (OpenCode API mode, Kilo,
+Gemini, Freebuff) use their native tool-calling path instead. This is the only
+tool path on headless providers: there is no separate app-server bridge.
 `MCP_BRIDGE_ENDPOINT` overrides the loopback URL the MCP child uses (default
 `http://127.0.0.1:<PORT>`). The `POST /internal/bridge/call` route is
 loopback-only and token-guarded; never expose it through a reverse proxy.
 
 The server blacklist excludes model IDs containing `nemotron`; entries are
 case-insensitive substrings applied to OpenCode model IDs, Codex model slugs,
-and Kilo catalog IDs, so entries like `nvidia/nemotron` or `lfm-3-1.7b` also work. OpenCode quota,
+free-pi model IDs, and Kilo catalog IDs, so entries like `nvidia/nemotron` or
+`lfm-3-1.7b` also work. OpenCode quota,
 unavailable-model, and payment errors are retryable, so the gateway continues
 to the next candidate/provider. On a retryable error the gateway itself
 rotates: the failing candidate is demoted to the back of the queue and the
@@ -127,6 +151,7 @@ the resolved provider and upstream model in a few places:
   - **API-key mode:** set `OPENCODE_API_KEY` and the gateway calls the OpenCode inference API directly (for paid/Go/credits external-API use).
 - For Codex models, the gateway is headless-only and sign-in based: when the host is signed in to the Codex CLI (`codex login`), its visible models are added automatically and served via `codex exec --json`. `./cli deploy` copies the workstation's Codex sign-in (`auth.json`, `config.toml`, `models_cache.json`) into the deploy-managed directory `~/.config/model-fallback-gateway/codex-home/` (copy-if-missing, so container-refreshed tokens survive redeploys). MCP server entries are removed from the deployed `config.toml` because this deployment does not provide MCP servers. Compose bind-mounts that directory into the container at `/root/codex-home` (`CODEX_HOME=/root/codex-home`, kept separate from the CLI's own install under `/root/.codex`). OpenCode's free-tier headless mode needs no credentials (its free models are anonymous), so nothing is embedded for it.
   - **Refresh-token caveat:** the embedded sign-in is a cloned ChatGPT refresh-token chain. If the workstation Codex CLI and the deployed gateway both refresh it, the refresh token rotates and the one that refreshed second may be invalidated (need `codex login` again, then redeploy to re-seed). In practice the gateway is the main consumer, so this is usually fine; to avoid it entirely, sign in once on the Docker host instead of embedding.
+- For free-pi models, the gateway is headless-only and sign-in based: it reads the free-pi `credentials.json` token from the agent dir, discovers free models from the free-pi `/client-version` catalog (or uses `FREEPI_MODELS`), and serves them with the `pi` CLI plus the provider-registration extension. `./cli deploy` copies the workstation's free-pi agent files into `~/.config/model-fallback-gateway/freepi-agent/` (copy-if-missing), pins discovered free models into `FREEPI_MODELS` in `gateway.env`, and Compose bind-mounts the directory at `/root/freepi-agent` (`PI_CODING_AGENT_DIR=/root/freepi-agent`). Tool-bearing requests use the MCP bridge with a per-run agent dir that reuses the sign-in files and a `pi` MCP config; `pi` runs with `--no-builtin-tools`.
 
 ## Client configuration
 
@@ -209,11 +234,11 @@ containers:
 ```
 
 Each entry in `models` is a case-insensitive substring filter applied to
-OpenCode model IDs, Codex model slugs, and Kilo catalog IDs, so `nemotron`
-removes every NVIDIA Nemotron variant. The OpenCode candidate list remains in `gateway.env` as
-`OPENCODE_MODELS`. Codex is auto-detected: when the host is signed in to the
-Codex CLI, its visible models (from the CLI's model cache) join the chain
-right behind the OpenCode models:
+OpenCode model IDs, Codex model slugs, free-pi model IDs, and Kilo catalog
+IDs, so `nemotron` removes every NVIDIA Nemotron variant. The OpenCode
+candidate list remains in `gateway.env` as `OPENCODE_MODELS`. Codex is
+auto-detected: when the host is signed in to the Codex CLI, its visible models
+(from the CLI's model cache) join the chain right behind the OpenCode models:
 
 - `CODEX_ENABLED` (default `true`) enables the auto-detected Codex family; set it to `false` to skip it.
 - `CODEX_COMMAND` overrides the codex binary (default `codex`; the image sets `/usr/local/bin/codex`).
@@ -234,8 +259,14 @@ FreePi is configured in the same file:
 - `FREEPI_ENABLED` (default `true`) enables free-pi free models.
 - `FREEPI_COMMAND` overrides the pi binary (default `pi`; the image sets `/usr/local/bin/pi`).
 - `FREEPI_AGENT_DIR` overrides the free-pi agent dir (default `PI_CODING_AGENT_DIR` or `~/.free-pi/agent`).
-- `FREEPI_MODELS` accepts an explicit comma-separated list of `provider:model` entries; leave it empty to discover free models from the free-pi catalog.
-- `FREEPI_BASE_URL` overrides the free-pi API base used for the catalog fetch.
+- `FREEPI_MODELS` accepts an explicit comma-separated list of `provider:model` entries (for example `free-pi:gpt-oss-20b` or `free-pi-defense:...`); leave it empty to discover free models from the free-pi catalog.
+- `FREEPI_BASE_URL` overrides the free-pi API base used for the catalog fetch and provider registration.
+
+FreePi requests that carry client `tools` go through the MCP bridge by default:
+the gateway gives `pi` a per-run agent dir (reusing sign-in files) with an
+`mcp.json` exposing only the `gwbridge` server, and runs `pi` with
+`--no-builtin-tools` so container-side built-ins cannot shadow the client's
+tools. Requests without tools keep the plain headless `pi` path.
 
 Kilo is configured in the same file:
 
@@ -305,11 +336,14 @@ folder.
 Freebuff is built automatically from a pinned
 [upstream revision](https://github.com/HengXin666/freebuff-proxy) with the SSE
 empty-line fix applied; the initial build needs network access to GitHub and to
-download Bun. OpenCode candidates are tried directly against the OpenCode API and
-rely on the client's OpenCode auth headers; if the client has no/invalid
-OpenCode auth, the gateway can still fall back to other providers. Kilo free
-models are discovered from Kilo's public catalog when the gateway starts, so
-restart the gateway after deploying to refresh them.
+download Bun. OpenCode candidates use `OPENCODE_API_KEY` when set and call the
+OpenCode inference API directly; without it they run the OpenCode CLI headless.
+Codex and free-pi are headless sign-in providers whose model lists are cached
+at startup. Kilo free models are discovered from Kilo's public catalog and
+free-pi free models from the free-pi catalog when the gateway starts, so
+restart the gateway after deploying to refresh them. The gateway image also
+installs the OpenCode, Codex, free-pi, and Pi CLIs used by the headless and
+MCP-bridge paths.
 
 `next` (`POST /cooldown`) durably rotates: the successor is promoted to front
 immediately and the model demoted by that call is flagged rotated-away, so
@@ -332,16 +366,21 @@ The gateway mounts the blacklist read-only.
 ## How the MCP tool bridge works
 
 The design and failure modes are in
-[`docs/mcp-tool-bridge.md`](docs/mcp-tool-bridge.md). In short: the gateway
-spawns `opencode run` or `codex exec --json` with a per-run stdio MCP server
-(`gwbridge`) that exposes the request's tools. A `tools/call` blocks on the
-loopback-only `POST /internal/bridge/call`; the gateway answers the client
-with `tool_calls` and keeps the CLI process parked. The client's next request
-carries the `tool` results, which unblock the MCP call and let the CLI finish
-its turn. No prompt is re-sent: the CLI owns its history. Parked calls expire
-after 600 seconds, idle sessions after one hour, and the bridge keeps at most
-32 sessions. OpenCode's built-in tools are denied for the bridge agent, and
-Codex gets a corrective retry when it ignores the MCP tools.
+[`docs/mcp-tool-bridge.md`](docs/mcp-tool-bridge.md). In short: for a
+tool-bearing request on a headless provider, the gateway spawns
+`opencode run`, `codex exec --json`, or `pi --print --mode json --no-session`
+with a per-run stdio MCP server (`gwbridge`) that exposes the request's tools.
+A `tools/call` blocks on the loopback-only `POST /internal/bridge/call`; the
+gateway answers the client with `tool_calls` / `tool_use` and keeps the CLI
+process parked. The client's next request carries the tool results, which
+unblock the MCP call and let the CLI finish its turn. No prompt is re-sent:
+the CLI owns its history. Parked calls expire after 600 seconds, idle sessions
+after one hour, and the bridge keeps at most 32 sessions. OpenCode's built-in
+tools are denied via per-run top-level permissions, free-pi (`pi`) runs with
+`--no-builtin-tools`, and Codex gets a corrective retry when it ignores the
+MCP tools (capped by `MCP_BRIDGE_MAX_RETRIES`). Tool-bearing requests on
+HTTP-API providers (OpenCode API mode, Kilo, Gemini, Freebuff) use the
+provider's native tool-calling path instead of the bridge.
 
 ## Tests
 
@@ -351,8 +390,9 @@ python3 -m pytest
 
 Development tooling (Ruff formatting/linting and the full test suite,
 pinned in `requirements-dev.txt`) is enforced by a pre-commit hook — a
-commit is aborted unless Ruff passes and all tests pass (~30s) — install
-it once per clone. Formatting/lint rules are configured in
+commit is aborted unless Ruff passes and all tests pass (~30s; docs-only
+changes skip pytest) — install it once per clone. Formatting/lint rules are
+configured in
 `pyproject.toml`; note
 that `ruff format` cannot add type hints, so missing annotations in `src/`
 are rejected by Ruff's `ANN` lint rules during `ruff check`/pre-commit
@@ -379,3 +419,6 @@ This stack uses or builds from these upstream projects:
   from a pinned upstream revision with the documented SSE workaround applied.
 - [Kilo AI Gateway](https://kilo.ai/docs/gateway) — keyless free-model API used
   as an external fallback provider.
+- [free-pi-cli](https://github.com/dennisonbertram/free-pi-cli) — free-pi CLI
+  and Pi coding-agent CLI used for the headless free-pi provider path (the
+  gateway ships its own provider-registration extension).
