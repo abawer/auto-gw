@@ -14,13 +14,23 @@ class GatewayStatsTests(unittest.TestCase):
                 providers=[
                     {"name": "opencode-big-pickle", "model": "big-pickle"},
                     {"name": "middle-proxy", "model": "middle-model"},
+                    {"name": "freepi-free-pi-model-one", "model": "model-one"},
+                    {
+                        "name": "freepi-free-pi-defense-model-two",
+                        "model": "model-two",
+                    },
                 ],
             )
         snap = stats.snapshot()
         self.assertEqual(
-            list(snap["proxies"].keys()), ["middle-proxy", "opencode"]
-        )  # both null last_used, stable by name
+            list(snap["proxies"].keys()), ["freepi", "middle-proxy", "opencode"]
+        )  # all null last_used, stable by name
         self.assertEqual(snap["proxies"]["opencode"][0]["requests"]["total"], 0)
+        self.assertEqual(len(snap["proxies"]["freepi"]), 2)
+        self.assertEqual(
+            {model["model"] for model in snap["proxies"]["freepi"]},
+            {"model-one", "model-two"},
+        )
 
     def test_snapshot_sorted_by_most_recent_proxy_then_model(self):
         clock = iter(
@@ -82,11 +92,15 @@ class GatewayStatsTests(unittest.TestCase):
         )
         stats.record_rotated("opencode-big-pickle", "big-pickle")
         stats.record_rotated("opencode-big-pickle", "big-pickle")
+        stats.record_attempt("freepi-free-pi-model-one", "model-one")
+        stats.record_success("freepi-free-pi-model-one", "model-one")
 
         snap = stats.snapshot()
         models = {m["model"]: m for m in snap["proxies"]["opencode"]}
         self.assertEqual(models["big-pickle"]["rotated"], 2)
         self.assertEqual(models["deepseek-v4.1-flash-free"]["rotated"], 0)
+        freepi = {m["model"]: m for m in snap["proxies"]["freepi"]}
+        self.assertEqual(freepi["model-one"]["requests"]["succeeded"], 1)
         self.assertNotIn("rotated", snap["totals"])
 
 

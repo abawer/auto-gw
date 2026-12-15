@@ -23,6 +23,8 @@ def provider_family(name: str | None) -> str:
         return "codex"
     if name.startswith("kilo-"):
         return "kilo"
+    if name.startswith("freepi-"):
+        return "freepi"
     return name
 
 
