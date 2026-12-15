@@ -45,11 +45,19 @@ Anthropic-compatible `POST /v1/messages` (plus `/v1/messages/count_tokens`) on
    CLI (`codex login status`), from the CLI's model cache (`~/.codex`), after
    blacklist filtering. Codex is headless-only: the gateway runs `codex exec`
    as a subprocess under the user's sign-in and uses `--json` events.
-3. Kilo free models discovered from Kilo's public `/models` catalog, after
+3. free-pi CLI free models discovered from the signed-in free-pi agent dir
+   (`credentials.json` token + free-pi `/client-version` catalog), or pinned
+   explicitly in `FREEPI_MODELS`. Enabled by default; set `FREEPI_ENABLED=false`
+   to opt out. free-pi is headless-only: the gateway runs
+   `pi --print --mode json --no-session` with an extension that registers the
+   free-pi provider and reuses the agent dir for auth. `./cli deploy` copies the
+   workstation sign-in into `~/.config/model-fallback-gateway/freepi-agent`
+   (copy-if-missing) and pins the discovered free models into `gateway.env`.
+4. Kilo free models discovered from Kilo's public `/models` catalog, after
    blacklist filtering. Opaque auto-routers (`kilo-auto/*`, `openrouter/*`) and
    tools-only models are skipped so a filtered weak model cannot be served.
-4. Google Gemini native API.
-5. Freebuff.
+5. Google Gemini native API.
+6. Freebuff.
 
 Requests that carry client `tools` work on the headless providers through a
 stdio MCP bridge. The gateway starts the CLI with an MCP server that advertises
@@ -221,6 +229,14 @@ right behind the OpenCode models:
   is a stdio child of the CLI: no new port, service, or secret. Requests
   without tools still use `codex exec --json`.
 
+FreePi is configured in the same file:
+
+- `FREEPI_ENABLED` (default `true`) enables free-pi free models.
+- `FREEPI_COMMAND` overrides the pi binary (default `pi`; the image sets `/usr/local/bin/pi`).
+- `FREEPI_AGENT_DIR` overrides the free-pi agent dir (default `PI_CODING_AGENT_DIR` or `~/.free-pi/agent`).
+- `FREEPI_MODELS` accepts an explicit comma-separated list of `provider:model` entries; leave it empty to discover free models from the free-pi catalog.
+- `FREEPI_BASE_URL` overrides the free-pi API base used for the catalog fetch.
+
 Kilo is configured in the same file:
 
 - `KILO_ENABLED` (default `true`) enables keyless Kilo free models.
@@ -267,6 +283,17 @@ any missing example configs (`gateway.env`, `freebuff.env`,
 configuration examples are not copied or modified. Deploy creates missing
 persistent Docker volumes while keeping them external to Compose so
 `docker compose down -v` cannot remove their data.
+
+Deploy runs on the client and talks to the Docker engine selected by
+`DOCKER_HOST` (for example `ssh://user@host`). Compose reads `gateway.env` and
+`freebuff.env` on the client and sends their values to the engine, and the image
+build context comes from the client, so provider key updates apply without
+copying files to the engine host. The gateway and Freebuff ports are checked on
+the engine host (the `DOCKER_HOST` hostname), and the bind-mounted config
+(`blacklist.json`, `codex-home`, `freepi-agent`) is copied to the engine host
+through the Docker API before the stack starts. `codex-home` and `freepi-agent`
+are copied with skip-existing semantics so tokens refreshed inside the container
+survive redeploys.
 
 `purge` removes only known install-folder config files in
 `~/.config/model-fallback-gateway` (`gateway.env`, `freebuff.env`,

@@ -3,6 +3,7 @@ from __future__ import annotations
 import http.client
 import json
 import time
+import traceback
 import uuid
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -190,13 +191,9 @@ class _ForwardContext:
         if attempt_deadline is None:
             return False
         self._record(adapter, "attempt")
-        result = adapter.execute(
-            self.payload,
-            self.handler.headers,
-            attempt_deadline,
-            session_id=self.session_id,
-            session_key=self.session_key,
-        )
+        result = self._execute(adapter, attempt_deadline)
+        if result is None:
+            return False
         if result["kind"] == "retry":
             self._record(adapter, "failure")
             self._note_retry(result)
@@ -216,6 +213,38 @@ class _ForwardContext:
             # Response was relayed but not a clean success.
             self._record(adapter, "failure")
         return True
+
+    def _execute(self, adapter: Any, attempt_deadline: float) -> dict[str, Any] | None:
+        try:
+            return adapter.execute(
+                self.payload,
+                self.handler.headers,
+                attempt_deadline,
+                session_id=self.session_id,
+                session_key=self.session_key,
+            )
+        except Exception as error:
+            self._unexpected_failure(adapter, error)
+            return None
+
+    def _unexpected_failure(self, adapter: Any, error: Exception) -> None:
+        print(
+            f"[fallback] {adapter.name} ({adapter.model}) failed with "
+            f"{type(error).__name__}: {error}",
+            flush=True,
+        )
+        print(traceback.format_exc().rstrip(), flush=True)
+        self._record(adapter, "failure")
+        result = {
+            "kind": "retry",
+            "provider": adapter.name,
+            "status": 502,
+            "headers": {"Content-Type": "application/json; charset=utf-8"},
+            "body": b'{"error":{"message":"Fallback upstream request failed"}}',
+            "network_error": False,
+        }
+        self._note_retry(result)
+        self._demote(adapter)
 
     def _log_served(self, adapter: Any, result: dict[str, Any]) -> None:
         mode = "stream" if self.payload.get("stream") else "buffered"
@@ -242,6 +271,51 @@ class _ForwardContext:
                 capture.feed(result.get("body") or b"")
                 self._store_result_capture(result, capture)
             self._send_buffered(result)
+            return True
+        # Non-stream request that upstream answered with an SSE stream (some
+        # free/open proxies ignore the stream flag). Buffer it and reassemble
+        # the deltas into a single JSON completion so the client gets the
+        # documented object shape.
+        if not self.payload.get("stream"):
+            capture = result.get("capture")
+            body = self._read_upstream_body(result["upstream"], capture)
+            # Store before sending so a fast follow-up request cannot race
+            # ahead of capture finalization and miss restored signatures.
+            if capture is not None:
+                self._store_result_capture(result, capture)
+            reassembled, changed = _sse_to_json_completion(body)
+            if reassembled is not None:
+                if changed:
+                    print(
+                        f"[gateway] reassembled SSE stream from "
+                        f"{result['provider']} into a JSON completion",
+                        flush=True,
+                    )
+                self._send_buffered(
+                    {
+                        "status": result["status"],
+                        "headers": {"Content-Type": "application/json; charset=utf-8"},
+                        "provider": result["provider"],
+                        "body": reassembled,
+                        "session_key": result.get("session_key"),
+                        "store_signatures": result.get("store_signatures"),
+                    }
+                )
+                return True
+            # Not an SSE completion stream (e.g. a buffered JSON answer or an
+            # error payload that is not SSE-shaped): serve the bytes we already
+            # read so the non-stream client keeps a buffered, Content-Length
+            # response instead of an empty pumped stream.
+            self._send_buffered(
+                {
+                    "status": result["status"],
+                    "headers": result["headers"],
+                    "provider": result["provider"],
+                    "body": body,
+                    "session_key": result.get("session_key"),
+                    "store_signatures": result.get("store_signatures"),
+                }
+            )
             return True
         return self._relay_stream(result)
 
@@ -422,6 +496,115 @@ class _ForwardContext:
             if self.run_attempt(index, adapter):
                 return True
         return False
+
+
+def _sse_to_json_completion(
+    body: bytes,
+) -> tuple[bytes | None, bool]:
+    """Reassemble an SSE chat completion stream into a single JSON body.
+
+    Returns (json_bytes, changed). Returns (None, False) when the body is not
+    an SSE completion stream or cannot be parsed, so callers can fall back to
+    streaming it through unchanged.
+    """
+    text = body.decode("utf-8", errors="replace")
+    if b"data:" not in body.lower():
+        return None, False
+    template: dict[str, Any] | None = None
+    content_parts: list[str] = []
+    tool_calls: list[dict[str, Any]] = []
+    finish_reason: str | None = None
+    saw_done = False
+    for block in text.replace("\r\n", "\n").split("\n\n"):
+        data_lines = [
+            line[5:].lstrip() for line in block.split("\n") if line.startswith("data:")
+        ]
+        if not data_lines:
+            continue
+        raw = "\n".join(data_lines)
+        if raw.strip() == "[DONE]":
+            saw_done = True
+            continue
+        try:
+            event = json.loads(raw)
+        except Exception:
+            return None, False
+        if not isinstance(event, dict):
+            return None, False
+        template = template or event
+        for choice in event.get("choices") or []:
+            if not isinstance(choice, dict):
+                continue
+            delta = choice.get("delta") or {}
+            if isinstance(delta.get("content"), str):
+                content_parts.append(delta["content"])
+            if isinstance(delta.get("tool_calls"), list):
+                for call in delta["tool_calls"]:
+                    if isinstance(call, dict):
+                        _merge_tool_call(tool_calls, call)
+            if choice.get("finish_reason"):
+                finish_reason = choice["finish_reason"]
+        if saw_done:
+            break
+    if template is None:
+        return None, False
+    if not content_parts and not tool_calls and not finish_reason:
+        # Nothing meaningful; leave the original body untouched.
+        return None, False
+    content = "".join(content_parts)
+    model = template.get("model")
+    completion_id = template.get("id") or f"chatcmpl-{uuid.uuid4().hex[:24]}"
+    created = template.get("created") or int(time.time())
+    message: dict[str, Any] = {"role": "assistant", "content": content or None}
+    if tool_calls:
+        message["tool_calls"] = tool_calls
+    payload = {
+        "id": completion_id,
+        "object": "chat.completion",
+        "created": created,
+        "model": model or "",
+        "choices": [
+            {
+                "index": 0,
+                "message": message,
+                "finish_reason": finish_reason or "stop",
+            }
+        ],
+        "usage": template.get("usage"),
+    }
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(
+        "utf-8"
+    ), True
+
+
+def _merge_tool_call(target: list[dict[str, Any]], delta: Mapping[str, Any]) -> None:
+    """Merge an incremental tool_call delta into the target list by index."""
+    index = delta.get("index")
+    if not isinstance(index, int):
+        return
+    while len(target) <= index:
+        target.append(
+            {
+                "id": "",
+                "type": "function",
+                "function": {"name": "", "arguments": ""},
+            }
+        )
+    entry = target[index]
+    if isinstance(delta.get("id"), str):
+        entry["id"] = delta["id"]
+    if delta.get("type") == "function":
+        entry["type"] = "function"
+    function = entry.setdefault("function", {"name": "", "arguments": ""})
+    if not isinstance(function, dict):
+        function = {}
+        entry["function"] = function
+    name = delta.get("function")
+    if isinstance(name, dict):
+        if isinstance(name.get("name"), str) and name["name"]:
+            function["name"] = name["name"]
+        if isinstance(name.get("arguments"), str):
+            function["arguments"] = function.get("arguments", "") + name["arguments"]
 
 
 def _send_last_retryable(handler: Any, result: dict[str, Any]) -> None:

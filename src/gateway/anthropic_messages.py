@@ -10,6 +10,7 @@ policy, and stats as every other client without a second proxy process.
 from __future__ import annotations
 
 import json
+import traceback
 from typing import Any
 
 from src.gateway.anthropic_request import estimate_input_tokens, to_openai_payload
@@ -45,9 +46,10 @@ def serve_messages(handler: Any, server: Any, payload: dict[str, Any]) -> None:
         return
     except Exception as error:
         print(
-            f"[gateway] anthropic forwarding failed: {type(error).__name__}",
+            f"[gateway] anthropic forwarding failed: {type(error).__name__}: {error}",
             flush=True,
         )
+        print(traceback.format_exc().rstrip(), flush=True)
         if captured.status == 0:
             send_error(handler, 502, "Fallback upstream request failed")
             return

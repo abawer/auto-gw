@@ -29,10 +29,20 @@ PROVIDER_API_KEYS = (
 OPTIONAL_PROVIDER_API_KEYS = {"OPENCODE_API_KEY", "GEMINI_API_KEY", "FREEBUFF_API_KEY"}
 DATA_VOLUMES = ("freebuff-proxy-data",)
 CODEX_CREDENTIAL_FILES = ("auth.json", "config.toml", "models_cache.json")
+FREEPI_AUTH_FILES = (
+    "credentials.json",
+    "auth.json",
+    "settings.json",
+    "models-store.json",
+    "default-model.json",
+    "auto-model.json",
+    "agent-drive-offer.json",
+    "consent.json",
+    "last-seen-version",
+    "source-asked",
+)
 GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
-FREEBUFF_MODELS_URL = "http://127.0.0.1:8787/v1/models"
 OPENCODE_MODELS_URL = "https://opencode.ai/inference/openai/v1/models"
-FREEBUFF_BASE_URL = "http://127.0.0.1:8787"
 FREEBUFF_GATEWAY_USERNAME = "fallback-gateway"
 
 
@@ -156,6 +166,13 @@ def _codex_source_home(home_dir: Path) -> Path:
     return home_dir / ".codex"
 
 
+def _freepi_source_home(home_dir: Path) -> Path:
+    configured = os.environ.get("PI_CODING_AGENT_DIR", "").strip()
+    if configured:
+        return Path(configured).expanduser()
+    return home_dir / ".free-pi" / "agent"
+
+
 def _without_codex_mcp_config(content: str) -> str:
     kept: list[str] = []
     skip_section = False
@@ -236,6 +253,65 @@ def ensure_codex_credentials(config_dir: Path | str, home_dir: Path | str) -> No
         if cleaned != existing:
             target_config.write_text(cleaned, encoding="utf-8")
             target_config.chmod(0o600)
+
+
+def ensure_freepi_credentials(config_dir: Path | str, home_dir: Path | str) -> None:
+    """Copy the workstation's free-pi sign-in into the deploy-managed agent dir.
+
+    Copy-if-missing: credentials already present in the managed directory are
+    kept (so refreshed tokens survive redeploys).
+    """
+    config_dir = Path(config_dir)
+    home_dir = Path(home_dir)
+    target = config_dir / "freepi-agent"
+    target.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target.chmod(0o700)
+    source = _freepi_source_home(home_dir)
+    if not source.is_dir():
+        return
+    for name in FREEPI_AUTH_FILES:
+        source_file = source / name
+        target_file = target / name
+        if not source_file.is_file() or target_file.exists():
+            continue
+        shutil.copy2(source_file, target_file)
+        target_file.chmod(0o600)
+
+
+def _discover_freepi_ready_models(
+    config_dir: Path,
+) -> list[tuple[str, str]]:
+    agent_dir = config_dir / "freepi-agent"
+    if not agent_dir.is_dir():
+        return []
+    from src.ops.config import discover_freepi_free_models
+
+    try:
+        return discover_freepi_free_models(agent_dir)
+    except RuntimeError:
+        return []
+
+
+def ensure_freepi_models(config_dir: Path | str) -> list[tuple[str, str]]:
+    """Probe auth-ready free-pi models and persist them in gateway.env."""
+    config_dir = Path(config_dir)
+    env_path = config_dir / "gateway.env"
+    if not env_path.is_file():
+        return []
+    enabled = _configured_env_value(env_path, "FREEPI_ENABLED")
+    if enabled is not None and enabled.strip().lower() in {"0", "false", "no", "off"}:
+        return []
+    existing = _configured_env_value(env_path, "FREEPI_MODELS")
+    if existing:
+        return []
+    ready = _discover_freepi_ready_models(config_dir)
+    if not ready:
+        return []
+    value = ",".join(f"{provider}:{model}" for provider, model in ready)
+    lines = env_path.read_text(encoding="utf-8").splitlines()
+    _write_env_file(env_path, config_dir, _set_env_value(lines, "FREEPI_MODELS", value))
+    print(f"[deploy] free-pi ready models: {value}", flush=True)
+    return ready
 
 
 def _current_env_value(lines: Iterable[str], name: str) -> str | None:
@@ -360,6 +436,10 @@ def ensure_freebuff_admin_credentials(config_dir: Path | str) -> tuple[str, str]
     return username, password
 
 
+def _freebuff_url(path: str) -> str:
+    return f"http://{engine_host()}:8787{path}"
+
+
 def _freebuff_request(path: str, method: str, body: Any, cookie: str | None) -> Request:
     headers = {}
     data = None
@@ -370,7 +450,7 @@ def _freebuff_request(path: str, method: str, body: Any, cookie: str | None) -> 
         )
     if cookie:
         headers["Cookie"] = cookie
-    return Request(FREEBUFF_BASE_URL + path, data=data, headers=headers, method=method)
+    return Request(_freebuff_url(path), data=data, headers=headers, method=method)
 
 
 def _freebuff_json_request(
@@ -465,7 +545,8 @@ def _key_validation_request(name: str, value: str) -> Request:
         return Request(GEMINI_MODELS_URL, headers={"x-goog-api-key": value})
     if name == "FREEBUFF_API_KEY":
         return Request(
-            FREEBUFF_MODELS_URL, headers={"Authorization": f"Bearer {value}"}
+            _freebuff_url("/v1/models"),
+            headers={"Authorization": f"Bearer {value}"},
         )
     raise ValueError(f"Unknown provider API key: {name}")
 
@@ -495,7 +576,7 @@ def validate_provider_api_key(name: str, value: str) -> None:
 
 def _freebuff_health() -> str | None:
     try:
-        with urlopen("http://127.0.0.1:8787/healthz", timeout=2) as response:
+        with urlopen(_freebuff_url("/healthz"), timeout=2) as response:
             return None if response.status == 200 else f"HTTP {response.status}"
     except HTTPError as error:
         return f"HTTP {error.code}"
@@ -566,133 +647,77 @@ def ensure_docker_volumes() -> None:
         _ensure_volume(volume_name)
 
 
-def remote_docker_target() -> tuple[str, str | None] | None:
-    """Return (ssh_destination, port) when DOCKER_HOST targets a remote SSH host."""
+def engine_host() -> str:
+    """Host of the Docker engine for reaching host-network services."""
     docker_host = os.environ.get("DOCKER_HOST", "").strip()
     if not docker_host or docker_host.startswith("unix://"):
-        return None
-    parsed = urlsplit(docker_host)
-    hostname = parsed.hostname or ""
+        return "127.0.0.1"
+    hostname = urlsplit(docker_host).hostname or ""
     if hostname in {"", "127.0.0.1", "localhost", "::1"}:
-        return None
-    if parsed.scheme != "ssh":
-        raise RuntimeError(
-            "Remote non-SSH DOCKER_HOST is not supported; run deploy.py on the Docker host"
-        )
-    destination = f"{parsed.username}@{hostname}" if parsed.username else hostname
-    port = str(parsed.port) if parsed.port else None
-    return destination, port
+        return "127.0.0.1"
+    return f"[{hostname}]" if ":" in hostname else hostname
 
 
-def _ssh_base(port: str | None = None) -> list[str]:
-    return ["ssh", "-p", port] if port else ["ssh"]
+def engine_is_local() -> bool:
+    """True when the Docker engine shares the client's filesystem."""
+    docker_host = os.environ.get("DOCKER_HOST", "").strip()
+    if not docker_host or docker_host.startswith("unix://"):
+        return True
+    hostname = urlsplit(docker_host).hostname or ""
+    return hostname in {"", "127.0.0.1", "localhost", "::1"}
 
 
-def _tar_project(project_dir: Path | str) -> subprocess.Popen[Any]:
-    return subprocess.Popen(
-        [
-            "tar",
-            "-cf",
-            "-",
-            "--exclude=.git",
-            "--exclude=__pycache__",
-            "--exclude=.pytest_cache",
-            "-C",
-            str(project_dir),
-            ".",
-        ],
-        stdout=subprocess.PIPE,
-    )
-
-
-def _sync_tar(
-    tar_process: subprocess.Popen[Any], destination: str, port: str | None
+def _engine_tar_install(
+    config_dir: Path, entries: list[str], *, skip_old: bool
 ) -> None:
-    # Clear the sync dir first: a plain tar overlay would keep files that
-    # were renamed/deleted locally (e.g. the pre-reorganization flat
-    # src/*.py modules), resurrecting stale code in the Docker build.
-    remote_command = (
-        "mkdir -p ~/model-fallback-gateway && "
-        "find ~/model-fallback-gateway -mindepth 1 -delete && "
-        "tar -xf - -C ~/model-fallback-gateway"
-    )
-    try:
-        sync_result = subprocess.run(
-            [*_ssh_base(port), destination, remote_command],
-            stdin=tar_process.stdout,
-            check=False,
-        )
-        if tar_process.stdout:
-            tar_process.stdout.close()
-        tar_returncode = tar_process.wait()
-    except Exception:
-        tar_process.kill()
-        tar_process.wait()
-        raise
-    if tar_returncode or sync_result.returncode:
-        raise RuntimeError(f"Unable to sync project files to {destination}")
-
-
-def _sync_project(project_dir: Path | str, destination: str, port: str | None) -> None:
-    _sync_tar(_tar_project(project_dir), destination, port)
-
-
-def _run_remote_deploy(destination: str, port: str | None) -> int:
-    command = [*_ssh_base(port)]
-    if sys.stdin.isatty():
-        command.append("-t")
-    command.extend(
-        [
-            destination,
-            "cd ~/model-fallback-gateway && env -u DOCKER_HOST python3 -m src.ops.deploy",
-        ]
-    )
-    return subprocess.run(command, check=False).returncode
-
-
-def _sync_codex_credentials(
-    config_dir: Path, destination: str, port: str | None
-) -> None:
-    codex_home = config_dir / "codex-home"
-    if not codex_home.is_dir() or not any(codex_home.iterdir()):
+    """Extract local config entries into the engine host via the Docker API."""
+    if not entries:
         return
-    tar = subprocess.Popen(
-        ["tar", "-cf", "-", "-C", str(codex_home), "."],
-        stdout=subprocess.PIPE,
+    tar_result = subprocess.run(
+        ["tar", "-cf", "-", "-C", str(config_dir), *entries],
+        capture_output=True,
+        check=False,
     )
-    remote_command = (
-        "mkdir -p ~/.config/model-fallback-gateway/codex-home && "
-        "tar -xf - -C ~/.config/model-fallback-gateway/codex-home "
-        "--skip-old-files"
+    if tar_result.returncode:
+        raise RuntimeError("Unable to package config for the Docker host")
+    extract = "tar -xf - -C /config"
+    if skip_old:
+        extract += " --skip-old-files"
+    owner = f"{os.getuid()}:{os.getgid()}"
+    paths = " ".join(f"/config/{name}" for name in entries)
+    result = subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "-i",
+            "-v",
+            f"{config_dir}:/config",
+            "--entrypoint",
+            "sh",
+            "model-fallback-gateway:local",
+            "-c",
+            f"mkdir -p /config && {extract} && chown -R {owner} {paths}",
+        ],
+        input=tar_result.stdout,
+        check=False,
     )
-    try:
-        sync_result = subprocess.run(
-            [*_ssh_base(port), destination, remote_command],
-            stdin=tar.stdout,
-            check=False,
-        )
-        if tar.stdout:
-            tar.stdout.close()
-        tar_returncode = tar.wait()
-    except Exception:
-        tar.kill()
-        tar.wait()
-        raise
-    if tar_returncode or sync_result.returncode:
-        raise RuntimeError(f"Unable to sync Codex credentials to {destination}")
+    if result.returncode:
+        raise RuntimeError("Unable to sync config to the Docker host")
 
 
-def deploy_over_ssh(
-    project_dir: Path | str, destination: str, port: str | None = None
-) -> int:
-    """Sync the project directory and run deploy on the remote Docker host."""
-    home_dir = Path.home()
-    config_dir = home_dir / ".config" / "model-fallback-gateway"
-    ensure_local_files(project_dir, config_dir, home_dir)
-    ensure_codex_credentials(config_dir, home_dir)
-    _sync_codex_credentials(config_dir, destination, port)
-    _sync_project(project_dir, destination, port)
-    return _run_remote_deploy(destination, port)
+def sync_engine_config(config_dir: Path) -> None:
+    """Make bind-mounted config files available on the Docker engine host."""
+    if engine_is_local():
+        return
+    directories = [
+        name
+        for name in ("codex-home", "freepi-agent")
+        if (config_dir / name).is_dir() and any((config_dir / name).iterdir())
+    ]
+    _engine_tar_install(config_dir, directories, skip_old=True)
+    if (config_dir / "blacklist.json").is_file():
+        _engine_tar_install(config_dir, ["blacklist.json"], skip_old=False)
 
 
 def _freebuff_key_is_valid(api_key: str | None) -> bool:
@@ -724,23 +749,35 @@ def _compose_up(project_dir: Path | str) -> int:
     return 0 if result.returncode == 0 else result.returncode
 
 
+def _build_gateway_image(project_dir: Path | str) -> int:
+    result = subprocess.run(
+        ["docker", "compose", "build", "gateway"],
+        cwd=project_dir,
+        check=False,
+    )
+    return result.returncode
+
+
 def _local_deploy(project_dir: Path) -> int:
     home_dir = Path.home()
     config_dir = home_dir / ".config" / "model-fallback-gateway"
     ensure_local_files(project_dir, config_dir, home_dir)
     ensure_codex_credentials(config_dir, home_dir)
+    ensure_freepi_credentials(config_dir, home_dir)
+    ensure_freepi_models(config_dir)
     remove_client_key(config_dir)
     ensure_docker_volumes()
     ensure_provider_api_keys(config_dir)
     _ensure_freebuff_access(project_dir, config_dir)
+    build_status = _build_gateway_image(project_dir)
+    if build_status:
+        return build_status
+    sync_engine_config(config_dir)
     return _compose_up(project_dir)
 
 
 def main() -> int:
     project_dir = Path(__file__).resolve().parents[2]
-    remote_target = remote_docker_target()
-    if remote_target is not None:
-        return deploy_over_ssh(project_dir, *remote_target)
     return _local_deploy(project_dir)
 
 

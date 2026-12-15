@@ -12,6 +12,7 @@ services:
       - ${HOME}/.config/model-fallback-gateway/gateway.env
     environment:
       CODEX_HOME: /root/codex-home
+      PI_CODING_AGENT_DIR: /root/freepi-agent
     volumes:
       - type: bind
         source: ${HOME}/.config/model-fallback-gateway/blacklist.json
@@ -24,6 +25,11 @@ services:
       - type: bind
         source: ${HOME}/.config/model-fallback-gateway/codex-home
         target: /root/codex-home
+      # Deploy-managed free-pi agent dir (populated from workstation sign-in by
+      # `./cli deploy`). Read-write: the CLI may refresh credentials/tokens.
+      - type: bind
+        source: ${HOME}/.config/model-fallback-gateway/freepi-agent
+        target: /root/freepi-agent
     depends_on:
       - freebuff-proxy
     restart: unless-stopped

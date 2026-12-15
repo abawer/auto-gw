@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import traceback
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from urllib.parse import urlsplit
@@ -167,9 +168,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return
         except Exception as error:
             print(
-                f"[gateway] upstream forwarding failed: {type(error).__name__}",
+                f"[gateway] upstream forwarding failed: "
+                f"{type(error).__name__}: {error}",
                 flush=True,
             )
+            print(traceback.format_exc().rstrip(), flush=True)
             if not self.wfile.closed:
                 send_json(
                     self,

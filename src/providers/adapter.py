@@ -26,6 +26,9 @@ from src.gateway.tool_bridge import (
 )
 from src.headless.codex.runner import build_command as codex_build_command
 from src.headless.codex.runner import parse_json_output as codex_parse_json_output
+from src.headless.freepi.runner import DEFAULT_EXTENSION
+from src.headless.freepi.runner import build_command as freepi_build_command
+from src.headless.freepi.runner import parse_json_output as freepi_parse_json_output
 from src.headless.opencode.runner import build_command as opencode_build_command
 from src.headless.opencode.runner import extract_fatal_stderr_error
 from src.headless.opencode.runner import parse_json_output as opencode_parse_json_output
@@ -232,6 +235,10 @@ class ProviderAdapter:
         self.opencode_command = self.config.get("opencodeCommand", "opencode")
         self.codex_headless = bool(self.config.get("codexHeadless"))
         self.codex_command = self.config.get("codexCommand", DEFAULT_CODEX_COMMAND)
+        self.freepi_headless = bool(self.config.get("freepiHeadless"))
+        self.freepi_command = self.config.get("freepiCommand", "pi")
+        self.freepi_agent_dir = self.config.get("freepiAgentDir")
+        self.freepi_provider = self.config.get("freepiProvider")
         self.bridge_max_retries = self._bridge_retry_setting()
         self.headless_timeout_seconds = self._timeout_setting()
         self.headless_cooldown_seconds = self.provider.cooldown_seconds
@@ -239,11 +246,15 @@ class ProviderAdapter:
     @property
     def headless(self) -> bool:
         """True when this candidate runs through a headless CLI subprocess."""
-        return self.opencode_headless or self.codex_headless
+        return self.opencode_headless or self.codex_headless or self.freepi_headless
 
     @property
     def _headless_command_name(self) -> str:
-        return self.codex_command if self.codex_headless else self.opencode_command
+        if self.codex_headless:
+            return self.codex_command
+        if self.freepi_headless:
+            return self.freepi_command
+        return self.opencode_command
 
     def _bridge_retry_setting(self) -> int:
         try:
@@ -255,11 +266,12 @@ class ProviderAdapter:
         return max(0, value)
 
     def _timeout_setting(self) -> float:
-        env_name = (
-            "CODEX_HEADLESS_TIMEOUT_SECONDS"
-            if self.codex_headless
-            else "OPENCODE_HEADLESS_TIMEOUT_SECONDS"
-        )
+        if self.codex_headless:
+            env_name = "CODEX_HEADLESS_TIMEOUT_SECONDS"
+        elif self.freepi_headless:
+            env_name = "FREEPI_HEADLESS_TIMEOUT_SECONDS"
+        else:
+            env_name = "OPENCODE_HEADLESS_TIMEOUT_SECONDS"
         return float(
             self.config.get("headlessTimeoutSeconds")
             or os.environ.get(env_name)
@@ -437,8 +449,12 @@ class ProviderAdapter:
         if remaining <= 0:
             return self._headless_give_up(TimeoutError("Fallback request timed out"))
         attempt_timeout = min(remaining, self.headless_timeout_seconds)
+        env = None
+        if self.freepi_headless and self.freepi_agent_dir:
+            # The free-pi extension reads the sign-in from this dir.
+            env = {**os.environ, "PI_CODING_AGENT_DIR": self.freepi_agent_dir}
         try:
-            process = self._spawn(command)
+            process = self._spawn(command, env=env)
         except OSError as error:
             return self._headless_give_up(error)
         output = self._run_process(process, attempt_timeout)
@@ -454,15 +470,22 @@ class ProviderAdapter:
         if remaining <= 0:
             return self._headless_give_up(TimeoutError("Fallback request timed out"))
         attempt_timeout = min(remaining, self.headless_timeout_seconds)
+        cli = (
+            "codex"
+            if self.codex_headless
+            else ("pi" if self.freepi_headless else "opencode")
+        )
         try:
             decision = registry.turn(
-                cli="codex" if self.codex_headless else "opencode",
+                cli=cli,
                 command=self._headless_command_name,
                 model=str(self.model),
                 body=body,
                 session_key=session_key,
                 deadline=time.monotonic() + attempt_timeout,
                 max_corrective_retries=self.bridge_max_retries,
+                agent_dir=self.freepi_agent_dir,
+                provider=self.freepi_provider,
             )
         except ToolBridgeError as error:
             return self._bridge_failure(error)
@@ -488,13 +511,25 @@ class ProviderAdapter:
     def _headless_command(self, body: Mapping[str, Any], prompt: str) -> list[str]:
         if self.codex_headless:
             return codex_build_command(self.codex_command, str(self.model), prompt)
+        if self.freepi_headless:
+            return freepi_build_command(
+                self.freepi_command,
+                str(self.model),
+                prompt,
+                agent_dir=self.freepi_agent_dir,
+                provider=self.freepi_provider,
+                extension=DEFAULT_EXTENSION,
+            )
         return opencode_build_command(
             self.opencode_command, str(self.model), prompt, body.get("agent")
         )
 
-    def _spawn(self, command: list[str]) -> subprocess.Popen[str]:
+    def _spawn(
+        self, command: list[str], env: Mapping[str, str] | None = None
+    ) -> subprocess.Popen[str]:
         return subprocess.Popen(
             command,
+            env=env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -577,9 +612,9 @@ class ProviderAdapter:
             pass
 
     def _fatal_stderr_error(self, line: str) -> str | None:
-        # Only the OpenCode CLI emits structured fatal log lines; Codex
+        # Only the OpenCode CLI emits structured fatal log lines; Codex/pi
         # progress on stderr is free-form and handled via timeout/returncode.
-        if self.codex_headless:
+        if self.codex_headless or self.freepi_headless:
             return None
         return extract_fatal_stderr_error(line)
 
@@ -630,11 +665,12 @@ class ProviderAdapter:
         if output["timed_out"] and not output["early_error"]:
             timeout_error = subprocess.TimeoutExpired(self._headless_command_name, 0)
             return self._headless_give_up(timeout_error)
-        parser = (
-            codex_parse_json_output
-            if self.codex_headless
-            else (opencode_parse_json_output)
-        )
+        if self.codex_headless:
+            parser = codex_parse_json_output
+        elif self.freepi_headless:
+            parser = freepi_parse_json_output
+        else:
+            parser = opencode_parse_json_output
         text, error_message = parser(output["stdout"])
         if output["early_error"] or output["returncode"] != 0 or not text:
             return self._headless_failure(output, error_message)
@@ -667,7 +703,12 @@ class ProviderAdapter:
         }
 
     def _error_body(self, message: Any) -> bytes:
-        cli_name = "Codex" if self.codex_headless else "OpenCode"
+        if self.codex_headless:
+            cli_name = "Codex"
+        elif self.freepi_headless:
+            cli_name = "free-pi"
+        else:
+            cli_name = "OpenCode"
         text = str(message or f"{cli_name} headless request failed")[:500]
         return json.dumps({"error": {"message": text}}).encode("utf-8")
 

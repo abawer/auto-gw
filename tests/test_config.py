@@ -9,6 +9,8 @@ from src.ops.config import (
     configured_models,
     configured_open_code_models,
     configured_providers,
+    discover_freepi_free_models,
+    fetch_freepi_catalog,
     read_blacklist,
 )
 from src.providers.kilo import filter_kilo_free_models
@@ -53,6 +55,76 @@ def _environ(**extra):
     return values
 
 
+class FreePiDiscoveryTests(unittest.TestCase):
+    def _agent_dir(self, root: Path) -> Path:
+        (root / "credentials.json").write_text(
+            json.dumps({"token": "test-token"}), encoding="utf-8"
+        )
+        return root
+
+    def test_fetch_freepi_catalog_uses_agent_token(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = self._agent_dir(Path(directory))
+            captured = {}
+
+            def fake_fetch(url, headers, timeout=10.0):
+                captured["url"] = url
+                captured["headers"] = headers
+                return {"models": [{"id": "model-one", "free": True}]}
+
+            with mock.patch("src.ops.config._fetch_json", side_effect=fake_fetch):
+                models = fetch_freepi_catalog(root, base_url="https://api.example.com")
+            self.assertEqual(captured["url"], "https://api.example.com/client-version")
+            self.assertEqual(captured["headers"]["authorization"], "Bearer test-token")
+            self.assertEqual(models, [{"id": "model-one", "free": True}])
+
+    def test_discover_freepi_free_models_filters_to_free(self) -> None:
+        catalog = [
+            {"id": "free-one", "free": True},
+            {"id": "free-allowance", "access": "free"},
+            {"id": "free-unlimited", "access": "free_unlimited"},
+            {"id": "premium", "access": "premium_only"},
+            {"id": "not-free", "free": False},
+            {"id": "unavailable", "free": True, "unavailable": True},
+            {"id": "defense-free", "free": True, "section": "defense"},
+            {"id": "bad id!", "free": True},
+        ]
+        with TemporaryDirectory() as directory:
+            root = self._agent_dir(Path(directory))
+            with mock.patch(
+                "src.ops.config.fetch_freepi_catalog", return_value=catalog
+            ):
+                self.assertEqual(
+                    discover_freepi_free_models(root),
+                    [
+                        ("free-pi", "free-one"),
+                        ("free-pi", "free-allowance"),
+                        ("free-pi", "free-unlimited"),
+                        ("free-pi-defense", "defense-free"),
+                    ],
+                )
+
+    def test_discover_freepi_free_models_respects_blacklist(self) -> None:
+        catalog = [
+            {"id": "gemma-4-26b-a4b-it", "free": True},
+            {"id": "gemma-4-31b-it", "free": True},
+        ]
+        with TemporaryDirectory() as directory:
+            root = self._agent_dir(Path(directory))
+            with mock.patch(
+                "src.ops.config.fetch_freepi_catalog", return_value=catalog
+            ):
+                self.assertEqual(
+                    discover_freepi_free_models(root, ["26b"]),
+                    [("free-pi", "gemma-4-31b-it")],
+                )
+
+    def test_discover_freepi_free_models_requires_credentials(self) -> None:
+        with TemporaryDirectory() as directory:
+            with self.assertRaises(RuntimeError):
+                discover_freepi_free_models(Path(directory))
+
+
 class ConfigTests(unittest.TestCase):
     def test_reads_blacklist_and_filters_open_code_model_families(self):
         with TemporaryDirectory() as directory:
@@ -78,6 +150,22 @@ class ConfigTests(unittest.TestCase):
             {"models": ["nvidia/nemotron", "lfm-3-1.7b"]},
         )
 
+    def test_freepi_is_enabled_by_default(self):
+        with TemporaryDirectory() as directory:
+            with (
+                mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
+                mock.patch("src.ops.config.codex_signed_in", return_value=False),
+            ):
+                providers = configured_providers(
+                    {"models": []},
+                    _environ(
+                        FREEPI_AGENT_DIR=directory,
+                        FREEPI_MODELS="free-pi:particle",
+                    ),
+                )
+        names = [provider["name"] for provider in providers]
+        self.assertIn("freepi-free-pi-particle", names)
+
     def test_orders_open_code_and_kilo_candidates_before_native_and_proxy_providers(
         self,
     ):
@@ -96,7 +184,7 @@ class ConfigTests(unittest.TestCase):
         ):
             providers = configured_providers(
                 {"models": ["nemotron"]},
-                _environ(),
+                _environ(FREEPI_ENABLED="false"),
             )
         self.assertEqual(
             [provider["name"] for provider in providers],

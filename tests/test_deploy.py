@@ -17,6 +17,7 @@ from src.ops.deploy import (
     ensure_docker_volumes,
     ensure_freebuff_admin_credentials,
     ensure_freebuff_gateway_api_key,
+    ensure_freepi_models,
     ensure_local_files,
     ensure_provider_api_keys,
     remove_client_key,
@@ -174,8 +175,9 @@ class DeployTests(unittest.TestCase):
                 self.assertEqual(timeout, 10)
                 return responses.pop(0)
 
-            with mock.patch("src.ops.deploy.urlopen", side_effect=open_url):
-                ensure_freebuff_gateway_api_key(config_dir, "admin", "admin-secret")
+            with mock.patch.dict("src.ops.deploy.os.environ", {"DOCKER_HOST": ""}):
+                with mock.patch("src.ops.deploy.urlopen", side_effect=open_url):
+                    ensure_freebuff_gateway_api_key(config_dir, "admin", "admin-secret")
 
             self.assertEqual(
                 [request.full_url for request in requests],
@@ -229,13 +231,47 @@ class DeployTests(unittest.TestCase):
                 requests.append(request)
                 return responses.pop(0)
 
-            with mock.patch("src.ops.deploy.urlopen", side_effect=open_url):
-                ensure_freebuff_gateway_api_key(config_dir, "admin", "admin-secret")
+            with mock.patch.dict("src.ops.deploy.os.environ", {"DOCKER_HOST": ""}):
+                with mock.patch("src.ops.deploy.urlopen", side_effect=open_url):
+                    ensure_freebuff_gateway_api_key(config_dir, "admin", "admin-secret")
 
             self.assertEqual(len(requests), 2)
             self.assertIn(
                 "FREEBUFF_API_KEY=sk-fb-existing-key",
                 (config_dir / "gateway.env").read_text(),
+            )
+
+    def test_deploy_pins_free_pi_models_from_catalog(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_dir = Path(temporary_directory)
+            agent_dir = config_dir / "freepi-agent"
+            agent_dir.mkdir()
+            (agent_dir / "credentials.json").write_text(
+                json.dumps({"token": "test-token"}), encoding="utf-8"
+            )
+            env_path = config_dir / "gateway.env"
+            env_path.write_text("FREEPI_ENABLED=true\n")
+
+            catalog = [
+                {"id": "deepseek-v4.1-flash", "free": True},
+                {"id": "gpt-oss-20b", "access": "free"},
+                {"id": "gpt-6.2-astra", "access": "premium_only"},
+            ]
+            with mock.patch(
+                "src.ops.config.fetch_freepi_catalog", return_value=catalog
+            ):
+                ready = ensure_freepi_models(config_dir)
+
+            self.assertEqual(
+                ready,
+                [
+                    ("free-pi", "deepseek-v4.1-flash"),
+                    ("free-pi", "gpt-oss-20b"),
+                ],
+            )
+            self.assertIn(
+                "FREEPI_MODELS=free-pi:deepseek-v4.1-flash,free-pi:gpt-oss-20b",
+                env_path.read_text(),
             )
 
     def test_prompts_for_missing_provider_api_keys_and_preserves_existing_values(self):
@@ -328,25 +364,26 @@ class DeployTests(unittest.TestCase):
                 "Authorization",
             ),
         )
-        for name, endpoint, header in cases:
-            with self.subTest(name=name):
-                with mock.patch(
-                    "src.ops.deploy.urlopen", return_value=response
-                ) as open_url:
-                    src.ops.deploy.validate_provider_api_key(name, "test-secret")
+        with mock.patch.dict("src.ops.deploy.os.environ", {"DOCKER_HOST": ""}):
+            for name, endpoint, header in cases:
+                with self.subTest(name=name):
+                    with mock.patch(
+                        "src.ops.deploy.urlopen", return_value=response
+                    ) as open_url:
+                        src.ops.deploy.validate_provider_api_key(name, "test-secret")
 
-                request = open_url.call_args.args[0]
-                self.assertEqual(request.full_url, endpoint)
-                self.assertNotIn("test-secret", request.full_url)
-                request_headers = {
-                    key.lower(): value for key, value in request.header_items()
-                }
-                self.assertEqual(
-                    request_headers[header.lower()],
-                    "Bearer test-secret"
-                    if name == "FREEBUFF_API_KEY"
-                    else "test-secret",
-                )
+                    request = open_url.call_args.args[0]
+                    self.assertEqual(request.full_url, endpoint)
+                    self.assertNotIn("test-secret", request.full_url)
+                    request_headers = {
+                        key.lower(): value for key, value in request.header_items()
+                    }
+                    self.assertEqual(
+                        request_headers[header.lower()],
+                        "Bearer test-secret"
+                        if name == "FREEBUFF_API_KEY"
+                        else "test-secret",
+                    )
 
     def test_classifies_provider_authorization_failure_as_invalid_key(self):
         error = HTTPError("https://provider.test/models", 403, "forbidden", None, None)
@@ -433,6 +470,7 @@ class DeployTests(unittest.TestCase):
                     "src.ops.deploy.os.environ", {"DOCKER_HOST": ""}, clear=False
                 ),
                 mock.patch("src.ops.deploy.Path.home", return_value=home),
+                mock.patch("src.ops.deploy.ensure_freepi_models"),
             ):
                 with mock.patch("src.ops.deploy.ensure_docker_volumes"):
                     with mock.patch("src.ops.deploy.prepare_freebuff_for_key_setup"):
@@ -555,50 +593,79 @@ class DeployTests(unittest.TestCase):
                 (config_dir / "gateway.env").read_text(),
             )
 
-    def test_delegates_remote_ssh_docker_host_deployment_to_remote_server(self):
-        for docker_host in ("", "unix:///var/run/docker.sock", "ssh://127.0.0.1"):
-            with self.subTest(docker_host=docker_host):
-                with mock.patch.dict(os.environ, {"DOCKER_HOST": docker_host}):
-                    self.assertIsNone(src.ops.deploy.remote_docker_target())
-        with mock.patch.dict(
-            os.environ, {"DOCKER_HOST": "ssh://amit@192.168.1.241:2222"}
-        ):
-            self.assertEqual(
-                src.ops.deploy.remote_docker_target(),
-                ("amit@192.168.1.241", "2222"),
-            )
-        with mock.patch.dict(os.environ, {"DOCKER_HOST": "tcp://192.168.1.241:2375"}):
-            with self.assertRaisesRegex(RuntimeError, "Remote non-SSH DOCKER_HOST"):
-                src.ops.deploy.remote_docker_target()
-
-        with mock.patch.dict(
-            "src.ops.deploy.os.environ",
-            {"DOCKER_HOST": "ssh://amit@192.168.1.241"},
-            clear=False,
-        ):
-            with mock.patch(
-                "src.ops.deploy.deploy_over_ssh", return_value=0
-            ) as remote_run:
-                self.assertEqual(src.ops.deploy.main(), 0)
-        remote_run.assert_called_once()
-        self.assertEqual(remote_run.call_args.args[1:], ("amit@192.168.1.241", None))
-
-    def test_sync_tar_clears_remote_project_dir_before_extracting(self):
-        tar_process = mock.MagicMock()
-        tar_process.stdout = io.BytesIO()
-        tar_process.wait.return_value = 0
-        with mock.patch(
-            "src.ops.deploy.subprocess.run",
-            return_value=subprocess.CompletedProcess([], 0),
-        ) as run:
-            src.ops.deploy._sync_tar(tar_process, "amit@example", None)
-        remote_command = run.call_args.args[0][-1]
-        # The wipe must happen before the tar extract, or stale files
-        # deleted/renamed locally would survive on the Docker host.
-        self.assertLess(
-            remote_command.index("-delete"), remote_command.index("tar -xf")
+    def test_engine_host_and_locality_follow_docker_host(self):
+        cases = (
+            ("", "127.0.0.1", True),
+            ("unix:///var/run/docker.sock", "127.0.0.1", True),
+            ("ssh://127.0.0.1", "127.0.0.1", True),
+            ("ssh://amit@192.168.1.241:2222", "192.168.1.241", False),
+            ("tcp://192.168.1.241:2375", "192.168.1.241", False),
         )
-        self.assertIn("~/model-fallback-gateway", remote_command)
+        for docker_host, host, local in cases:
+            with self.subTest(docker_host=docker_host):
+                with mock.patch.dict(
+                    os.environ, {"DOCKER_HOST": docker_host}, clear=False
+                ):
+                    self.assertEqual(src.ops.deploy.engine_host(), host)
+                    self.assertEqual(src.ops.deploy.engine_is_local(), local)
+
+    def test_engine_service_urls_use_the_docker_host(self):
+        with mock.patch.dict(
+            os.environ, {"DOCKER_HOST": "ssh://amit@192.168.1.241"}, clear=False
+        ):
+            response = contextlib.nullcontext(SimpleNamespace(status=200))
+            with mock.patch(
+                "src.ops.deploy.urlopen", return_value=response
+            ) as open_url:
+                src.ops.deploy.validate_provider_api_key(
+                    "FREEBUFF_API_KEY", "test-secret"
+                )
+            request = open_url.call_args.args[0]
+            self.assertEqual(request.full_url, "http://192.168.1.241:8787/v1/models")
+
+    def test_sync_engine_config_skips_local_engine(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_dir = Path(temporary_directory)
+            (config_dir / "blacklist.json").write_text('{"models":[]}')
+            with mock.patch.dict("src.ops.deploy.os.environ", {"DOCKER_HOST": ""}):
+                with mock.patch("src.ops.deploy.subprocess.run") as run:
+                    src.ops.deploy.sync_engine_config(config_dir)
+            run.assert_not_called()
+
+    def test_sync_engine_config_installs_bind_mounts_on_remote_engine(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_dir = Path(temporary_directory)
+            (config_dir / "blacklist.json").write_text('{"models":[]}')
+            (config_dir / "gateway.env").write_text("GEMINI_API_KEY=secret\n")
+            codex_home = config_dir / "codex-home"
+            codex_home.mkdir()
+            (codex_home / "auth.json").write_text('{"token":"secret"}')
+            (config_dir / "freepi-agent").mkdir()
+
+            with mock.patch.dict(
+                "src.ops.deploy.os.environ",
+                {"DOCKER_HOST": "ssh://amit@192.168.1.241"},
+            ):
+                with mock.patch(
+                    "src.ops.deploy.subprocess.run",
+                    return_value=subprocess.CompletedProcess([], 0, stdout=b"tar"),
+                ) as run:
+                    src.ops.deploy.sync_engine_config(config_dir)
+
+            commands = [call.args[0] for call in run.call_args_list]
+            # Directories copy if missing so container-refreshed tokens win;
+            # blacklist.json is refreshed. gateway.env stays client-side.
+            self.assertEqual(len(commands), 4)
+            self.assertIn("--skip-old-files", commands[1][-1])
+            self.assertNotIn("--skip-old-files", commands[3][-1])
+            self.assertIn("codex-home", commands[0])
+            self.assertNotIn("gateway.env", commands[0])
+            self.assertNotIn("freepi-agent", commands[0])
+            for command in (commands[1], commands[3]):
+                self.assertEqual(command[:2], ["docker", "run"])
+                self.assertIn("model-fallback-gateway:local", command)
+            self.assertNotIn("ssh", " ".join(commands[1] + commands[3]))
+            self.assertEqual(commands[2][-1], "blacklist.json")
 
     def test_dockerfile_cmd_runs_the_current_serve_module(self):
         dockerfile = (Path(__file__).resolve().parent.parent / "Dockerfile").read_text()

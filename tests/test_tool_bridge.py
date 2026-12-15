@@ -4,11 +4,24 @@ import stat
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 
+from src.gateway.tool_bridge import (
+    ToolBridgeError,
+    ToolBridgeRegistry,
+    _Session,
+)
 from src.gateway.tool_bridge_handler import handle_bridge_call, is_loopback
-from src.headless.mcp_bridge.config import build_tools
+from src.headless.mcp_bridge.config import (
+    BRIDGE_INSTRUCTIONS,
+    DENIED_OPENCODE_TOOLS,
+    build_tools,
+    cleanup_run,
+    opencode_config,
+    prepare_run,
+)
 from tests.gateway_support import GatewayTestCase
 
 STUB_CLI = textwrap.dedent(
@@ -139,6 +152,85 @@ class StubCliTests(GatewayTestCase):
             self.assertNotIn("RESULT=", message.get("content") or "")
         else:
             self.assertGreaterEqual(status, 400)
+
+
+class FatalStderrTests(unittest.TestCase):
+    def test_fatal_stderr_fails_fast_instead_of_waiting_for_timeout(self):
+        script = textwrap.dedent(
+            """\
+            #!/usr/bin/env python3
+            import sys
+            import time
+
+            print(
+                'level=ERROR run=1 message="stream error" small=false '
+                'agent=build error.error="AI_APICallError: '
+                'Free usage limit reached."',
+                file=sys.stderr,
+                flush=True,
+            )
+            time.sleep(30)
+            """
+        )
+        with tempfile.TemporaryDirectory(prefix="gw-fatal-") as directory:
+            command = str(Path(directory) / "fatal-cli")
+            Path(command).write_text(script, encoding="utf-8")
+            os.chmod(command, os.stat(command).st_mode | stat.S_IEXEC)
+            registry = ToolBridgeRegistry(endpoint="http://127.0.0.1:1")
+            try:
+                start = time.monotonic()
+                with self.assertRaisesRegex(ToolBridgeError, "Free usage limit"):
+                    registry.turn(
+                        cli="opencode",
+                        command=command,
+                        model="stub",
+                        body={
+                            "messages": [{"role": "user", "content": "do work"}],
+                            "tools": TOOLS,
+                        },
+                        session_key="fatal-session",
+                        deadline=time.monotonic() + 5,
+                    )
+                self.assertLess(time.monotonic() - start, 2)
+            finally:
+                registry.close()
+
+
+class OpenCodeInvocationTests(unittest.TestCase):
+    def test_opencode_bridge_argv_does_not_use_custom_agent(self):
+        with tempfile.TemporaryDirectory(prefix="gw-oc-inv-") as directory:
+            registry = ToolBridgeRegistry(endpoint="http://127.0.0.1:1")
+            run = prepare_run(TOOLS, root=directory)
+            session = _Session("argv-test", run, "tools-digest", "opencode")
+            try:
+                body = {
+                    "messages": [{"role": "user", "content": "do work"}],
+                    "tools": TOOLS,
+                }
+                prompt = registry._prompt(body, "opencode", session, False)
+                argv = registry._argv(
+                    session, "opencode", "opencode", "stub-model", prompt
+                )
+            finally:
+                registry.close()
+                cleanup_run(run)
+            self.assertNotIn("--agent", argv)
+            self.assertIn(BRIDGE_INSTRUCTIONS, argv[-1])
+            self.assertIn("write_file", argv[-1])
+
+    def test_opencode_config_restricts_default_agent_to_bridge(self):
+        with tempfile.TemporaryDirectory(prefix="gw-oc-config-") as directory:
+            run = prepare_run(TOOLS, root=directory)
+            try:
+                config = opencode_config(run, "http://127.0.0.1:8790", 600)
+            finally:
+                cleanup_run(run)
+            self.assertNotIn("agent", config)
+            self.assertEqual(
+                config["permission"],
+                {name: "deny" for name in DENIED_OPENCODE_TOOLS},
+            )
+            self.assertIn("gwbridge", config["mcp"])
 
 
 class BridgeRequestGuardTests(unittest.TestCase):

@@ -4,6 +4,7 @@ import unittest
 from unittest import mock
 
 from src.gateway.tool_bridge import BridgeDecision, ToolBridgeError
+from src.headless.freepi.runner import DEFAULT_EXTENSION
 from src.providers.adapter import Provider, ProviderAdapter, cooldown_scope
 from tests.gateway_support import fake_popen
 
@@ -168,6 +169,99 @@ class ProviderAdapterTests(unittest.TestCase):
         self.assertIn("USER:", command[-1])
         self.assertIn("pong", command[-1])
         self.assertTrue(adapter.headless)
+
+    def test_headless_freepi_adapter_passes_extension_and_agent_dir(self):
+        payload = {
+            "model": "auto",
+            "messages": [{"role": "user", "content": "Reply with exactly: pong"}],
+        }
+        adapter = ProviderAdapter(
+            {
+                "name": "freepi-free-pi-particle",
+                "model": "particle",
+                "freepiHeadless": True,
+                "freepiCommand": "pi",
+                "freepiAgentDir": "/tmp/freepi-agent",
+                "freepiProvider": "free-pi",
+                "retryStatuses": [429, 502, 503],
+                "retryOnNetworkError": True,
+            }
+        )
+        stdout = "\n".join(
+            [
+                '{"type":"message_end","message":{"role":"assistant",'
+                '"content":[{"type":"text","text":"pong"}],"stopReason":"stop"}}',
+                '{"type":"agent_end"}',
+            ]
+        )
+        process = fake_popen(stdout=stdout + "\n")
+        with mock.patch(
+            "src.providers.adapter.subprocess.Popen",
+            return_value=process,
+        ) as popen:
+            result = adapter.execute(
+                payload,
+                {"Accept": "application/json"},
+                time.monotonic() + 10,
+                session_id="s1",
+                session_key="hdr:s1",
+            )
+
+        self.assertEqual(result["kind"], "success")
+        self.assertEqual(result["status"], 200)
+        body = json.loads(result["body"])
+        self.assertEqual(body["choices"][0]["message"]["content"], "pong")
+        self.assertEqual(body["model"], "particle")
+        command = popen.call_args.args[0]
+        self.assertEqual(
+            command[:8],
+            [
+                "pi",
+                "--print",
+                "--mode",
+                "json",
+                "--no-session",
+                "--agent-dir",
+                "/tmp/freepi-agent",
+                "--provider",
+            ],
+        )
+        self.assertEqual(command[command.index("--provider") + 1], "free-pi")
+        self.assertEqual(command[command.index("--model") + 1], "particle")
+        self.assertEqual(
+            command[command.index("--extension") + 1],
+            str(DEFAULT_EXTENSION),
+        )
+        env = popen.call_args.kwargs["env"]
+        self.assertEqual(env["PI_CODING_AGENT_DIR"], "/tmp/freepi-agent")
+
+    def test_headless_freepi_adapter_retries_on_cli_failure(self):
+        payload = {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}
+        adapter = ProviderAdapter(
+            {
+                "name": "freepi-free-pi-particle",
+                "model": "particle",
+                "freepiHeadless": True,
+                "freepiCommand": "pi",
+                "freepiAgentDir": "/tmp/freepi-agent",
+                "freepiProvider": "free-pi",
+                "retryStatuses": [429, 502, 503],
+                "retryOnNetworkError": True,
+            }
+        )
+        process = fake_popen(stdout="", stderr="boom", returncode=1)
+        with mock.patch(
+            "src.providers.adapter.subprocess.Popen",
+            return_value=process,
+        ):
+            result = adapter.execute(
+                payload,
+                {"Accept": "application/json"},
+                time.monotonic() + 10,
+                session_id="s1",
+                session_key="hdr:s1",
+            )
+        self.assertEqual(result["kind"], "retry")
 
     def test_headless_codex_adapter_retries_on_turn_failure(self):
         payload = {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}

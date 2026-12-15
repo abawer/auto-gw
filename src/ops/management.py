@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 MAIN_CONTAINER = "model-fallback-gateway"
@@ -34,7 +35,15 @@ def _run(args: Any, **kwargs: Any) -> subprocess.CompletedProcess[Any]:
 
 
 def _docker_host() -> str:
-    return os.environ.get("DOCKER_TEST_HOST") or "localhost"
+    configured = os.environ.get("DOCKER_TEST_HOST")
+    if configured:
+        return configured
+    docker_host = os.environ.get("DOCKER_HOST", "").strip()
+    if docker_host and not docker_host.startswith("unix://"):
+        hostname = urlsplit(docker_host).hostname or ""
+        if hostname and hostname not in {"127.0.0.1", "localhost", "::1"}:
+            return f"[{hostname}]" if ":" in hostname else hostname
+    return "localhost"
 
 
 def living_setup() -> list[str] | None:

@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import threading
 import unittest
@@ -248,6 +250,48 @@ class ForwardingTests(GatewayTestCase):
         self.assertEqual(body, b"ok")
         self.assertEqual(len(backup.calls), 1)
 
+    def test_unexpected_exception_is_logged_and_rotates_to_next_provider(self):
+        backup_url, backup = self.start_upstream(
+            lambda payload: {"status": 200, "body": b"ok"}
+        )
+        server, gateway_url = self.start_gateway(
+            [
+                {"name": "bad", "baseUrl": "", "model": "bad-model"},
+                {"name": "backup", "baseUrl": backup_url + "/v1", "model": "backup"},
+            ]
+        )
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status, _, body = self.request(
+                gateway_url + "/v1",
+                "/chat/completions",
+                {"model": "auto", "messages": []},
+            )
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"ok")
+        self.assertEqual(len(backup.calls), 1)
+        self.assertIn("bad (bad-model) failed with ValueError", output.getvalue())
+        self.assertIn("Traceback", output.getvalue())
+        snapshot = [provider.name for provider in server.provider_snapshot()]
+        self.assertEqual(snapshot, ["backup", "bad"])
+
+    def test_unexpected_exception_returns_502_when_no_provider_succeeds(self):
+        _, gateway_url = self.start_gateway(
+            [{"name": "bad", "baseUrl": "", "model": "bad-model"}]
+        )
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status, _, body = self.request(
+                gateway_url + "/v1",
+                "/chat/completions",
+                {"model": "auto", "messages": []},
+            )
+        self.assertEqual(status, 502)
+        self.assertEqual(
+            json.loads(body), {"error": {"message": "Fallback upstream request failed"}}
+        )
+        self.assertIn("bad (bad-model) failed with ValueError", output.getvalue())
+
     def test_adds_google_validator_signature_for_tool_call_history(self):
         first_url, first = self.start_upstream(
             lambda payload: {"status": 429, "body": b"limited"}
@@ -372,6 +416,66 @@ class ForwardingTests(GatewayTestCase):
         self.assertEqual(status, 503)
         self.assertEqual(body, b'{"error":"unavailable"}')
         self.assertEqual(backup.calls, [])
+
+    def test_non_stream_request_with_sse_upstream_returns_json_completion(self):
+        sse = (
+            b'data: {"id":"g1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"Hello"},"finish_reason":null}]}\n\n'
+            b'data: {"id":"g1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":" world"},"finish_reason":null}]}\n\n'
+            b'data: {"id":"g1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
+            b"data: [DONE]\n\n"
+        )
+        upstream_url, upstream = self.start_upstream(
+            lambda payload: {
+                "status": 200,
+                "headers": {"Content-Type": "text/event-stream"},
+                "chunks": [sse],
+            }
+        )
+        _, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "freebuff",
+                    "baseUrl": upstream_url + "/v1",
+                    "model": "Solar-Mini-4.5",
+                }
+            ]
+        )
+        # Non-stream client request: some proxies answer with SSE anyway.
+        status, headers, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("application/json", headers.get("Content-Type", ""))
+        payload = json.loads(body)
+        self.assertEqual(payload["object"], "chat.completion")
+        self.assertEqual(payload["choices"][0]["message"]["content"], "Hello world")
+        self.assertEqual(payload["choices"][0]["finish_reason"], "stop")
+        self.assertEqual(len(upstream.calls), 1)
+
+    def test_non_stream_request_with_buffered_json_upstream_returns_full_body(self):
+        # Regression: reading the upstream body to test for SSE must not leave
+        # the client with an empty response when the body is plain JSON.
+        upstream_url, _ = self.start_upstream(
+            lambda payload: {
+                "status": 200,
+                "body": b'{"id":"x","object":"chat.completion","choices":[]}',
+            }
+        )
+        _, gateway_url = self.start_gateway(
+            [{"name": "p", "baseUrl": upstream_url + "/v1", "model": "m1"}]
+        )
+        status, _, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            json.loads(body),
+            {"id": "x", "object": "chat.completion", "choices": []},
+        )
 
     def test_keyless_kilo_provider_does_not_forward_client_authorization(self):
         upstream_url, upstream = self.start_upstream(

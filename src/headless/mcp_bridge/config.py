@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any
 
 SERVER_NAME = "gwbridge"
-BRIDGE_AGENT = "gwbridge"
 DEFAULT_ENDPOINT = "http://127.0.0.1:8790"
 DEFAULT_CALL_TTL_SECONDS = 600.0
 CALL_TIMEOUT_MARGIN_SECONDS = 30.0
@@ -134,8 +133,15 @@ def prepare_run(tools: Any, root: str | None = None) -> BridgeRun:
 
 
 def opencode_config(run: BridgeRun, endpoint: str, call_ttl: float) -> dict[str, Any]:
-    """Project config: MCP server plus an agent that can only use the bridge."""
+    """Project config: MCP server plus a default agent restricted to the bridge.
+
+    OpenCode headless does not reliably load a custom ``--agent`` in this
+    CLI version; a custom agent can also trigger the provider's refusal path
+    before any tool is attempted. Restricting the default agent with
+    top-level permissions keeps the same behavior without passing an agent.
+    """
     return {
+        "permission": {name: "deny" for name in DENIED_OPENCODE_TOOLS},
         "mcp": {
             SERVER_NAME: {
                 "type": "local",
@@ -146,14 +152,6 @@ def opencode_config(run: BridgeRun, endpoint: str, call_ttl: float) -> dict[str,
                 "timeout": int((call_ttl + CALL_TIMEOUT_MARGIN_SECONDS) * 1000),
             }
         },
-        "agent": {
-            BRIDGE_AGENT: {
-                "description": "Tools executed by the calling client",
-                "mode": "primary",
-                "prompt": BRIDGE_INSTRUCTIONS,
-                "permission": {name: "deny" for name in DENIED_OPENCODE_TOOLS},
-            }
-        },
     }
 
 
@@ -161,6 +159,70 @@ def write_opencode_config(run: BridgeRun, endpoint: str, call_ttl: float) -> Non
     path = os.path.join(run.directory, "opencode.json")
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(opencode_config(run, endpoint, call_ttl), handle, ensure_ascii=False)
+
+
+FREEPI_AUTH_FILES = (
+    "credentials.json",
+    "auth.json",
+    "settings.json",
+    "models-store.json",
+    "default-model.json",
+    "auto-model.json",
+    "agent-drive-offer.json",
+    "consent.json",
+    "last-seen-version",
+    "source-asked",
+)
+
+
+def _link_or_copy(source: Path, target: Path) -> None:
+    if target.exists() or target.is_symlink():
+        return
+    try:
+        target.symlink_to(source)
+    except OSError:
+        if source.is_dir():
+            shutil.copytree(source, target)
+        else:
+            shutil.copy2(source, target)
+
+
+def prepare_freepi_run(
+    tools: Any, agent_dir: str | None, root: str | None = None
+) -> BridgeRun:
+    """Create a per-run pi agent dir that reuses auth but owns MCP config."""
+    run = prepare_run(tools, root=root)
+    source = Path(agent_dir).expanduser() if agent_dir else None
+    if source and source.is_dir():
+        for name in FREEPI_AUTH_FILES:
+            item = source / name
+            if item.exists():
+                _link_or_copy(item, Path(run.directory) / name)
+    return run
+
+
+def pi_mcp_config(run: BridgeRun, endpoint: str, call_ttl: float) -> dict[str, Any]:
+    """Pi MCP config exposing only the gateway bridge as a direct tool server."""
+    return {
+        "mcpServers": {
+            SERVER_NAME: {
+                "command": sys.executable,
+                "args": [BRIDGE_SERVER_PATH],
+                "env": bridge_environment(run, endpoint, call_ttl),
+                "timeout": int(call_ttl + CALL_TIMEOUT_MARGIN_SECONDS),
+                "exposure": "direct",
+                "description": "Client-hosted tools bridged through the gateway",
+            }
+        }
+    }
+
+
+def write_pi_mcp_config(run: BridgeRun, endpoint: str, call_ttl: float) -> None:
+    path = os.path.join(run.directory, "mcp.json")
+    if os.path.lexists(path):
+        os.unlink(path)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(pi_mcp_config(run, endpoint, call_ttl), handle, ensure_ascii=False)
 
 
 def codex_overrides(run: BridgeRun, endpoint: str, call_ttl: float) -> list[str]:

@@ -14,18 +14,23 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from src.headless.codex.runner import parse_json_output as codex_parse_json_output
+from src.headless.freepi.runner import DEFAULT_EXTENSION
+from src.headless.freepi.runner import build_command as freepi_build_command
+from src.headless.freepi.runner import parse_json_output as freepi_parse_json_output
 from src.headless.mcp_bridge.config import (
-    BRIDGE_AGENT,
     BRIDGE_INSTRUCTIONS,
     BridgeRun,
     cleanup_run,
     codex_argv,
     codex_overrides,
+    prepare_freepi_run,
     prepare_run,
     write_opencode_config,
+    write_pi_mcp_config,
 )
 from src.headless.messages import digest, request_key, tool_results
 from src.headless.opencode.runner import build_command as opencode_build_command
+from src.headless.opencode.runner import extract_fatal_stderr_error
 from src.headless.opencode.runner import parse_json_output as opencode_parse_json_output
 from src.headless.runner import render_prompt_for_headless
 
@@ -86,10 +91,14 @@ class _Session:
         self.cli = cli
         self.command = ""
         self.model = ""
+        self.provider: str | None = None
+        self.agent_dir: str | None = None
         self.base_messages: list[Any] = []
         self.process: subprocess.Popen[str] | None = None
         self.stdout_lines: list[str] = []
         self.stderr_lines: list[str] = []
+        self.fatal_error: str | None = None
+        self.fatal_lock = threading.Lock()
         self.readers: list[threading.Thread] = []
         self.lock = threading.Lock()
         self.parked: OrderedDict[str, ParkedCall] = OrderedDict()
@@ -137,6 +146,8 @@ class ToolBridgeRegistry:
         session_key: str,
         deadline: float,
         max_corrective_retries: int = DEFAULT_MAX_CORRECTIVE_RETRIES,
+        agent_dir: str | None = None,
+        provider: str | None = None,
     ) -> BridgeDecision:
         """Run or continue one bridged turn; returns text or parked tool calls."""
         if self._closed:
@@ -156,7 +167,14 @@ class ToolBridgeRegistry:
             self._remember(session, turn_digest, decision)
             return decision
         session = self._new_session(
-            session_key, body, cli, command, model, max_corrective_retries
+            session_key,
+            body,
+            cli,
+            command,
+            model,
+            max_corrective_retries,
+            agent_dir=agent_dir,
+            provider=provider,
         )
         decision = self._await_decision(session, body, deadline)
         self._remember(session, turn_digest, decision)
@@ -247,14 +265,24 @@ class ToolBridgeRegistry:
         command: str,
         model: str,
         max_corrective_retries: int,
+        agent_dir: str | None = None,
+        provider: str | None = None,
     ) -> _Session:
         self._evict_for_capacity()
-        run = prepare_run(body.get("tools"))
+        if cli == "pi":
+            run = prepare_freepi_run(body.get("tools"), agent_dir)
+        else:
+            run = prepare_run(body.get("tools"))
         session = _Session(session_key, run, digest(body.get("tools")), cli)
         messages = body.get("messages")
         session.base_messages = list(messages) if isinstance(messages, list) else []
         session.corrective_used = max(0, max_corrective_retries)
-        write_opencode_config(run, self.endpoint, self.call_ttl)
+        session.provider = provider
+        session.agent_dir = agent_dir
+        if cli == "pi":
+            write_pi_mcp_config(run, self.endpoint, self.call_ttl)
+        elif cli == "opencode":
+            write_opencode_config(run, self.endpoint, self.call_ttl)
         with self._lock:
             self._sessions[session_key] = session
             self._by_run[run.session_id] = session
@@ -272,10 +300,16 @@ class ToolBridgeRegistry:
     ) -> None:
         prompt = self._prompt(body, cli, session, corrective)
         argv = self._argv(session, cli, command, model, prompt)
+        env = (
+            {**os.environ, "PI_CODING_AGENT_DIR": session.run.directory}
+            if cli == "pi"
+            else None
+        )
         try:
             process = subprocess.Popen(
                 argv,
                 cwd=session.run.directory,
+                env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -293,6 +327,7 @@ class ToolBridgeRegistry:
         session.state = "running"
         session.stdout_lines = []
         session.stderr_lines = []
+        session.fatal_error = None
         session.park_event.clear()
         session.readers = self._start_readers(session, process)
 
@@ -305,14 +340,11 @@ class ToolBridgeRegistry:
     ) -> str:
         prompt = render_prompt_for_headless(body)
         names = ", ".join(dict.fromkeys(session.run.tool_names.values()))
-        if cli == "codex":
-            extra = BRIDGE_INSTRUCTIONS + f" Client tools: {names}."
-            if corrective:
-                extra = CORRECTIVE_INSTRUCTIONS + f" Client tools: {names}."
-            return f"{extra}\n\n{prompt}"
-        if corrective:
-            return f"{CORRECTIVE_INSTRUCTIONS}\n\n{prompt}"
-        return prompt
+        if cli == "codex" and corrective:
+            extra = CORRECTIVE_INSTRUCTIONS
+        else:
+            extra = BRIDGE_INSTRUCTIONS
+        return f"{extra}\n\n{prompt}\n\nClient tools: {names}."
 
     def _argv(
         self,
@@ -325,7 +357,17 @@ class ToolBridgeRegistry:
         if cli == "codex":
             overrides = codex_overrides(session.run, self.endpoint, self.call_ttl)
             return codex_argv(command, model, prompt, overrides)
-        return opencode_build_command(command, model, prompt, BRIDGE_AGENT)
+        if cli == "pi":
+            return freepi_build_command(
+                command,
+                model,
+                prompt,
+                agent_dir=session.run.directory,
+                provider=session.provider,
+                no_builtin_tools=True,
+                extension=DEFAULT_EXTENSION,
+            )
+        return opencode_build_command(command, model, prompt)
 
     # -- waiting and decisions ---------------------------------------------
 
@@ -336,6 +378,10 @@ class ToolBridgeRegistry:
             process = session.process
             if process is not None and process.poll() is not None:
                 return self._finalize(session, body, deadline)
+            fatal = self._fatal_error(session)
+            if fatal:
+                self._drop(session)
+                raise ToolBridgeError(fatal)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 self._drop(session)
@@ -348,6 +394,21 @@ class ToolBridgeRegistry:
             if calls:
                 session.state = "parked"
                 return BridgeDecision(None, tuple(calls))
+
+    def _fatal_error(self, session: _Session) -> str | None:
+        if session.cli != "opencode":
+            return None
+        with session.fatal_lock:
+            if session.fatal_error is not None:
+                return session.fatal_error
+        for line in session.stderr_lines:
+            error = extract_fatal_stderr_error(line)
+            if error:
+                with session.fatal_lock:
+                    if session.fatal_error is None:
+                        session.fatal_error = error
+                return error
+        return None
 
     def _take_pending(self, session: _Session) -> list[dict[str, Any]]:
         calls = []
@@ -374,6 +435,10 @@ class ToolBridgeRegistry:
         self._join_readers(session)
         stdout = "".join(session.stdout_lines)
         stderr = "".join(session.stderr_lines)
+        fatal = self._fatal_error(session)
+        if fatal:
+            self._drop(session)
+            raise ToolBridgeError(fatal)
         text, error = self._parse(session, stdout)
         if text is None:
             message = error or stderr.strip() or "bridged CLI exited without text"
@@ -387,6 +452,8 @@ class ToolBridgeRegistry:
     def _parse(self, session: _Session, stdout: str) -> tuple[str | None, str | None]:
         if session.cli == "codex":
             return codex_parse_json_output(stdout)
+        if session.cli == "pi":
+            return freepi_parse_json_output(stdout)
         return opencode_parse_json_output(stdout)
 
     def _needs_correction(self, session: _Session, stdout: str) -> bool:
