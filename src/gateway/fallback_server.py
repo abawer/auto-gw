@@ -80,6 +80,10 @@ class FallbackServer(ThreadingHTTPServer):
         with self.providers_lock:
             return list(self.providers)
 
+    def front_candidate(self) -> ProviderAdapter | None:
+        with self.providers_lock:
+            return self.providers[0] if self.providers else None
+
     def _move_to_front_locked(self, adapter: ProviderAdapter) -> bool:
         """Move adapter to index 0; caller must hold providers_lock."""
         try:

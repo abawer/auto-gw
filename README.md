@@ -139,6 +139,9 @@ the resolved provider and upstream model in a few places:
 - `GET /stats` (and `./cli stats`) returns in-memory usage counters and
   `last_used_at` timestamps per proxy/model, sorted by most recent use (reset on
   restart).
+- `GET /candidate` returns the current front provider/model
+  (`{"name", "provider", "model"}`) without rotating the queue; `404` when no
+  providers are configured.
 
 ## Deployment layout
 
@@ -410,13 +413,13 @@ concatenate into exactly the repaired arguments. Anything the schema cannot
 justify is left untouched, so the client still reports its own accurate error.
 `[gateway] repaired tool arguments from <provider>` marks a rewrite.
 
-## Tool-call matrix
+## Tool-call coverage
 
 `tests/exerciser.py` drives both client surfaces (OpenAI-compatible
 `/v1/chat/completions` and Anthropic `/v1/messages`) through one tool flow —
 create a file, edit it, then read it back with the shell — against every
-provider the gateway reports in `GET /stats`, rotating the queue with
-`POST /cooldown` between rounds. Tool calls are executed by the harness,
+provider the gateway reports in `GET /stats`, reading the current front with
+`GET /candidate` and rotating the queue with `POST /cooldown` between rounds. Tool calls are executed by the harness,
 exactly where a client would execute them.
 
 Nothing outside a fresh temporary directory is read or written. The shell tool
@@ -429,7 +432,7 @@ the sandbox the same way the file tools map them.
 It is a plain HTTP client: it knows nothing about Docker. It takes the host
 from `ops.management.docker_host()` — the same resolver the CLI uses, so
 `DOCKER_TEST_HOST` / `DOCKER_HOST` are honoured — and `--base-url` or
-`GW_MATRIX_BASE_URL` override it. `http://127.0.0.1:8790` is the last resort. If
+`GW_COVERAGE_BASE_URL` override it. `http://127.0.0.1:8790` is the last resort. If
 the gateway does not answer `/healthz`, the run aborts before the first case
 instead of reporting a screen of skips.
 
@@ -441,9 +444,16 @@ checked with no model calls and no network.
 ```sh
 ./tests/exerciser.py                     # wherever ./cli check --url points
 ./tests/exerciser.py --self-check        # stub gateway, checks the tool itself
-./tests/exerciser.py --surfaces anthropic --timeout 120
-GW_MATRIX_BASE_URL=http://other-host:8790 python3 -m pytest tests/test_exerciser.py
+./tests/exerciser.py --clients anthropic --timeout 120
+./tests/exerciser.py --provider kilo                # only Kilo candidates
+./tests/exerciser.py --model glm-5.3-flash          # only this model id
+GW_COVERAGE_BASE_URL=http://other-host:8790 python3 -m pytest tests/test_exerciser.py
 ```
+
+`--provider` (provider family, e.g. `kilo`) and `--model` (exact model id)
+restrict the run to matching candidates; the queue is rotated to the first
+match and stops once all matching candidates are covered. An unmatched filter
+aborts with exit status `2`.
 
 The report separates all three outcomes and never counts a skip as a pass:
 
@@ -458,7 +468,7 @@ Attribution comes from `GET /stats` counter deltas, not from the response
 `model` field: fallback happens inside the gateway, so the model that answered
 is the one whose success counter moved. Exit status is `1` when any case
 failed, `2` when the gateway is unreachable, `0` otherwise. The same run is
-available as a pytest case, which is skipped unless `GW_MATRIX_BASE_URL` is
+available as a pytest case, which is skipped unless `GW_COVERAGE_BASE_URL` is
 set.
 
 ## Tests

@@ -16,7 +16,7 @@ one model, `auto`; the server owns provider routing and credentials.
 | Module | Role |
 | --- | --- |
 | `src/gateway/serve.py`, `src/gateway/fallback_server.py` | Server bootstrap (`ThreadingHTTPServer`) |
-| `src/gateway/gateway_handler.py` | Endpoints: `GET /v1/models`, `POST /v1/chat/completions`, `POST /cooldown` (intentional rotation), `GET /healthz`, `GET /stats`, `POST /internal/bridge/call` (loopback only) |
+| `src/gateway/gateway_handler.py` | Endpoints: `GET /v1/models`, `POST /v1/chat/completions`, `POST /cooldown` (intentional rotation; `scope` `model` default or `provider`), `GET /candidate` (read-only front provider/model), `GET /healthz`, `GET /stats`, `POST /internal/bridge/call` (loopback only) |
 | `src/gateway/anthropic_messages.py` | Anthropic surface: `POST /v1/messages`, `/v1/messages/count_tokens`; captures the fallback response and relays the translated body |
 | `src/gateway/anthropic_request.py` | Anthropic Messages request → gateway chat payload (system, tool_use/tool_result, tools, images, thinking) |
 | `src/gateway/anthropic_response.py` | OpenAI response → Anthropic message / SSE events, plus Anthropic-shaped errors |
@@ -37,7 +37,7 @@ one model, `auto`; the server owns provider routing and credentials.
 | `src/headless/prompt.py` | Prompt file handed to every headless CLI as stdin (keeps it out of argv) |
 | `src/gateway/thought_signatures.py`, `src/gateway/signature_capture.py` | Google `thought_signature` cache per session |
 | `src/gateway/tool_call_repair.py`, `src/gateway/tool_arguments.py` | Textual tool-call fence repair; schema-driven tool argument-key repair |
-| `tests/exerciser.py` | Client-surface × provider tool-call matrix (create + edit + shell run; live or `--self-check`) |
+| `tests/exerciser.py` | Client-surface × provider tool-call coverage (create + edit + shell run; live or `--self-check`) |
 | `src/gateway/reasoning.py` | `reasoning_effort` floor |
 | `src/gateway/gateway_stats.py` | In-memory per-proxy/model counters behind `GET /stats` |
 | `src/gateway/gateway_errors.py` | `GatewayRequestError` |
@@ -209,7 +209,7 @@ pre-commit run --all-files               # same checks as the commit hook
 ./cli next     # rotate away from the current model to the next candidate
 ./cli purge    # remove stack + install-folder configs (interactive)
 
-./tests/exerciser.py                                  # live tool matrix
+./tests/exerciser.py                                  # live tool coverage
 ./tests/exerciser.py --self-check                     # stub-gateway self-check
 ```
 
@@ -270,7 +270,7 @@ Running bare (`python3 -m src.gateway.serve`) needs the env config and
   written first and any top-level duplicate replaced). `pi` only updates on an
   explicit `pi update`. Don't disable updates with `codex exec -c …`: that flag
   is deprecated in 0.179. Bump a pin deliberately and re-run the tool-call
-  matrix — both CLIs change flag parsing and stdin/prompt handling between
+  coverage — both CLIs change flag parsing and stdin/prompt handling between
   releases.
 - The gateway image installs the OpenCode, Codex, free-pi, and Pi CLIs and
   bind-mounts `blacklist.json` (read-only), `codex-home`, and `freepi-agent`;
@@ -313,7 +313,7 @@ Running bare (`python3 -m src.gateway.serve`) needs the env config and
 - Tests mirror modules: `tests/test_<module>.py` (unittest style, helpers in
   `tests/gateway_support.py`). Add or update unit tests with any behavior
   change; verify with the focused test module and full `python3 -m pytest` suite.
-- End-to-end validation must cover the client/provider matrix through the
+- End-to-end validation must cover the client/provider coverage through the
   modified gateway: Pi and OpenCode CLI agents using the OpenAI-compatible
   surface, and Claude Code CLI using Anthropic Messages; exercise each enabled
   provider with requests both without tools and with a complete tool-call /
@@ -321,7 +321,7 @@ Running bare (`python3 -m src.gateway.serve`) needs the env config and
   when enabled, plus Codex, FreePi, Kilo, Gemini, and Freebuff when configured.
   Confirm
   which provider served each case from gateway observability; record unavailable
-  or unconfigured combinations as skipped rather than passed. Keep this matrix
+  or unconfigured combinations as skipped rather than passed. Keep this coverage
   current when clients, API surfaces, provider paths, or tool handling change.
 - Update `README.md` when endpoints, env vars, fallback order, or CLI
   commands change; keep this file accurate when architecture changes.

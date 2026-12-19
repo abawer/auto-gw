@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Client/provider matrix exerciser for tool calling (non-destructive).
+"""Client/provider coverage exerciser for tool calling (non-destructive).
 
-Drives the gateway's two client surfaces — OpenAI-compatible
+Drives the gateway's two client types — OpenAI-compatible
 `/v1/chat/completions` (pi, OpenCode) and Anthropic `/v1/messages`
 (Claude Code) — through one tool flow against every provider the gateway
 reports in `GET /stats`, rotating the queue with `POST /cooldown`
@@ -20,7 +20,7 @@ Usage:
     ./tests/exerciser.py                        # gateway on 127.0.0.1:8790
     ./tests/exerciser.py --base-url http://other-host:8790
     ./tests/exerciser.py --self-check           # stub gateway, no model calls
-    ./tests/exerciser.py --surfaces anthropic --timeout 120
+    ./tests/exerciser.py --clients anthropic --timeout 120
 
 Every case reports PASS (file created, edited, and read back by the shell),
 FAIL (a tool was asked for and the expected state was not reached), or SKIP
@@ -43,7 +43,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -136,7 +136,7 @@ class Sandbox:
     """Temporary directory that is the only place tool calls may touch."""
 
     def __init__(self, root: str | None = None) -> None:
-        self.root = Path(root or tempfile.mkdtemp(prefix="gw-matrix-")).resolve()
+        self.root = Path(root or tempfile.mkdtemp(prefix="gw-coverage-")).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.written: list[Path] = []
 
@@ -279,14 +279,20 @@ def run_tool(sandbox: Sandbox, name: str, arguments: Any) -> tuple[str, bool]:
 
 @dataclass
 class Case:
-    surface: str
+    client: str
+    provider: str = ""
     intended: str = ""
     served: str = ""
     status: str = RUNNING
     detail: str = ""
     reason: str = ""
-    steps: int = 0
+    tool_calls: int = 0
+    tool_calls_tried: int = 0
+    chat_calls: int = 0
+    chat_calls_tried: int = 0
     shell_output: str = ""
+    tool_errors: list[str] = field(default_factory=list)
+    tool_log: list[str] = field(default_factory=list)
 
 
 def _decode_arguments(raw: Any) -> dict[str, Any]:
@@ -400,7 +406,7 @@ def _error_text(body: dict[str, Any]) -> str:
 
 def drive_openai(client: HttpClient, sandbox: Sandbox, timeout: float) -> Case:
     """Run the create-then-edit flow through /v1/chat/completions."""
-    case = Case(surface="openai")
+    case = Case(client="openai")
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": user_prompt()},
@@ -410,13 +416,14 @@ def drive_openai(client: HttpClient, sandbox: Sandbox, timeout: float) -> Case:
         if time.monotonic() > deadline:
             return _timed_out(case, timeout)
         status, body = _openai_call(client, messages)
+        case.chat_calls_tried += 1
         if status != 200:
             _mark_unavailable(case, status, body)
             return case
+        case.chat_calls += 1
         message = (body.get("choices") or [{}])[0].get("message", {})
         calls = message.get("tool_calls") or []
         if not calls:
-            case.steps = step
             break
         messages.append(
             {
@@ -429,6 +436,12 @@ def drive_openai(client: HttpClient, sandbox: Sandbox, timeout: float) -> Case:
             name = (call.get("function") or {}).get("name", "")
             args = _decode_arguments((call.get("function") or {}).get("arguments"))
             result, is_error = run_tool(sandbox, name, args)
+            case.tool_log.append(name)
+            case.tool_calls_tried += 1
+            if is_error:
+                case.tool_errors.append(f"{name}: {result[:120]}")
+            else:
+                case.tool_calls += 1
             if name == "run_shell":
                 case.shell_output = "" if is_error else result
             messages.append(
@@ -438,7 +451,6 @@ def drive_openai(client: HttpClient, sandbox: Sandbox, timeout: float) -> Case:
                     "content": result,
                 }
             )
-            case.steps = step + 1
             if is_error and not calls:
                 break
     return _judge(case, sandbox)
@@ -455,7 +467,7 @@ def _openai_call(
 
 def drive_anthropic(client: HttpClient, sandbox: Sandbox, timeout: float) -> Case:
     """Run the create-then-edit flow through /v1/messages."""
-    case = Case(surface="anthropic")
+    case = Case(client="anthropic")
     messages: list[dict[str, Any]] = [
         {"role": "user", "content": user_prompt()},
     ]
@@ -473,19 +485,26 @@ def drive_anthropic(client: HttpClient, sandbox: Sandbox, timeout: float) -> Cas
                 "tools": anthropic_tools(),
             },
         )
+        case.chat_calls_tried += 1
         if status != 200:
             _mark_unavailable(case, status, body)
             return case
+        case.chat_calls += 1
         blocks = body.get("content") or []
         uses = [block for block in blocks if block.get("type") == "tool_use"]
         if not uses:
-            case.steps = step
             break
         messages.append({"role": "assistant", "content": blocks})
         results = []
         for use in uses:
             name = use.get("name", "")
             result, is_error = run_tool(sandbox, name, use.get("input"))
+            case.tool_log.append(name)
+            case.tool_calls_tried += 1
+            if is_error:
+                case.tool_errors.append(f"{name}: {result[:120]}")
+            else:
+                case.tool_calls += 1
             if name == "run_shell":
                 case.shell_output = "" if is_error else result
             results.append(
@@ -496,7 +515,6 @@ def drive_anthropic(client: HttpClient, sandbox: Sandbox, timeout: float) -> Cas
                 }
             )
         messages.append({"role": "user", "content": results})
-        case.steps = step + 1
     return _judge(case, sandbox)
 
 
@@ -538,6 +556,40 @@ def _fail(case: Case, detail: str) -> Case:
     return case
 
 
+def _tool_sequence(names: list[str]) -> str:
+    """Compress consecutive repeats: [a, a, b] -> 'a×2, b'."""
+    runs: list[tuple[str, int]] = []
+    for name in names:
+        if runs and runs[-1][0] == name:
+            runs[-1] = (name, runs[-1][1] + 1)
+        else:
+            runs.append((name, 1))
+    return ", ".join(name if count == 1 else f"{name}×{count}" for name, count in runs)
+
+
+def _case_note(case: Case) -> str:
+    """The report detail: outcome, failed tool calls, and (on FAIL) tool order."""
+    parts = [case.reason if case.status == SKIP else case.detail]
+    if case.tool_errors:
+        parts.append(f"tool errors: {'; '.join(case.tool_errors)}")
+    if case.status == FAIL and case.tool_log:
+        parts.append(f"tools: {_tool_sequence(case.tool_log)}")
+    return " · ".join(part for part in parts if part)
+
+
+def provider_family(name: str | None) -> str:
+    """Mirror the gateway's /stats proxy key for an adapter name."""
+    name = str(name or "unknown")
+    for prefix in ("opencode-", "codex-", "kilo-", "freepi-"):
+        if name.startswith(prefix):
+            return prefix.rstrip("-")
+    return name
+
+
+def case_label(provider: str, model: str) -> str:
+    return f"{provider} / {model}" if provider else model
+
+
 def gateway_url_from_management() -> str | None:
     """Ask ops.management which host serves the stack.
 
@@ -556,24 +608,24 @@ def gateway_url_from_management() -> str | None:
 
 
 def resolve_base_url(explicit: str | None) -> str:
-    """--base-url, then $GW_MATRIX_BASE_URL, then the Docker host, then localhost."""
+    """--base-url, then $GW_COVERAGE_BASE_URL, then the Docker host, then localhost."""
     if explicit:
         return explicit
-    configured = os.environ.get("GW_MATRIX_BASE_URL")
+    configured = os.environ.get("GW_COVERAGE_BASE_URL")
     if configured:
         return configured
     return gateway_url_from_management() or f"http://127.0.0.1:{DEFAULT_PORT}"
 
 
-def fetch_targets(client: HttpClient) -> list[str]:
-    """Every configured provider/model the gateway reports in GET /stats."""
+def fetch_targets(client: HttpClient) -> list[tuple[str, str]]:
+    """Every (provider, model) the gateway reports in GET /stats."""
     stats = client.get("/stats")
-    targets: list[str] = []
-    for models in (stats.get("proxies") or {}).values():
+    targets: list[tuple[str, str]] = []
+    for provider, models in (stats.get("proxies") or {}).items():
         for entry in models or []:
             model = entry.get("model")
             if isinstance(model, str) and model:
-                targets.append(model)
+                targets.append((str(provider), model))
     return targets
 
 
@@ -582,6 +634,12 @@ def rotate(client: HttpClient, scope: str = "model") -> dict[str, Any] | None:
     status, body = client.post("/cooldown", {"scope": scope})
     front = body.get("next")
     return front if status == 200 and isinstance(front, dict) else None
+
+
+def current_front(client: HttpClient) -> dict[str, Any] | None:
+    """Read the front candidate without rotating the queue."""
+    body = client.get("/candidate")
+    return body if isinstance(body.get("model"), str) and body["model"] else None
 
 
 def front_model(front: dict[str, Any] | None) -> str:
@@ -653,31 +711,68 @@ def _attribute(
     return case
 
 
+def _progress(line: str, previous: int = 0) -> int:
+    """Rewrite the current progress line in place and return its length."""
+    print(f"\r{line}{' ' * max(0, previous - len(line))}", end="", flush=True)
+    return len(line)
+
+
 def run_round(
-    client: HttpClient, intended: str, surfaces: list[str], timeout: float
+    http: HttpClient,
+    provider: str,
+    intended: str,
+    clients: list[str],
+    timeout: float,
 ) -> list[Case]:
     cases = []
-    for surface in surfaces:
-        before = stats_counters(client)
+    label = case_label(provider, intended)
+    for index, client in enumerate(clients):
+        width = _progress(f"  {label} · {client}: running")
+        before = stats_counters(http)
         sandbox = Sandbox()
         try:
-            drive = drive_openai if surface == "openai" else drive_anthropic
-            case = drive(client, sandbox, timeout)
+            drive = drive_openai if client == "openai" else drive_anthropic
+            case = drive(http, sandbox, timeout)
         finally:
             shutil.rmtree(sandbox.root, ignore_errors=True)
+        case.provider = provider
         case.intended = intended
-        cases.append(_attribute(case, intended, before, stats_counters(client)))
+        case = _attribute(case, intended, before, stats_counters(http))
+        note = _case_note(case)
+        suffix = f" — {note}" if note else ""
+        _progress(f"  {label} · {client}: {case.status}{suffix}", width)
+        print(flush=True)
+        cases.append(case)
+        if case.status != SKIP:
+            continue
+        # The provider already refused or timed out for one client; asking the
+        # same candidate from another client only repeats the failure.
+        for other in clients[index + 1 :]:
+            reason = f"skipped: {label} already unavailable on {client}"
+            print(f"  {label} · {other}: SKIP — {reason}", flush=True)
+            cases.append(
+                Case(
+                    client=other,
+                    provider=provider,
+                    intended=intended,
+                    status=SKIP,
+                    reason=reason,
+                )
+            )
+        break
     return cases
 
 
-def run_matrix(
-    client: HttpClient,
-    surfaces: list[str],
+def run_coverage(
+    http: HttpClient,
+    clients: list[str],
     timeout: float,
     rounds: int,
     settle: float,
+    provider_filter: str = "",
+    model_filter: str = "",
 ) -> list[Case]:
-    """Walk the queue, running every surface against each front candidate.
+    """Walk the queue, running every client against each front candidate.
 
     A provider that falls back in one round is skipped for the rest of the run
     (that is what `429 / no capacity` looks like), so the walk advances instead
@@ -686,86 +781,157 @@ def run_matrix(
     cases: list[Case] = []
     exercised: list[str] = []
     unavailable: list[str] = []
-    front = rotate(client)
+    targets = [
+        target
+        for target in fetch_targets(http)
+        if _target_matches(target, provider_filter, model_filter)
+    ]
+    seen_fronts: set[str] = set()
+    front = current_front(http) or rotate(http)
     walked = 0
-    for _ in range(rounds):
-        intended = _next_available(client, front_model(front), unavailable)
+
+    def covered() -> bool:
+        return all(
+            any(same_model(model, seen) for seen in exercised)
+            for _provider, model in targets
+        )
+
+    while rounds <= 0 or walked < rounds:
+        if rounds <= 0 and targets and covered():
+            break
+        front = _next_available(http, front, unavailable, provider_filter, model_filter)
+        intended = front_model(front)
         if not intended:
             break
-        round_cases = run_round(client, intended, surfaces, timeout)
+        provider = _front_provider(front)
+        label = case_label(provider, intended)
+        if rounds <= 0 and label in seen_fronts:
+            break
+        seen_fronts.add(label)
+        print(f"[{walked + 1}] {label}", flush=True)
+        round_cases = run_round(http, provider, intended, clients, timeout)
         cases.extend(round_cases)
         exercised.append(intended)
         exercised.extend(case.served for case in round_cases if case.served)
-        if any(case.status == SKIP and case.served for case in round_cases):
+        if any(case.status == SKIP for case in round_cases):
             unavailable.append(intended)
         walked += 1
         time.sleep(settle)
-        front = rotate(client)
+        front = rotate(http)
     reason = (
         f"not exercised: --rounds {rounds} limit reached"
-        if walked >= rounds
-        else "never reached: unavailable while the queue rotated"
+        if rounds > 0 and walked >= rounds
+        else "never reached: queue rotation did not reach it"
     )
-    cases.extend(_unreached_cases(client, exercised, surfaces, reason))
+    cases.extend(_unreached_cases(targets, exercised, clients, reason))
     return cases
 
 
-def _next_available(client: HttpClient, intended: str, unavailable: list[str]) -> str:
-    """Rotate past candidates this run has already seen refuse service."""
+def _front_provider(front: dict[str, Any] | None) -> str:
+    return str(
+        (front or {}).get("provider") or provider_family((front or {}).get("name"))
+    )
+
+
+def _front_matches(
+    front: dict[str, Any] | None, provider_filter: str, model_filter: str
+) -> bool:
+    if not front:
+        return False
+    name = str(front.get("name") or "")
+    provider = _front_provider(front)
+    if provider_filter and provider_filter.lower() not in (
+        provider.lower(),
+        name.lower(),
+    ):
+        return False
+    if model_filter and model_filter.lower() != front_model(front).lower():
+        return False
+    return True
+
+
+def _target_matches(
+    target: tuple[str, str], provider_filter: str, model_filter: str
+) -> bool:
+    provider, model = target
+    if provider_filter and provider_filter.lower() != provider.lower():
+        return False
+    if model_filter and model_filter.lower() != model.lower():
+        return False
+    return True
+
+
+def _next_available(
+    client: HttpClient,
+    front: dict[str, Any] | None,
+    unavailable: list[str],
+    provider_filter: str = "",
+    model_filter: str = "",
+) -> dict[str, Any] | None:
+    """Rotate past unavailable or filtered-out candidates."""
     for _ in range(MAX_ROUNDS):
-        if not intended:
-            return ""
-        if not any(same_model(intended, bad) for bad in unavailable):
-            return intended
-        front = rotate(client)
+        if not front:
+            return None
         intended = front_model(front)
-    return intended
+        if not intended:
+            return None
+        if not any(same_model(intended, bad) for bad in unavailable) and _front_matches(
+            front, provider_filter, model_filter
+        ):
+            return front
+        front = rotate(client)
+    return None
 
 
 def _unreached_cases(
-    client: HttpClient, exercised: list[str], surfaces: list[str], reason: str
+    targets: list[tuple[str, str]],
+    exercised: list[str],
+    clients: list[str],
+    reason: str,
 ) -> list[Case]:
     """Report configured models this run never exercised."""
     missing = [
         target
-        for target in fetch_targets(client)
-        if not any(same_model(target, seen) for seen in exercised)
+        for target in targets
+        if not any(same_model(target[1], seen) for seen in exercised)
     ]
     return [
         Case(
-            surface=surface,
-            intended=target,
+            client=client,
+            provider=provider,
+            intended=model,
             status=SKIP,
             reason=reason,
         )
-        for target in missing
-        for surface in surfaces
+        for provider, model in missing
+        for client in clients
     ]
 
 
 def report(cases: list[Case]) -> int:
-    """Print PASS/FAIL/SKIP sections and return a process exit code."""
-    print(f"\n{'surface':<10} {'provider / model':<38} {'result':<7} steps  detail")
-    print("-" * 96)
+    """Print the result table and summary; return a process exit code."""
+    print(
+        f"\n{'client-type':<12} {'provider / model':<44} {'result':<7} "
+        f"{'tool-calls ok/tried':<21} {'chat-calls ok/tried':<21} detail"
+    )
+    print("-" * 132)
     for case in cases:
-        note = case.reason if case.status == SKIP else case.detail
+        note = _case_note(case)
+        label = case_label(case.provider, case.intended)
+        tool_counts = f"{case.tool_calls}/{case.tool_calls_tried}"
+        chat_counts = f"{case.chat_calls}/{case.chat_calls_tried}"
         print(
-            f"{case.surface:<10} {case.intended[:38]:<38} {case.status:<7} "
-            f"{case.steps:<6} {note}"
+            f"{case.client:<12} {label[:44]:<44} {case.status:<7} "
+            f"{tool_counts:<21} {chat_counts:<21} {note}"
         )
     passed = [c for c in cases if c.status == PASS]
     failed = [c for c in cases if c.status == FAIL]
     skipped = [c for c in cases if c.status == SKIP]
-    print("-" * 96)
+    print("-" * 132)
     print(
         f"passed {len(passed)} · failed {len(failed)} · skipped {len(skipped)}"
         f" (of {len(cases)} cases)"
     )
-    for label, group in (("failed", failed), ("skipped", skipped)):
-        for case in group:
-            print(
-                f"  {label}: {case.surface} {case.intended} — {case.detail or case.reason}"
-            )
     return 1 if failed else 0
 
 
@@ -836,8 +1002,13 @@ def _local_stub() -> dict[str, Any]:
     return responder
 
 
-def _self_check(surfaces: list[str], timeout: float) -> int:
-    """Exercise the exerciser: in-process gateway over a deterministic stub."""
+def _self_check(timeout: float) -> int:
+    """Exercise the exerciser: in-process gateway over a deterministic stub.
+
+    Always drives both clients: they are separate code paths in the harness,
+    so a self-check limited to one client would not verify the other.
+    """
+    clients = ["openai", "anthropic"]
     from http.server import ThreadingHTTPServer
 
     from src.gateway.fallback_server import FallbackServer
@@ -862,8 +1033,8 @@ def _self_check(surfaces: list[str], timeout: float) -> int:
     threading.Thread(target=gateway.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{gateway.server_port}"
     try:
-        cases = run_matrix(
-            HttpClient(url, timeout), surfaces, timeout, rounds=4, settle=0.05
+        cases = run_coverage(
+            HttpClient(url, timeout), clients, timeout, rounds=4, settle=0.05
         )
         return report(cases)
     finally:
@@ -879,14 +1050,14 @@ def main(argv: list[str] | None = None) -> int:
         "--base-url",
         default=None,
         help=(
-            "gateway base URL (default: $GW_MATRIX_BASE_URL, else the Docker "
+            "gateway base URL (default: $GW_COVERAGE_BASE_URL, else the Docker "
             "host from ops.management, else http://127.0.0.1:8790)"
         ),
     )
     parser.add_argument(
-        "--surfaces",
+        "--clients",
         default="openai,anthropic",
-        help="comma-separated client surfaces: openai, anthropic",
+        help="comma-separated client types: openai, anthropic",
     )
     parser.add_argument(
         "--timeout",
@@ -901,7 +1072,20 @@ def main(argv: list[str] | None = None) -> int:
         "--rounds",
         type=int,
         default=0,
-        help="queue rotations to walk (default: every configured provider)",
+        help=(
+            "queue rotations to walk (default 0: until every configured "
+            "provider is covered)"
+        ),
+    )
+    parser.add_argument(
+        "--provider",
+        default="",
+        help="only exercise this provider family (e.g. kilo, opencode)",
+    )
+    parser.add_argument(
+        "--model",
+        default="",
+        help="only exercise this provider/model candidate model id",
     )
     parser.add_argument(
         "--self-check",
@@ -912,12 +1096,12 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     args = parser.parse_args(argv)
-    surfaces = [s.strip() for s in args.surfaces.split(",") if s.strip()]
-    unknown = [s for s in surfaces if s not in ("openai", "anthropic")]
-    if unknown:
-        parser.error(f"unknown surface(s): {', '.join(unknown)}")
     if args.self_check:
-        return _self_check(surfaces, args.timeout)
+        return _self_check(args.timeout)
+    clients = [s.strip() for s in args.clients.split(",") if s.strip()]
+    unknown = [s for s in clients if s not in ("openai", "anthropic")]
+    if unknown:
+        parser.error(f"unknown client(s): {', '.join(unknown)}")
     base_url = resolve_base_url(args.base_url)
     client = HttpClient(base_url, args.timeout)
     if client.status("/healthz") != 200:
@@ -925,8 +1109,47 @@ def main(argv: list[str] | None = None) -> int:
         # that is not answering.
         print(f"gateway not answering at {base_url} — aborting", file=sys.stderr)
         return 2
-    rounds = args.rounds or len(fetch_targets(client)) + 2
-    return report(run_matrix(client, surfaces, args.timeout, rounds, SETTLE_SECONDS))
+    if args.provider or args.model:
+        targets = fetch_targets(client)
+        matches = [
+            target
+            for target in targets
+            if _target_matches(target, args.provider, args.model)
+        ]
+        if not matches:
+            wanted = []
+            if args.provider:
+                wanted.append(f"provider={args.provider}")
+            if args.model:
+                wanted.append(f"model={args.model}")
+            print(
+                f"no configured provider/model matches {' '.join(wanted)}",
+                file=sys.stderr,
+            )
+            return 2
+    limit = (
+        f"up to {args.rounds} rotations"
+        if args.rounds
+        else "until every configured provider is covered"
+    )
+    scope = ""
+    if args.provider or args.model:
+        scope = f" · filter: provider={args.provider or '*'} model={args.model or '*'}"
+    print(
+        f"gateway {base_url} · client types: {', '.join(clients)} · {limit}{scope}",
+        flush=True,
+    )
+    return report(
+        run_coverage(
+            client,
+            clients,
+            args.timeout,
+            args.rounds,
+            SETTLE_SECONDS,
+            args.provider,
+            args.model,
+        )
+    )
 
 
 if __name__ == "__main__":

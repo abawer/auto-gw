@@ -31,6 +31,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if path == "/stats":
             self._stats()
             return
+        if path == "/candidate":
+            self._candidate()
+            return
         self._not_found()
 
     def _healthz(self) -> None:
@@ -60,6 +63,17 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def _stats(self) -> None:
         send_json(self, 200, self.server.stats.snapshot())
+
+    def _candidate(self) -> None:
+        front = self.server.front_candidate()
+        if front is None:
+            send_json(self, 404, {"error": {"message": "No providers configured"}})
+            return
+        send_json(
+            self,
+            200,
+            {"name": front.name, "provider": front.family, "model": front.model},
+        )
 
     def _cooldown(self) -> None:
         payload = self._read_payload()

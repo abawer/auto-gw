@@ -176,6 +176,43 @@ class GatewayHandlerTests(GatewayTestCase):
             [(p.name, p.intentionally_rotated) for p in server.provider_snapshot()],
         )
 
+    def test_candidate_endpoint_reports_front_without_rotating(self):
+        server, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "opencode-first",
+                    "providerFamily": "opencode",
+                    "baseUrl": "http://127.0.0.1:1/v1",
+                    "model": "first-model",
+                },
+                {
+                    "name": "kilo-second",
+                    "providerFamily": "kilo",
+                    "baseUrl": "http://127.0.0.1:1/v1",
+                    "model": "second-model",
+                },
+            ]
+        )
+        status, _, body = self.request(gateway_url, "/candidate")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            json.loads(body),
+            {"name": "opencode-first", "provider": "opencode", "model": "first-model"},
+        )
+        self.assertEqual(server.front_candidate().model, "first-model")
+
+        status, _, _ = self.request(gateway_url, "/cooldown", {"scope": "model"})
+        self.assertEqual(status, 200)
+        status, _, body = self.request(gateway_url, "/candidate")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["model"], "second-model")
+
+        with server.providers_lock:
+            server.providers.clear()
+        status, _, body = self.request(gateway_url, "/candidate")
+        self.assertEqual(status, 404)
+        self.assertIn(b"No providers configured", body)
+
     def test_cooldown_endpoint_handles_invalid_scope_and_empty_providers(self):
         _, gateway_url = self.start_gateway(
             [

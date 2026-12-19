@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import tempfile
 import threading
 import unittest
@@ -22,11 +23,12 @@ from tests.exerciser import (
     Sandbox,
     ToolError,
     _local_stub,
+    drive_anthropic,
     drive_openai,
     main,
     report,
     resolve_base_url,
-    run_matrix,
+    run_coverage,
     run_tool,
 )
 from tests.gateway_support import UpstreamHandler
@@ -163,7 +165,7 @@ class BaseUrlResolutionTests(unittest.TestCase):
         )
 
     def test_env_var_is_used_when_no_flag(self):
-        with mock.patch.dict("os.environ", {"GW_MATRIX_BASE_URL": "http://env:8791"}):
+        with mock.patch.dict("os.environ", {"GW_COVERAGE_BASE_URL": "http://env:8791"}):
             self.assertEqual(resolve_base_url(None), "http://env:8791")
 
     def test_docker_host_is_used_when_nothing_is_configured(self):
@@ -198,13 +200,11 @@ class EarlyAbortTests(unittest.TestCase):
         self.assertNotIn("surface", output.getvalue())
 
 
-class MatrixSelfCheckTests(unittest.TestCase):
+class CoverageSelfCheckTests(unittest.TestCase):
     def test_self_check_passes_and_skips_refusing_providers(self):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            exit_code = main(
-                ["--self-check", "--timeout", "20", "--surfaces", "openai,anthropic"]
-            )
+            exit_code = main(["--self-check", "--timeout", "20"])
         text = output.getvalue()
         self.assertEqual(exit_code, 0, text)
         self.assertIn(PASS, text)
@@ -234,7 +234,7 @@ class MatrixSelfCheckTests(unittest.TestCase):
 
         upstream, gateway, url = _stack(no_tools)
         try:
-            cases = run_matrix(
+            cases = run_coverage(
                 HttpClient(url, 20), ["openai", "anthropic"], 20, rounds=2, settle=0.05
             )
             self.assertTrue(cases)
@@ -266,14 +266,52 @@ class MatrixSelfCheckTests(unittest.TestCase):
             upstream.shutdown()
             upstream.server_close()
 
-    def test_both_surfaces_are_driven_against_one_stub(self):
+    def test_both_clients_are_driven_against_one_stub(self):
         upstream, gateway, url = _stack(_local_stub())
         try:
             client = HttpClient(url, 20)
-            sandbox = Sandbox()
-            case = drive_openai(client, sandbox, 20)
-            self.assertEqual(case.status, PASS)
-            self.assertEqual(sandbox.content(), FINAL_TEXT)
+            for drive in (drive_openai, drive_anthropic):
+                sandbox = Sandbox()
+                try:
+                    case = drive(client, sandbox, 20)
+                    self.assertEqual(case.status, PASS)
+                    self.assertEqual(sandbox.content(), FINAL_TEXT)
+                finally:
+                    shutil.rmtree(sandbox.root, ignore_errors=True)
+        finally:
+            gateway.shutdown()
+            gateway.server_close()
+            upstream.shutdown()
+            upstream.server_close()
+
+    def test_model_filter_only_exercises_the_requested_candidate(self):
+        upstream, gateway, url = _stack(_local_stub())
+        try:
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                exit_code = main(
+                    ["--base-url", url, "--timeout", "20", "--model", "stub-model-b"]
+                )
+            text = output.getvalue()
+            self.assertEqual(exit_code, 0, text)
+            self.assertIn("stub-b / stub-model-b", text)
+            self.assertNotIn("stub-a / stub-model-a", text)
+        finally:
+            gateway.shutdown()
+            gateway.server_close()
+            upstream.shutdown()
+            upstream.server_close()
+
+    def test_unknown_model_filter_aborts_before_running(self):
+        upstream, gateway, url = _stack(_local_stub())
+        try:
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                exit_code = main(
+                    ["--base-url", url, "--timeout", "20", "--model", "nope"]
+                )
+            self.assertEqual(exit_code, 2)
+            self.assertIn("no configured provider/model matches", output.getvalue())
         finally:
             gateway.shutdown()
             gateway.server_close()
@@ -284,9 +322,9 @@ class MatrixSelfCheckTests(unittest.TestCase):
 class ReportedCaseTests(unittest.TestCase):
     def test_report_keeps_skip_out_of_the_pass_count(self):
         cases = [
-            Case(surface="openai", intended="a", status=PASS),
+            Case(client="openai", intended="a", status=PASS),
             Case(
-                surface="openai",
+                client="openai",
                 intended="b",
                 served="c",
                 status=SKIP,
@@ -300,21 +338,21 @@ class ReportedCaseTests(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    os.environ.get("GW_MATRIX_BASE_URL"),
-    "set GW_MATRIX_BASE_URL to exercise a live gateway",
+    os.environ.get("GW_COVERAGE_BASE_URL"),
+    "set GW_COVERAGE_BASE_URL to exercise a live gateway",
 )
-class LiveMatrixTests(unittest.TestCase):
-    def test_live_matrix_covers_configured_providers(self):
+class LiveCoverageTests(unittest.TestCase):
+    def test_live_coverage_covers_configured_providers(self):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             exit_code = main(
                 [
                     "--base-url",
-                    os.environ["GW_MATRIX_BASE_URL"],
+                    os.environ["GW_COVERAGE_BASE_URL"],
                     "--timeout",
-                    os.environ.get("GW_MATRIX_TIMEOUT", "240"),
+                    os.environ.get("GW_COVERAGE_TIMEOUT", "240"),
                     "--rounds",
-                    os.environ.get("GW_MATRIX_ROUNDS", "8"),
+                    os.environ.get("GW_COVERAGE_ROUNDS", "8"),
                 ]
             )
         text = output.getvalue()
