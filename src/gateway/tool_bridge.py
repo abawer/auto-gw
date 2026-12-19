@@ -32,6 +32,7 @@ from src.headless.messages import digest, request_key, tool_results
 from src.headless.opencode.runner import build_command as opencode_build_command
 from src.headless.opencode.runner import extract_fatal_stderr_error
 from src.headless.opencode.runner import parse_json_output as opencode_parse_json_output
+from src.headless.prompt import prompt_stdin
 from src.headless.runner import render_prompt_for_headless
 
 DEFAULT_ENDPOINT = "http://127.0.0.1:8790"
@@ -299,18 +300,19 @@ class ToolBridgeRegistry:
         corrective: bool = False,
     ) -> None:
         prompt = self._prompt(body, cli, session, corrective)
-        argv = self._argv(session, cli, command, model, prompt)
+        argv = self._argv(session, cli, command, model)
         env = (
             {**os.environ, "PI_CODING_AGENT_DIR": session.run.directory}
             if cli == "pi"
             else None
         )
+        stdin = prompt_stdin(prompt)
         try:
             process = subprocess.Popen(
                 argv,
                 cwd=session.run.directory,
                 env=env,
-                stdin=subprocess.DEVNULL,
+                stdin=stdin,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -321,6 +323,8 @@ class ToolBridgeRegistry:
         except OSError as error:
             self._drop(session)
             raise ToolBridgeError(f"cannot start {cli} CLI: {error}") from error
+        finally:
+            stdin.close()
         session.process = process
         session.command = command
         session.model = model
@@ -352,22 +356,20 @@ class ToolBridgeRegistry:
         cli: str,
         command: str,
         model: str,
-        prompt: str,
     ) -> list[str]:
         if cli == "codex":
             overrides = codex_overrides(session.run, self.endpoint, self.call_ttl)
-            return codex_argv(command, model, prompt, overrides)
+            return codex_argv(command, model, overrides)
         if cli == "pi":
             return freepi_build_command(
                 command,
                 model,
-                prompt,
                 agent_dir=session.run.directory,
                 provider=session.provider,
                 no_builtin_tools=True,
                 extension=DEFAULT_EXTENSION,
             )
-        return opencode_build_command(command, model, prompt)
+        return opencode_build_command(command, model)
 
     # -- waiting and decisions ---------------------------------------------
 

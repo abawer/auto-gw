@@ -15,13 +15,16 @@ DEFAULT_EXTENSION = Path(__file__).with_name("register-provider.js")
 def build_command(
     command: str,
     model: str,
-    prompt: str,
     agent_dir: str | None = None,
     provider: str | None = None,
     no_builtin_tools: bool = False,
     extension: str | Path | None = None,
 ) -> list[str]:
-    """Build the `pi` argv for one headless request."""
+    """Build the `pi` argv for one headless request.
+
+    The prompt is not part of argv: `pi --print` reads piped stdin (see
+    `prompt_stdin`).
+    """
     argv = [command, "--print", "--mode", "json", "--no-session"]
     if agent_dir:
         argv.extend(["--agent-dir", agent_dir])
@@ -32,7 +35,6 @@ def build_command(
         argv.append("--no-builtin-tools")
     if extension is not None:
         argv.extend(["--extension", str(extension)])
-    argv.append(prompt)
     return argv
 
 

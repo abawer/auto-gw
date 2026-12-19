@@ -248,9 +248,8 @@ def codex_overrides(run: BridgeRun, endpoint: str, call_ttl: float) -> list[str]
     ]
 
 
-def codex_argv(
-    command: str, model: str, prompt: str, overrides: list[str]
-) -> list[str]:
+def codex_argv(command: str, model: str, overrides: list[str]) -> list[str]:
+    """Build the bridged `codex exec` argv; the prompt goes on stdin."""
     return [
         command,
         "exec",
@@ -261,7 +260,6 @@ def codex_argv(
         "--model",
         model,
         *overrides,
-        prompt,
     ]
 
 

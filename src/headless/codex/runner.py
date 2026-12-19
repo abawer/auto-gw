@@ -5,12 +5,16 @@ from collections.abc import Mapping
 from typing import Any
 
 
-def build_command(command: str, model: str, prompt: str) -> list[str]:
+def build_command(command: str, model: str) -> list[str]:
     """Build the `codex exec` argv for one headless request.
 
     `--json` streams JSONL events on stdout; `--skip-git-repo-check` lets the
     CLI run from the gateway's container directory, which is not a git repo.
     Sandbox/approval policy is left to the CLI's own config, like opencode.
+    The startup update check is switched off through the deploy-managed
+    `codex-home/config.toml` (`check_for_update_on_startup = false`), which is
+    the documented setting; the prompt is not part of argv because
+    `codex exec` reads it from stdin (see `prompt_stdin`).
     """
     return [
         command,
@@ -19,7 +23,6 @@ def build_command(command: str, model: str, prompt: str) -> list[str]:
         "--skip-git-repo-check",
         "--model",
         model,
-        prompt,
     ]
 
 

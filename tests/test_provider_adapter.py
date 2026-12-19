@@ -6,7 +6,7 @@ from unittest import mock
 from src.gateway.tool_bridge import BridgeDecision, ToolBridgeError
 from src.headless.freepi.runner import DEFAULT_EXTENSION
 from src.providers.adapter import Provider, ProviderAdapter, cooldown_scope
-from tests.gateway_support import fake_popen
+from tests.gateway_support import capture_prompt_stdin, fake_popen
 
 
 class ProviderAdapterTests(unittest.TestCase):
@@ -29,10 +29,17 @@ class ProviderAdapterTests(unittest.TestCase):
         process = fake_popen(
             stdout='{"type":"text","part":{"type":"text","text":"pong"}}\n'
         )
-        with mock.patch(
-            "src.providers.adapter.subprocess.Popen",
-            return_value=process,
-        ) as popen:
+        prompts = []
+        with (
+            mock.patch(
+                "src.providers.adapter.subprocess.Popen",
+                return_value=process,
+            ) as popen,
+            mock.patch(
+                "src.providers.adapter.prompt_stdin",
+                new=capture_prompt_stdin(prompts),
+            ),
+        ):
             result = adapter.execute(
                 payload,
                 {"Accept": "application/json"},
@@ -53,8 +60,8 @@ class ProviderAdapterTests(unittest.TestCase):
         )
         self.assertEqual(command[5], "opencode/big-pickle")
         self.assertIn("--print-logs", command)
-        self.assertIn("USER:", command[-1])
-        self.assertIn("pong", command[-1])
+        self.assertIn("USER:", prompts[0])
+        self.assertIn("pong", prompts[0])
 
     def test_headless_opencode_adapter_streams_sse_when_requested(self):
         payload = {
@@ -143,10 +150,17 @@ class ProviderAdapterTests(unittest.TestCase):
             ]
         )
         process = fake_popen(stdout=stdout + "\n")
-        with mock.patch(
-            "src.providers.adapter.subprocess.Popen",
-            return_value=process,
-        ) as popen:
+        prompts = []
+        with (
+            mock.patch(
+                "src.providers.adapter.subprocess.Popen",
+                return_value=process,
+            ) as popen,
+            mock.patch(
+                "src.providers.adapter.prompt_stdin",
+                new=capture_prompt_stdin(prompts),
+            ),
+        ):
             result = adapter.execute(
                 payload,
                 {"Accept": "application/json"},
@@ -166,8 +180,8 @@ class ProviderAdapterTests(unittest.TestCase):
             ["codex", "exec", "--json", "--skip-git-repo-check", "--model"],
         )
         self.assertEqual(command[5], "gpt-6-luna")
-        self.assertIn("USER:", command[-1])
-        self.assertIn("pong", command[-1])
+        self.assertIn("USER:", prompts[0])
+        self.assertIn("pong", prompts[0])
         self.assertTrue(adapter.headless)
 
     def test_headless_freepi_adapter_passes_extension_and_agent_dir(self):

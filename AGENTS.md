@@ -34,6 +34,7 @@ one model, `auto`; the server owns provider routing and credentials.
 | `src/headless/mcp_bridge/config.py` | Per-run OpenCode/Codex/Pi MCP config and tool-name sanitisation |
 | `src/headless/messages.py` | Request/tool-result digests and matching tool results to parked calls |
 | `src/headless/runner.py` | Shared headless prompt rendering / error classification |
+| `src/headless/prompt.py` | Prompt file handed to every headless CLI as stdin (keeps it out of argv) |
 | `src/gateway/thought_signatures.py`, `src/gateway/signature_capture.py` | Google `thought_signature` cache per session |
 | `src/gateway/tool_call_repair.py`, `src/gateway/reasoning.py` | Textual tool-call fence repair; `reasoning_effort` floor |
 | `src/gateway/gateway_stats.py` | In-memory per-proxy/model counters behind `GET /stats` |
@@ -77,6 +78,17 @@ Fallback order (port `8790`):
   again, so fallback can still reach it. Skipped candidates stay behind the
   active ones. Transient failure cooldowns do not block `next`: it walks the
   queue order. Repeated `next` walks the list; no successor means no-op.
+- Headless prompts travel on the CLI's **stdin**, never in argv
+  (`src/headless/prompt.py`). Linux caps a single argv element at
+  `MAX_ARG_STRLEN` (128 KiB), and a tool-using history passes that as soon as
+  a few tool results are in it — the spawn then fails with `E2BIG` ("Argument
+  list too long") on every headless provider. `opencode run`, `codex exec`,
+  and `pi --print` all read their prompt from stdin when no prompt argument is
+  given.
+- `opencode run --log-level` takes a **lower-case** level (`error`); an
+  upper-case `ERROR` is rejected and the CLI prints its help instead of
+  running the request. The emitted log lines still say `level=ERROR`, which is
+  what `extract_fatal_stderr_error` matches.
 - `reasoning_effort` is floored at `medium`; higher client values are kept.
 - MCP bridge invariants (headless providers — OpenCode CLI, Codex CLI, Pi):
   the CLI owns history after seeding, so a changed client history prefix or
@@ -132,7 +144,9 @@ the gateway restarts the turn with a corrective instruction (capped by
 `~/.config/model-fallback-gateway/codex-home` is bind-mounted into the
 container at `/root/codex-home` (not `/root/.codex`, which holds the CLI
 install) with `CODEX_HOME=/root/codex-home`; `./cli deploy` seeds it from
-the workstation's sign-in (copy-if-missing). Caveat: embedded auth is a
+the workstation's sign-in (copy-if-missing), strips `[mcp_servers]` entries
+and pins `check_for_update_on_startup = false` in the deployed
+`config.toml`. Caveat: embedded auth is a
 cloned ChatGPT refresh-token chain — concurrent refresh by workstation and
 gateway can invalidate the other; re-login + redeploy re-seeds.
 
@@ -233,6 +247,18 @@ Running bare (`python3 -m src.gateway.serve`) needs the env config and
   Its on-host config/data dirs are left untouched by deploy.
   Freebuff is built from the pinned upstream in `freebuff/` with
   `sse-empty-lines.patch` applied — don't edit that patch casually.
+- Every CLI is **pinned**, and every self-update path is disabled with each
+  tool's own documented switch: `Dockerfile` installs opencode via
+  `install --version` and Codex via `CODEX_RELEASE` and sets
+  `OPENCODE_DISABLE_AUTOUPDATE=1` / `FREEPI_NO_AUTO_UPDATE=1`, while
+  `ensure_codex_credentials` writes the top-level
+  `check_for_update_on_startup = false` into the deploy-managed
+  `codex-home/config.toml` (Codex only honours it at the top level, so it is
+  written first and any top-level duplicate replaced). `pi` only updates on an
+  explicit `pi update`. Don't disable updates with `codex exec -c …`: that flag
+  is deprecated in 0.179. Bump a pin deliberately and re-run the tool-call
+  matrix — both CLIs change flag parsing and stdin/prompt handling between
+  releases.
 - The gateway image installs the OpenCode, Codex, free-pi, and Pi CLIs and
   bind-mounts `blacklist.json` (read-only), `codex-home`, and `freepi-agent`;
   `CODEX_HOME=/root/codex-home` and `PI_CODING_AGENT_DIR=/root/freepi-agent`.

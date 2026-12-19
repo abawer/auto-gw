@@ -25,10 +25,14 @@ FATAL_HEADLESS_ERROR_MARKERS = (
 )
 
 
-def build_command(
-    command: str, model: str, prompt: str, agent: Any = None
-) -> list[str]:
-    """Build the `opencode run` argv for one headless request."""
+def build_command(command: str, model: str, agent: Any = None) -> list[str]:
+    """Build the `opencode run` argv for one headless request.
+
+    `--log-level` takes a lowercase level (2.4+); an upper-case `ERROR` is
+    rejected and the CLI prints its help instead of running the request. The
+    prompt is not part of argv: `opencode run` reads it from stdin (see
+    `prompt_stdin`).
+    """
     argv = [
         command,
         "run",
@@ -38,11 +42,10 @@ def build_command(
         f"opencode/{model}",
         "--print-logs",
         "--log-level",
-        "ERROR",
+        "error",
     ]
     if agent:
         argv.extend(["--agent", str(agent)])
-    argv.append(prompt)
     return argv
 
 

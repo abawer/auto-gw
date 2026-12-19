@@ -148,8 +148,11 @@ reverse proxy.
 
 States: `idle` → `running` → `parked` → `running` … → `done`, plus `dead`.
 
-- `start` — render the full prompt as today, spawn the CLI with the per-run
-  MCP config, wait for the first of: a park event, process exit, deadline.
+- `start` — render the full prompt as today, write it to a temp file and
+  spawn the CLI with that file as stdin (never as an argv element: Linux caps
+  one argument at `MAX_ARG_STRLEN`, 128 KiB, and tool results exceed it), plus
+  the per-run MCP config; wait for the first of: a park event, process exit,
+  deadline.
 - `park` — record `{call_id → {name, arguments, Event}}`, enqueue a wake-up
   for the waiting `turn()` call, hand `_completion_result(tool_calls=[...])`
   back to the client, and keep the process. **No model stream is open while

@@ -16,9 +16,8 @@ SUCCESS_STREAM = "\n".join(
 
 class CodexRunnerTests(unittest.TestCase):
     def test_builds_exec_command_with_json_and_git_check_skipped(self):
-        command = build_command("codex", "gpt-6-luna", "USER:\nhi")
         self.assertEqual(
-            command,
+            build_command("codex", "gpt-6-luna"),
             [
                 "codex",
                 "exec",
@@ -26,9 +25,18 @@ class CodexRunnerTests(unittest.TestCase):
                 "--skip-git-repo-check",
                 "--model",
                 "gpt-6-luna",
-                "USER:\nhi",
             ],
         )
+
+    def test_startup_update_check_is_not_forced_through_argv(self):
+        # It is disabled in the deploy-managed config.toml, not with the
+        # deprecated `-c key=value` override.
+        self.assertNotIn("-c", build_command("codex", "gpt-6-luna"))
+
+    def test_prompt_is_not_an_argv_element(self):
+        # argv caps out at 128 KiB per element (MAX_ARG_STRLEN); the prompt
+        # travels on stdin instead.
+        self.assertNotIn("USER:\nhi", build_command("codex", "gpt-6-luna"))
 
     def test_parses_final_agent_message_text(self):
         self.assertEqual(parse_json_output(SUCCESS_STREAM), ("pong", None))

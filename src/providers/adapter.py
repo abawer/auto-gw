@@ -32,6 +32,7 @@ from src.headless.freepi.runner import parse_json_output as freepi_parse_json_ou
 from src.headless.opencode.runner import build_command as opencode_build_command
 from src.headless.opencode.runner import extract_fatal_stderr_error
 from src.headless.opencode.runner import parse_json_output as opencode_parse_json_output
+from src.headless.prompt import prompt_stdin
 from src.headless.runner import (
     DEFAULT_HEADLESS_COOLDOWN_SECONDS,
     DEFAULT_HEADLESS_TIMEOUT_SECONDS,
@@ -444,7 +445,7 @@ class ProviderAdapter:
         self, body: dict[str, Any], session_key: str, deadline: float
     ) -> dict[str, Any]:
         prompt = render_prompt_for_headless(body)
-        command = self._headless_command(body, prompt)
+        command = self._headless_command(body)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return self._headless_give_up(TimeoutError("Fallback request timed out"))
@@ -454,7 +455,7 @@ class ProviderAdapter:
             # The free-pi extension reads the sign-in from this dir.
             env = {**os.environ, "PI_CODING_AGENT_DIR": self.freepi_agent_dir}
         try:
-            process = self._spawn(command, env=env)
+            process = self._spawn(command, prompt, env=env)
         except OSError as error:
             return self._headless_give_up(error)
         output = self._run_process(process, attempt_timeout)
@@ -508,35 +509,41 @@ class ProviderAdapter:
             {"Content-Type": "application/json; charset=utf-8"},
         )
 
-    def _headless_command(self, body: Mapping[str, Any], prompt: str) -> list[str]:
+    def _headless_command(self, body: Mapping[str, Any]) -> list[str]:
         if self.codex_headless:
-            return codex_build_command(self.codex_command, str(self.model), prompt)
+            return codex_build_command(self.codex_command, str(self.model))
         if self.freepi_headless:
             return freepi_build_command(
                 self.freepi_command,
                 str(self.model),
-                prompt,
                 agent_dir=self.freepi_agent_dir,
                 provider=self.freepi_provider,
                 extension=DEFAULT_EXTENSION,
             )
         return opencode_build_command(
-            self.opencode_command, str(self.model), prompt, body.get("agent")
+            self.opencode_command, str(self.model), body.get("agent")
         )
 
     def _spawn(
-        self, command: list[str], env: Mapping[str, str] | None = None
+        self,
+        command: list[str],
+        prompt: str,
+        env: Mapping[str, str] | None = None,
     ) -> subprocess.Popen[str]:
-        return subprocess.Popen(
-            command,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
+        stdin = prompt_stdin(prompt)
+        try:
+            return subprocess.Popen(
+                command,
+                env=env,
+                stdin=stdin,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+        finally:
+            stdin.close()
 
     def _headless_give_up(self, error: BaseException | None = None) -> dict[str, Any]:
         if not self.retry_on_network_error and error is not None:

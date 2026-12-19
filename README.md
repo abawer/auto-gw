@@ -149,7 +149,7 @@ the resolved provider and upstream model in a few places:
 - For OpenCode models, the gateway supports two modes:
   - **Free-tier/headless (no key):** leave `OPENCODE_API_KEY` empty during deploy and the gateway runs OpenCode CLI headless (`opencode run`) as the backend (official-client path).
   - **API-key mode:** set `OPENCODE_API_KEY` and the gateway calls the OpenCode inference API directly (for paid/Go/credits external-API use).
-- For Codex models, the gateway is headless-only and sign-in based: when the host is signed in to the Codex CLI (`codex login`), its visible models are added automatically and served via `codex exec --json`. `./cli deploy` copies the workstation's Codex sign-in (`auth.json`, `config.toml`, `models_cache.json`) into the deploy-managed directory `~/.config/model-fallback-gateway/codex-home/` (copy-if-missing, so container-refreshed tokens survive redeploys). MCP server entries are removed from the deployed `config.toml` because this deployment does not provide MCP servers. Compose bind-mounts that directory into the container at `/root/codex-home` (`CODEX_HOME=/root/codex-home`, kept separate from the CLI's own install under `/root/.codex`). OpenCode's free-tier headless mode needs no credentials (its free models are anonymous), so nothing is embedded for it.
+- For Codex models, the gateway is headless-only and sign-in based: when the host is signed in to the Codex CLI (`codex login`), its visible models are added automatically and served via `codex exec --json`. `./cli deploy` copies the workstation's Codex sign-in (`auth.json`, `config.toml`, `models_cache.json`) into the deploy-managed directory `~/.config/model-fallback-gateway/codex-home/` (copy-if-missing, so container-refreshed tokens survive redeploys). MCP server entries are removed from the deployed `config.toml` because this deployment does not provide MCP servers, and the top-level key `check_for_update_on_startup = false` is written into it so the pinned Codex never checks for updates on startup. Compose bind-mounts that directory into the container at `/root/codex-home` (`CODEX_HOME=/root/codex-home`, kept separate from the CLI's own install under `/root/.codex`). OpenCode's free-tier headless mode needs no credentials (its free models are anonymous), so nothing is embedded for it.
   - **Refresh-token caveat:** the embedded sign-in is a cloned ChatGPT refresh-token chain. If the workstation Codex CLI and the deployed gateway both refresh it, the refresh token rotates and the one that refreshed second may be invalidated (need `codex login` again, then redeploy to re-seed). In practice the gateway is the main consumer, so this is usually fine; to avoid it entirely, sign in once on the Docker host instead of embedding.
 - For free-pi models, the gateway is headless-only and sign-in based: it reads the free-pi `credentials.json` token from the agent dir, discovers free models from the free-pi `/client-version` catalog (or uses `FREEPI_MODELS`), and serves them with the `pi` CLI plus the provider-registration extension. `./cli deploy` copies the workstation's free-pi agent files into `~/.config/model-fallback-gateway/freepi-agent/` (copy-if-missing), pins discovered free models into `FREEPI_MODELS` in `gateway.env`, and Compose bind-mounts the directory at `/root/freepi-agent` (`PI_CODING_AGENT_DIR=/root/freepi-agent`). Tool-bearing requests use the MCP bridge with a per-run agent dir that reuses the sign-in files and a `pi` MCP config; `pi` runs with `--no-builtin-tools`.
 
@@ -343,6 +343,13 @@ at startup. Kilo free models are discovered from Kilo's public catalog and
 free-pi free models from the free-pi catalog when the gateway starts, so
 restart the gateway after deploying to refresh them. The gateway image also
 installs the OpenCode, Codex, free-pi, and Pi CLIs used by the headless and
+CLI versions are pinned in the `Dockerfile` (`opencode --version`,
+`CODEX_RELEASE`) and self-update is disabled on every path, each with the
+vendor's documented switch: `OPENCODE_DISABLE_AUTOUPDATE=1` and
+`FREEPI_NO_AUTO_UPDATE=1` in the image, and
+`check_for_update_on_startup = false` written as a top-level key into the
+deploy-managed `codex-home/config.toml` by `./cli deploy`, so a running
+container never drifts off the image it was built from.
 MCP-bridge paths.
 
 `next` (`POST /cooldown`) durably rotates: the successor is promoted to front
@@ -374,7 +381,9 @@ A `tools/call` blocks on the loopback-only `POST /internal/bridge/call`; the
 gateway answers the client with `tool_calls` / `tool_use` and keeps the CLI
 process parked. The client's next request carries the tool results, which
 unblock the MCP call and let the CLI finish its turn. No prompt is re-sent:
-the CLI owns its history. Parked calls expire after 600 seconds, idle sessions
+the CLI owns its history. The prompt itself is written to the CLI's stdin
+rather than passed as an argument, because Linux caps a single argv element
+at 128 KiB and a tool-using history exceeds that (`E2BIG`). Parked calls expire after 600 seconds, idle sessions
 after one hour, and the bridge keeps at most 32 sessions. OpenCode's built-in
 tools are denied via per-run top-level permissions, free-pi (`pi`) runs with
 `--no-builtin-tools`, and Codex gets a corrective retry when it ignores the

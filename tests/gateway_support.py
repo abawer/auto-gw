@@ -88,6 +88,16 @@ class GatewayTestCase(unittest.TestCase):
         return response.status, response.headers, response.read()
 
 
+def capture_prompt_stdin(prompts):
+    """Return a `prompt_stdin` stand-in recording the prompt it was handed."""
+
+    def _prompt_stdin(prompt):
+        prompts.append(prompt)
+        return io.StringIO(prompt)
+
+    return _prompt_stdin
+
+
 def fake_popen(stdout="", stderr="", returncode=0):
     process = mock.Mock()
     process.stdout = io.StringIO(stdout)

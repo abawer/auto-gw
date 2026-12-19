@@ -29,6 +29,8 @@ PROVIDER_API_KEYS = (
 OPTIONAL_PROVIDER_API_KEYS = {"OPENCODE_API_KEY", "GEMINI_API_KEY", "FREEBUFF_API_KEY"}
 DATA_VOLUMES = ("freebuff-proxy-data",)
 CODEX_CREDENTIAL_FILES = ("auth.json", "config.toml", "models_cache.json")
+# Pinned Codex image: the gateway never wants a startup update check/prompt.
+CODEX_UPDATE_CHECK_KEY = "check_for_update_on_startup"
 FREEPI_AUTH_FILES = (
     "credentials.json",
     "auth.json",
@@ -191,6 +193,37 @@ def _without_codex_mcp_config(content: str) -> str:
     return "\n".join(kept).rstrip() + "\n"
 
 
+def _pins_codex_version(content: str) -> str:
+    """Force the top-level `check_for_update_on_startup = false` opt-out.
+
+    Codex only honours the key at the top level of `config.toml`, so an
+    existing top-level assignment is replaced and the key is written first.
+    Assignments inside a table are left alone (they are inert).
+    """
+    kept: list[str] = []
+    in_table = False
+    for line in content.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            in_table = True
+        elif (
+            not in_table
+            and stripped
+            and not stripped.startswith("#")
+            and stripped.split("=", 1)[0].strip() == CODEX_UPDATE_CHECK_KEY
+        ):
+            continue
+        kept.append(line)
+    body = "\n".join(kept).strip("\n")
+    pinned = f"{CODEX_UPDATE_CHECK_KEY} = false"
+    return f"{pinned}\n{body}\n" if body else f"{pinned}\n"
+
+
+def _managed_codex_config(content: str) -> str:
+    """Return the deploy-managed form of a Codex `config.toml`."""
+    return _pins_codex_version(_without_codex_mcp_config(content))
+
+
 def ensure_codex_credentials(config_dir: Path | str, home_dir: Path | str) -> None:
     """Copy the workstation's Codex sign-in into the deploy-managed home.
 
@@ -208,7 +241,7 @@ def ensure_codex_credentials(config_dir: Path | str, home_dir: Path | str) -> No
         target_config = target / "config.toml"
         if target_config.is_file():
             existing = target_config.read_text(encoding="utf-8")
-            cleaned = _without_codex_mcp_config(existing)
+            cleaned = _managed_codex_config(existing)
             if cleaned != existing:
                 target_config.write_text(cleaned, encoding="utf-8")
                 target_config.chmod(0o600)
@@ -221,12 +254,12 @@ def ensure_codex_credentials(config_dir: Path | str, home_dir: Path | str) -> No
         if name == "config.toml":
             if not target_file.exists():
                 target_file.write_text(
-                    _without_codex_mcp_config(source_file.read_text(encoding="utf-8")),
+                    _managed_codex_config(source_file.read_text(encoding="utf-8")),
                     encoding="utf-8",
                 )
             else:
                 existing = target_file.read_text(encoding="utf-8")
-                cleaned = _without_codex_mcp_config(existing)
+                cleaned = _managed_codex_config(existing)
                 if cleaned != existing:
                     target_file.write_text(cleaned, encoding="utf-8")
             if target_file.exists():
@@ -249,7 +282,7 @@ def ensure_codex_credentials(config_dir: Path | str, home_dir: Path | str) -> No
     target_config = target / "config.toml"
     if target_config.is_file():
         existing = target_config.read_text(encoding="utf-8")
-        cleaned = _without_codex_mcp_config(existing)
+        cleaned = _managed_codex_config(existing)
         if cleaned != existing:
             target_config.write_text(cleaned, encoding="utf-8")
             target_config.chmod(0o600)

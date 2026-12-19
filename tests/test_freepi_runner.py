@@ -16,7 +16,6 @@ class FreePiRunnerTests(unittest.TestCase):
         command = build_command(
             "pi",
             "particle",
-            "USER:\nhello",
             agent_dir="/tmp/freepi-agent",
             provider="free-pi",
             extension="/tmp/register-provider.js",
@@ -26,11 +25,12 @@ class FreePiRunnerTests(unittest.TestCase):
         )
 
     def test_build_command_uses_json_print_mode(self) -> None:
+        # The prompt is not an argv element: `pi --print` reads it from stdin
+        # so long tool histories stay under MAX_ARG_STRLEN.
         self.assertEqual(
             build_command(
                 "pi",
                 "deepseek-v4.1-flash",
-                "USER:\nhello",
                 agent_dir="/tmp/freepi-agent",
                 provider="free-pi",
                 no_builtin_tools=True,
@@ -48,7 +48,6 @@ class FreePiRunnerTests(unittest.TestCase):
                 "--model",
                 "deepseek-v4.1-flash",
                 "--no-builtin-tools",
-                "USER:\nhello",
             ],
         )
 

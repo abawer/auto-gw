@@ -208,15 +208,29 @@ class OpenCodeInvocationTests(unittest.TestCase):
                     "tools": TOOLS,
                 }
                 prompt = registry._prompt(body, "opencode", session, False)
-                argv = registry._argv(
-                    session, "opencode", "opencode", "stub-model", prompt
-                )
+                argv = registry._argv(session, "opencode", "opencode", "stub-model")
             finally:
                 registry.close()
                 cleanup_run(run)
             self.assertNotIn("--agent", argv)
-            self.assertIn(BRIDGE_INSTRUCTIONS, argv[-1])
-            self.assertIn("write_file", argv[-1])
+            # The prompt travels on stdin, not as an argv element.
+            self.assertNotIn(prompt, argv)
+            self.assertIn(BRIDGE_INSTRUCTIONS, prompt)
+            self.assertIn("write_file", prompt)
+
+    def test_codex_bridge_argv_keeps_the_sandbox_and_drops_no_prompt(self):
+        with tempfile.TemporaryDirectory(prefix="gw-cx-inv-") as directory:
+            registry = ToolBridgeRegistry(endpoint="http://127.0.0.1:1")
+            run = prepare_run(TOOLS, root=directory)
+            session = _Session("argv-cx", run, "tools-digest", "codex")
+            try:
+                argv = registry._argv(session, "codex", "codex", "stub-model")
+            finally:
+                registry.close()
+                cleanup_run(run)
+            self.assertIn("read-only", argv)
+            # The update check is disabled in the deploy-managed config.toml.
+            self.assertNotIn("check_for_update_on_startup=false", argv)
 
     def test_opencode_config_restricts_default_agent_to_bridge(self):
         with tempfile.TemporaryDirectory(prefix="gw-oc-config-") as directory:

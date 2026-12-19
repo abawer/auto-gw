@@ -13,6 +13,7 @@ from urllib.error import HTTPError
 import src
 from src.ops.deploy import (
     InvalidProviderAPIKey,
+    _managed_codex_config,
     ensure_codex_credentials,
     ensure_docker_volumes,
     ensure_freebuff_admin_credentials,
@@ -129,6 +130,38 @@ class DeployTests(unittest.TestCase):
             self.assertEqual(
                 (target / "models_cache.json").read_text(), '{"models":["new"]}'
             )
+
+    def test_codex_config_pins_the_version_and_drops_mcp_servers(self):
+        source = (
+            '# my settings\nmodel = "gpt-5.6-luna"\n'
+            "\n"
+            '[mcp_servers.gwbridge]\ncommand = "node"\n'
+            "\n"
+            "[tui]\n"
+            "check_for_update_on_startup = true\n"
+        )
+        managed = _managed_codex_config(source)
+        lines = managed.splitlines()
+        # The opt-out must be the first top-level assignment: Codex ignores a
+        # nested copy, so a pre-existing top-level one is replaced.
+        self.assertEqual(lines[0], "check_for_update_on_startup = false")
+        self.assertNotIn("mcp_servers", managed)
+        # A nested assignment is inert and left untouched.
+        self.assertIn("check_for_update_on_startup = true", managed)
+        self.assertEqual(managed.count("check_for_update_on_startup = false"), 1)
+
+    def test_codex_config_replaces_a_top_level_update_check(self):
+        managed = _managed_codex_config(
+            'check_for_update_on_startup = true\nmodel = "gpt-5.6-luna"\n'
+        )
+        self.assertEqual(managed.count("check_for_update_on_startup = false"), 1)
+        self.assertNotIn("= true", managed)
+        self.assertIn('model = "gpt-5.6-luna"', managed)
+
+    def test_codex_config_survives_empty_input(self):
+        self.assertEqual(
+            _managed_codex_config(""), "check_for_update_on_startup = false\n"
+        )
 
     def test_persists_freebuff_admin_credentials_and_reuses_them(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
