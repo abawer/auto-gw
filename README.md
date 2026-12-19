@@ -426,12 +426,15 @@ otherwise falls back to a confined `sh -c` with a clean environment, a 20 s
 timeout, a denylist for network/privilege tools, and absolute paths mapped into
 the sandbox the same way the file tools map them.
 
-It is a plain HTTP client: it knows nothing about Docker, and it defaults to
-the gateway on localhost. Pass a URL only when the gateway is somewhere else
-(another host, another port), or set `GW_MATRIX_BASE_URL` for the pytest case.
+It is a plain HTTP client: it knows nothing about Docker. It asks the CLI where
+the gateway is with `./cli check --url` (which resolves the Docker host and
+prints `http://<host>:8790`), so a plain run needs no arguments. `--base-url`
+and `GW_MATRIX_BASE_URL` override that, and `http://127.0.0.1:8790` is the last
+resort. If the gateway does not answer `/healthz`, the run aborts before the
+first case instead of reporting a screen of skips.
 
 ```sh
-./tests/exerciser.py                     # gateway at http://127.0.0.1:8790
+./tests/exerciser.py                     # wherever ./cli check --url points
 ./tests/exerciser.py --local             # hermetic self-check, no gateway
 ./tests/exerciser.py --surfaces anthropic --budget 120
 GW_MATRIX_BASE_URL=http://other-host:8790 python3 -m pytest tests/test_exerciser.py

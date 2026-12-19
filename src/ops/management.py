@@ -213,6 +213,14 @@ def _check_compose_services() -> bool:
     return ok
 
 
+GATEWAY_PORT = 8790
+
+
+def gateway_url(host: str | None = None) -> str:
+    """Base URL of the gateway as seen from this machine (http://host:port)."""
+    return f"http://{host or _docker_host()}:{GATEWAY_PORT}"
+
+
 def _check_reachability(host: str) -> bool:
     print(f"== reachability (host={host}) ==")
     ok = True
@@ -232,11 +240,13 @@ def _check_reachability(host: str) -> bool:
 
 
 def _check_gateway_models(host: str) -> bool:
-    """True when the gateway still advertises `auto`; failures were already reported."""
-    models_url = f"http://{host}:8790/v1/models"
+    """True when the gateway still advertises `auto`."""
+    models_url = f"http://{host}:{GATEWAY_PORT}/v1/models"
     status, err = _http_status(models_url)
     if status != 200:
-        return True
+        detail = f"HTTP {status}" if status is not None else str(err)
+        print(f"FAIL  gateway-models: {models_url} ({detail})")
+        return False
     try:
         with urlopen(models_url, timeout=5) as response:
             payload = json.loads(response.read().decode("utf-8"))
@@ -253,6 +263,11 @@ def _check_gateway_models(host: str) -> bool:
 
 def cmd_check(args: argparse.Namespace) -> int:
     host = _docker_host()
+    if getattr(args, "url", False):
+        # Runtime information for other tools: the URL alone on stdout, so
+        # `./cli check --url` can be consumed in a command substitution.
+        print(gateway_url(host))
+        return 0
     ok = _check_compose_services()
     ok = _check_reachability(host) and ok
     ok = _check_gateway_models(host) and ok
@@ -512,6 +527,11 @@ def build_parser() -> argparse.ArgumentParser:
     deploy.set_defaults(func=cmd_deploy)
 
     check = sub.add_parser("check", help="Check health of the running setup.")
+    check.add_argument(
+        "--url",
+        action="store_true",
+        help="Print the gateway base URL (http://host:port) and exit.",
+    )
     check.set_defaults(func=cmd_check)
 
     logs = sub.add_parser("logs", help="Show service logs.")

@@ -443,6 +443,36 @@ class CliTests(unittest.TestCase):
         self.assertIn("auto not advertised at", stdout.getvalue())
         self.assertIn("(boom)", stdout.getvalue())
 
+    def test_check_reports_failure_when_models_endpoint_is_unreachable(self):
+        ps_json = json.dumps(
+            [
+                {"Service": service, "Name": service, "State": "running", "Health": ""}
+                for service in ("gateway", "freebuff-proxy")
+            ]
+        )
+        run = mock.Mock(return_value=mock.Mock(returncode=0, stdout=ps_json, stderr=""))
+
+        def status(url, *_args, **_kwargs):
+            if url.endswith("/v1/models"):
+                return None, "connection refused"
+            return 200, None
+
+        with captured(run=run) as stdout:
+            with mock.patch("src.ops.management._http_status", side_effect=status):
+                rc = management.main(["check"])
+        self.assertEqual(rc, 1)
+        self.assertIn("FAIL  gateway-models", stdout.getvalue())
+        self.assertIn("one or more checks failed", stdout.getvalue())
+
+    def test_check_url_prints_only_the_gateway_url(self):
+        with captured() as stdout:
+            rc = management.main(["check", "--url"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            stdout.getvalue().strip(),
+            f"http://{management._docker_host()}:8790",
+        )
+
     def test_check_fails_when_compose_query_fails(self):
         run = mock.Mock(
             return_value=mock.Mock(returncode=1, stdout="", stderr="docker missing")

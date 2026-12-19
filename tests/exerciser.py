@@ -52,6 +52,7 @@ from typing import Any
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+DEFAULT_PORT = 8790
 PASS = "PASS"
 FAIL = "FAIL"
 SKIP = "SKIP"
@@ -359,6 +360,18 @@ class HttpClient:
         except (urllib.error.URLError, OSError) as error:
             return 0, {"error": str(error)}
 
+    def status(self, path: str) -> int:
+        """HTTP status of a GET, or 0 when the gateway cannot be reached."""
+        try:
+            with urllib.request.urlopen(
+                self.base_url + path, timeout=min(self.timeout, 10)
+            ) as response:
+                return response.status
+        except urllib.error.HTTPError as error:
+            return error.code
+        except (urllib.error.URLError, OSError):
+            return 0
+
     def get(self, path: str) -> dict[str, Any]:
         try:
             with urllib.request.urlopen(
@@ -515,6 +528,44 @@ def _fail(case: Case, detail: str) -> Case:
     case.status = FAIL
     case.detail = detail
     return case
+
+
+def gateway_url_from_cli() -> str | None:
+    """Ask the local CLI where the gateway is: `./cli check --url`.
+
+    The CLI already resolves the Docker host, so a run needs neither a flag nor
+    knowledge of where the stack lives.
+    """
+    root = Path(__file__).resolve().parent.parent
+    cli = root / "cli"
+    if not cli.is_file():
+        return None
+    try:
+        completed = subprocess.run(
+            [str(cli), "check", "--url"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for line in reversed(completed.stdout.splitlines()):
+        candidate = line.strip()
+        if candidate.startswith("http://") or candidate.startswith("https://"):
+            return candidate
+    return None
+
+
+def resolve_base_url(explicit: str | None) -> str:
+    """--base-url, then $GW_MATRIX_BASE_URL, then the CLI, then localhost."""
+    if explicit:
+        return explicit
+    configured = os.environ.get("GW_MATRIX_BASE_URL")
+    if configured:
+        return configured
+    return gateway_url_from_cli() or f"http://127.0.0.1:{DEFAULT_PORT}"
 
 
 def fetch_targets(client: HttpClient) -> list[str]:
@@ -829,8 +880,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--base-url",
-        default=os.environ.get("GW_MATRIX_BASE_URL", "http://127.0.0.1:8790"),
-        help="gateway base URL (default: $GW_MATRIX_BASE_URL or 127.0.0.1:8790)",
+        default=None,
+        help=(
+            "gateway base URL (default: $GW_MATRIX_BASE_URL, else the URL "
+            "`./cli check --url` reports, else http://127.0.0.1:8790)"
+        ),
     )
     parser.add_argument(
         "--surfaces",
@@ -858,9 +912,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"unknown surface(s): {', '.join(unknown)}")
     if args.local:
         return _run_local(surfaces, args.budget)
-    client = HttpClient(args.base_url, args.budget)
-    if not client.get("/healthz") and not client.get("/stats"):
-        print(f"gateway unreachable at {args.base_url} — nothing to exercise")
+    base_url = resolve_base_url(args.base_url)
+    client = HttpClient(base_url, args.budget)
+    if client.status("/healthz") != 200:
+        # Abort before running any case: nothing can pass against a gateway
+        # that is not answering.
+        print(f"gateway not answering at {base_url} — aborting", file=sys.stderr)
         return 2
     rounds = args.rounds or len(fetch_targets(client)) + 2
     return report(run_matrix(client, surfaces, args.budget, rounds, SETTLE_SECONDS))

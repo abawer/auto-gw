@@ -7,6 +7,7 @@ import threading
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 from src.gateway.fallback_server import FallbackServer
 from tests.exerciser import (
@@ -24,6 +25,7 @@ from tests.exerciser import (
     drive_openai,
     main,
     report,
+    resolve_base_url,
     run_matrix,
     run_tool,
 )
@@ -152,6 +154,48 @@ def _stack(responder):
     )
     threading.Thread(target=gateway.serve_forever, daemon=True).start()
     return upstream, gateway, f"http://127.0.0.1:{gateway.server_port}"
+
+
+class BaseUrlResolutionTests(unittest.TestCase):
+    def test_explicit_url_wins(self):
+        self.assertEqual(
+            resolve_base_url("http://explicit:9000"), "http://explicit:9000"
+        )
+
+    def test_env_var_is_used_when_no_flag(self):
+        with mock.patch.dict("os.environ", {"GW_MATRIX_BASE_URL": "http://env:8791"}):
+            self.assertEqual(resolve_base_url(None), "http://env:8791")
+
+    def test_cli_url_is_used_when_nothing_is_configured(self):
+        with mock.patch.dict("os.environ", {}, clear=True):
+            with mock.patch(
+                "tests.exerciser.gateway_url_from_cli", return_value="http://gw:8790"
+            ):
+                self.assertEqual(resolve_base_url(None), "http://gw:8790")
+
+    def test_localhost_is_the_last_resort(self):
+        with mock.patch.dict("os.environ", {}, clear=True):
+            with mock.patch("tests.exerciser.gateway_url_from_cli", return_value=None):
+                self.assertEqual(resolve_base_url(None), "http://127.0.0.1:8790")
+
+    def test_cli_output_is_parsed_from_stdout(self):
+        completed = mock.Mock(
+            returncode=0, stdout="noise\nhttp://host:8790\n", stderr=""
+        )
+        with mock.patch("tests.exerciser.subprocess.run", return_value=completed):
+            from tests.exerciser import gateway_url_from_cli
+
+            self.assertEqual(gateway_url_from_cli(), "http://host:8790")
+
+
+class EarlyAbortTests(unittest.TestCase):
+    def test_an_unreachable_gateway_aborts_before_any_case(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            exit_code = main(["--base-url", "http://127.0.0.1:1", "--budget", "5"])
+        self.assertEqual(exit_code, 2)
+        self.assertIn("aborting", output.getvalue())
+        self.assertNotIn("surface", output.getvalue())
 
 
 class MatrixSelfCheckTests(unittest.TestCase):
