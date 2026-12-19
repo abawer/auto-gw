@@ -862,7 +862,8 @@ def main(argv: list[str] | None = None) -> int:
     if not client.get("/healthz") and not client.get("/stats"):
         print(f"gateway unreachable at {args.base_url} — nothing to exercise")
         return 2
-    return report(run_matrix(client, surfaces, args.budget, args.rounds, args.settle))
+    rounds = args.rounds or len(fetch_targets(client)) + 2
+    return report(run_matrix(client, surfaces, args.budget, rounds, SETTLE_SECONDS))
 
 
 if __name__ == "__main__":

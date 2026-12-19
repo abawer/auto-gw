@@ -206,6 +206,22 @@ class MatrixSelfCheckTests(unittest.TestCase):
             upstream.shutdown()
             upstream.server_close()
 
+    def test_main_runs_the_url_path_end_to_end(self):
+        upstream, gateway, url = _stack(_local_stub())
+        try:
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                exit_code = main(["--base-url", url, "--budget", "20"])
+            text = output.getvalue()
+            self.assertEqual(exit_code, 0, text)
+            self.assertIn("passed", text)
+            self.assertIn(PASS, text)
+        finally:
+            gateway.shutdown()
+            gateway.server_close()
+            upstream.shutdown()
+            upstream.server_close()
+
     def test_both_surfaces_are_driven_against_one_stub(self):
         upstream, gateway, url = _stack(_local_stub())
         try:
