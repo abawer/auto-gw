@@ -410,6 +410,38 @@ concatenate into exactly the repaired arguments. Anything the schema cannot
 justify is left untouched, so the client still reports its own accurate error.
 `[gateway] repaired tool arguments from <provider>` marks a rewrite.
 
+## Tool-call matrix
+
+`tests/tool_matrix.py` drives both client surfaces (OpenAI-compatible
+`/v1/chat/completions` and Anthropic `/v1/messages`) through one
+create-a-file-then-edit-it tool flow against every provider the gateway
+reports in `GET /stats`, rotating the queue with `POST /cooldown` between
+rounds. Tool calls are executed by the harness, exactly where a client would
+execute them, and may only touch a fresh temporary directory — nothing outside
+it is ever read or written.
+
+```sh
+python3 -m tests.tool_matrix --base-url http://chuwi:8790   # live gateway
+python3 -m tests.tool_matrix --local                        # hermetic self-check
+python3 -m tests.tool_matrix --surfaces anthropic --rounds 8 --budget 120
+GW_MATRIX_BASE_URL=http://chuwi:8790 python3 -m pytest tests/test_tool_matrix.py
+```
+
+The report separates all three outcomes and never counts a skip as a pass:
+
+- `PASS` — the model created the file and edited it to the expected content.
+- `FAIL` — the provider answered but the file never reached that state (for
+example the model replied without calling a tool).
+- `SKIP` — the intended provider served nothing (429, quota, timeout, so the
+gateway fell back to another provider) or the walk never reached it.
+
+Attribution comes from `GET /stats` counter deltas, not from the response
+`model` field: fallback happens inside the gateway, so the model that answered
+is the one whose success counter moved. Exit status is `1` when any case
+failed, `2` when the gateway is unreachable, `0` otherwise. The same run is
+available as a pytest case, which is skipped unless `GW_MATRIX_BASE_URL` is
+set.
+
 ## Tests
 
 ```sh

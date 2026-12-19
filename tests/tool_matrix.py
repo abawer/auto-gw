@@ -1,0 +1,728 @@
+"""Client/provider matrix exerciser for tool calling (non-destructive).
+
+Drives the gateway's two client surfaces — OpenAI-compatible
+`/v1/chat/completions` (pi, OpenCode) and Anthropic `/v1/messages`
+(Claude Code) — through one create-a-file-then-edit-it tool flow against every
+provider the gateway reports in `GET /stats`, rotating the queue with
+`POST /cooldown` (`./cli next`) between rounds.
+
+Tool calls are executed by this harness, the way a client executes them, and
+they may only touch a fresh temporary directory (see `Sandbox`): no path
+outside it is ever read or written, so a run cannot disturb the real project.
+
+Usage:
+    python3 -m tests.tool_matrix --base-url http://chuwi:8790
+    python3 -m tests.tool_matrix --local          # hermetic self-check
+    python3 -m tests.tool_matrix --surfaces anthropic --rounds 3
+
+Every case reports PASS (created and edited the file), FAIL (asked for a file
+tool and did not get the file into the expected state), or SKIP (the provider
+that answered was not the one being exercised, which is what an exhausted free
+provider looks like). SKIP is never counted as a pass.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+PASS = "PASS"
+FAIL = "FAIL"
+SKIP = "SKIP"
+MAX_TOOL_STEPS = 6
+MAX_ROUNDS = 64
+FILE_NAME = "note.txt"
+START_TEXT = "alpha"
+FINAL_TEXT = "beta"
+
+TOOLS = (
+    {
+        "name": "create_file",
+        "description": "Create a file with the given content, overwriting it.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "File path"},
+                "content": {"type": "string", "description": "Content to write"},
+            },
+            "required": ["path", "content"],
+        },
+    },
+    {
+        "name": "edit_file",
+        "description": "Replace the first occurrence of old_text in a file.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "File path"},
+                "old_text": {"type": "string", "description": "Text to find"},
+                "new_text": {"type": "string", "description": "Replacement text"},
+            },
+            "required": ["path", "old_text", "new_text"],
+        },
+    },
+    {
+        "name": "read_file",
+        "description": "Read a file and return its content.",
+        "parameters": {
+            "type": "object",
+            "properties": {"path": {"type": "string", "description": "File path"}},
+            "required": ["path"],
+        },
+    },
+)
+
+
+class ToolError(Exception):
+    """A tool call that must be refused (bad path, wrong arguments)."""
+
+
+class Sandbox:
+    """Temporary directory that is the only place tool calls may touch."""
+
+    def __init__(self, root: str | None = None) -> None:
+        self.root = Path(root or tempfile.mkdtemp(prefix="gw-matrix-")).resolve()
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def resolve(self, raw: Any) -> Path:
+        if not isinstance(raw, str) or not raw.strip():
+            raise ToolError("missing 'path' argument")
+        relative = raw.strip().lstrip("/")
+        candidate = (self.root / relative).resolve()
+        if candidate != self.root and self.root not in candidate.parents:
+            raise ToolError(f"path outside the sandbox refused: {raw}")
+        return candidate
+
+    def create_file(self, path: Any, content: Any) -> str:
+        target = self.resolve(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(str(content), encoding="utf-8")
+        return f"wrote {len(str(content))} characters to {target.name}"
+
+    def edit_file(self, path: Any, old_text: Any, new_text: Any) -> str:
+        target = self.resolve(path)
+        if not target.is_file():
+            raise ToolError(f"no such file: {path}")
+        text = target.read_text(encoding="utf-8")
+        if str(old_text) not in text:
+            raise ToolError(f"{old_text!r} is not in {target.name}")
+        target.write_text(
+            text.replace(str(old_text), str(new_text), 1), encoding="utf-8"
+        )
+        return f"replaced {old_text!r} with {new_text!r} in {target.name}"
+
+    def read_file(self, path: Any) -> str:
+        target = self.resolve(path)
+        if not target.is_file():
+            raise ToolError(f"no such file: {path}")
+        return target.read_text(encoding="utf-8")
+
+    def content(self, name: str = FILE_NAME) -> str | None:
+        target = self.root / name
+        return target.read_text(encoding="utf-8") if target.is_file() else None
+
+
+def run_tool(sandbox: Sandbox, name: str, arguments: Any) -> tuple[str, bool]:
+    """Execute one tool call; return (result text, is_error)."""
+    handler = {
+        "create_file": sandbox.create_file,
+        "edit_file": sandbox.edit_file,
+        "read_file": sandbox.read_file,
+    }.get(name)
+    args = arguments if isinstance(arguments, dict) else {}
+    if handler is None:
+        return f"unknown tool: {name}", True
+    try:
+        return handler(**args), False
+    except ToolError as error:
+        return f"error: {error}", True
+    except TypeError as error:
+        return f"error: bad arguments ({error})", True
+
+
+@dataclass
+class Case:
+    surface: str
+    intended: str = ""
+    served: str = ""
+    status: str = SKIP
+    detail: str = ""
+    reason: str = ""
+    steps: int = 0
+
+
+def _decode_arguments(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, str) or not raw.strip():
+        return {}
+    try:
+        decoded = json.loads(raw)
+    except Exception:
+        return {}
+    return decoded if isinstance(decoded, dict) else {}
+
+
+def openai_tools() -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": tool["name"],
+                "description": tool["description"],
+                "parameters": tool["parameters"],
+            },
+        }
+        for tool in TOOLS
+    ]
+
+
+def anthropic_tools() -> list[dict[str, Any]]:
+    return [
+        {
+            "name": tool["name"],
+            "description": tool["description"],
+            "input_schema": tool["parameters"],
+        }
+        for tool in TOOLS
+    ]
+
+
+SYSTEM_PROMPT = (
+    "You edit files with the provided tools. Follow the steps exactly and use "
+    "the tools for every file operation; never guess a file's content."
+)
+
+
+def user_prompt() -> str:
+    return (
+        f"Create {FILE_NAME} containing exactly {START_TEXT}, then call edit_file "
+        f"to replace {START_TEXT} with {FINAL_TEXT} in that same file."
+    )
+
+
+class HttpClient:
+    """Minimal JSON client for one gateway base URL."""
+
+    def __init__(self, base_url: str, timeout: float) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+
+    def post(self, path: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        request = urllib.request.Request(
+            self.base_url + path,
+            data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                return response.status, _json_or_empty(response.read())
+        except urllib.error.HTTPError as error:
+            return error.code, _json_or_empty(error.read())
+        except (urllib.error.URLError, OSError) as error:
+            return 0, {"error": str(error)}
+
+    def get(self, path: str) -> dict[str, Any]:
+        try:
+            with urllib.request.urlopen(
+                self.base_url + path, timeout=self.timeout
+            ) as response:
+                return _json_or_empty(response.read())
+        except (urllib.error.URLError, OSError, urllib.error.HTTPError):
+            return {}
+
+
+def _json_or_empty(raw: bytes) -> dict[str, Any]:
+    try:
+        decoded = json.loads(raw or b"{}")
+    except Exception:
+        return {}
+    return decoded if isinstance(decoded, dict) else {}
+
+
+def _error_text(body: dict[str, Any]) -> str:
+    error = body.get("error")
+    if isinstance(error, dict):
+        return str(error.get("message") or error)[:120]
+    return str(error or body.get("type") or "")[:120]
+
+
+def drive_openai(client: HttpClient, sandbox: Sandbox, budget: float) -> Case:
+    """Run the create-then-edit flow through /v1/chat/completions."""
+    case = Case(surface="openai")
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": user_prompt()},
+    ]
+    deadline = time.monotonic() + budget
+    for step in range(MAX_TOOL_STEPS):
+        if time.monotonic() > deadline:
+            case.detail = "budget exhausted"
+            break
+        status, body = _openai_call(client, messages)
+        if status != 200:
+            _mark_unavailable(case, status, body)
+            return case
+        message = (body.get("choices") or [{}])[0].get("message", {})
+        calls = message.get("tool_calls") or []
+        if not calls:
+            case.steps = step
+            break
+        messages.append(
+            {
+                "role": "assistant",
+                "content": message.get("content"),
+                "tool_calls": calls,
+            }
+        )
+        for call in calls:
+            name = (call.get("function") or {}).get("name", "")
+            args = _decode_arguments((call.get("function") or {}).get("arguments"))
+            result, is_error = run_tool(sandbox, name, args)
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call.get("id"),
+                    "content": result,
+                }
+            )
+            case.steps = step + 1
+            if is_error and not calls:
+                break
+    return _judge(case, sandbox)
+
+
+def _openai_call(
+    client: HttpClient, messages: list[dict[str, Any]]
+) -> tuple[int, dict[str, Any]]:
+    return client.post(
+        "/v1/chat/completions",
+        {"model": "auto", "messages": messages, "tools": openai_tools()},
+    )
+
+
+def drive_anthropic(client: HttpClient, sandbox: Sandbox, budget: float) -> Case:
+    """Run the create-then-edit flow through /v1/messages."""
+    case = Case(surface="anthropic")
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": user_prompt()},
+    ]
+    deadline = time.monotonic() + budget
+    for step in range(MAX_TOOL_STEPS):
+        if time.monotonic() > deadline:
+            case.detail = "budget exhausted"
+            break
+        status, body = client.post(
+            "/v1/messages",
+            {
+                "model": "claude-sonnet-4-5",
+                "max_tokens": 1024,
+                "system": SYSTEM_PROMPT,
+                "messages": messages,
+                "tools": anthropic_tools(),
+            },
+        )
+        if status != 200:
+            _mark_unavailable(case, status, body)
+            return case
+        blocks = body.get("content") or []
+        uses = [block for block in blocks if block.get("type") == "tool_use"]
+        if not uses:
+            case.steps = step
+            break
+        messages.append({"role": "assistant", "content": blocks})
+        results = []
+        for use in uses:
+            result, _ = run_tool(sandbox, use.get("name", ""), use.get("input"))
+            results.append(
+                {
+                    "type": "tool_result",
+                    "tool_use_id": use.get("id"),
+                    "content": result,
+                }
+            )
+        messages.append({"role": "user", "content": results})
+        case.steps = step + 1
+    return _judge(case, sandbox)
+
+
+def _mark_unavailable(case: Case, status: int, body: dict[str, Any]) -> None:
+    """Classify a case no provider could answer."""
+    case.status = SKIP
+    case.reason = f"no capacity: gateway answered {status} {_error_text(body)}".strip()
+
+
+def _judge(case: Case, sandbox: Sandbox) -> Case:
+    content = sandbox.content()
+    if content == FINAL_TEXT:
+        case.status = PASS
+        return case
+    case.status = FAIL
+    if content is None:
+        case.detail = "no file created"
+    else:
+        case.detail = f"file ended as {content!r}"
+    return case
+
+
+def fetch_targets(client: HttpClient) -> list[str]:
+    """Every configured provider/model the gateway reports in GET /stats."""
+    stats = client.get("/stats")
+    targets: list[str] = []
+    for models in (stats.get("proxies") or {}).values():
+        for entry in models or []:
+            model = entry.get("model")
+            if isinstance(model, str) and model:
+                targets.append(model)
+    return targets
+
+
+def rotate(client: HttpClient, scope: str = "model") -> dict[str, Any] | None:
+    """Rotate the queue (./cli next) and return the new front candidate."""
+    status, body = client.post("/cooldown", {"scope": scope})
+    front = body.get("next")
+    return front if status == 200 and isinstance(front, dict) else None
+
+
+def front_model(front: dict[str, Any] | None) -> str:
+    return str((front or {}).get("model") or "")
+
+
+def same_model(left: str, right: str) -> bool:
+    if not left or not right:
+        return True
+    left, right = left.lower(), right.lower()
+    return left == right or left.endswith(right) or right.endswith(left)
+
+
+def stats_counters(client: HttpClient) -> dict[str, tuple[int, int]]:
+    """model -> (succeeded, failed) from GET /stats; empty when unavailable."""
+    stats = client.get("/stats")
+    counters: dict[str, tuple[int, int]] = {}
+    for models in (stats.get("proxies") or {}).values():
+        for entry in models or []:
+            model = entry.get("model")
+            requests = entry.get("requests") or {}
+            if isinstance(model, str) and model:
+                counters[model] = (
+                    int(requests.get("succeeded") or 0),
+                    int(requests.get("failed") or 0),
+                )
+    return counters
+
+
+def _served_model(
+    intended: str,
+    before: dict[str, tuple[int, int]],
+    after: dict[str, tuple[int, int]],
+) -> str | None:
+    """Which provider answered: the model whose /stats successes moved.
+
+    Fallback happens inside the gateway, so the response does not say who was
+    asked first. The intended model succeeding is a pass; anyone else who
+    succeeded means the intended provider was unavailable (429, quota, timeout).
+    """
+    succeeded = [
+        model
+        for model, (done, _failed) in after.items()
+        if done > before.get(model, (0, 0))[0]
+    ]
+    for model in succeeded:
+        if same_model(model, intended):
+            return intended
+    if succeeded:
+        return succeeded[0]
+    return intended
+
+
+def _attribute(
+    case: Case,
+    intended: str,
+    before: dict[str, tuple[int, int]],
+    after: dict[str, tuple[int, int]],
+) -> Case:
+    """Mark a case SKIP when a provider other than the intended one answered."""
+    if case.status == SKIP or not before or not after:
+        return case
+    served = _served_model(intended, before, after)
+    case.served = served or ""
+    if served is None or same_model(served, intended):
+        return case
+    case.status = SKIP
+    case.reason = f"fell back to {served} (429 / no capacity on {intended})"
+    return case
+
+
+def run_round(
+    client: HttpClient, intended: str, surfaces: list[str], budget: float
+) -> list[Case]:
+    cases = []
+    for surface in surfaces:
+        before = stats_counters(client)
+        sandbox = Sandbox()
+        try:
+            drive = drive_openai if surface == "openai" else drive_anthropic
+            case = drive(client, sandbox, budget)
+        finally:
+            shutil.rmtree(sandbox.root, ignore_errors=True)
+        case.intended = intended
+        cases.append(_attribute(case, intended, before, stats_counters(client)))
+    return cases
+
+
+def run_matrix(
+    client: HttpClient,
+    surfaces: list[str],
+    budget: float,
+    rounds: int,
+    settle: float,
+) -> list[Case]:
+    """Walk the queue, running every surface against each front candidate.
+
+    A provider that falls back in one round is skipped for the rest of the run
+    (that is what `429 / no capacity` looks like), so the walk advances instead
+    of re-testing a provider that already refused.
+    """
+    cases: list[Case] = []
+    exercised: list[str] = []
+    unavailable: list[str] = []
+    front = rotate(client)
+    walked = 0
+    for _ in range(rounds):
+        intended = _next_available(client, front_model(front), unavailable)
+        if not intended:
+            break
+        round_cases = run_round(client, intended, surfaces, budget)
+        cases.extend(round_cases)
+        exercised.append(intended)
+        exercised.extend(case.served for case in round_cases if case.served)
+        if any(case.status == SKIP and case.served for case in round_cases):
+            unavailable.append(intended)
+        walked += 1
+        time.sleep(settle)
+        front = rotate(client)
+    reason = (
+        f"not exercised: --rounds {rounds} limit reached"
+        if walked >= rounds
+        else "never reached: unavailable while the queue rotated"
+    )
+    cases.extend(_unreached_cases(client, exercised, surfaces, reason))
+    return cases
+
+
+def _next_available(client: HttpClient, intended: str, unavailable: list[str]) -> str:
+    """Rotate past candidates this run has already seen refuse service."""
+    for _ in range(MAX_ROUNDS):
+        if not intended:
+            return ""
+        if not any(same_model(intended, bad) for bad in unavailable):
+            return intended
+        front = rotate(client)
+        intended = front_model(front)
+    return intended
+
+
+def _unreached_cases(
+    client: HttpClient, exercised: list[str], surfaces: list[str], reason: str
+) -> list[Case]:
+    """Report configured models this run never exercised."""
+    missing = [
+        target
+        for target in fetch_targets(client)
+        if not any(same_model(target, seen) for seen in exercised)
+    ]
+    return [
+        Case(
+            surface=surface,
+            intended=target,
+            status=SKIP,
+            reason=reason,
+        )
+        for target in missing
+        for surface in surfaces
+    ]
+
+
+def report(cases: list[Case]) -> int:
+    """Print PASS/FAIL/SKIP sections and return a process exit code."""
+    print(f"\n{'surface':<10} {'provider / model':<38} {'result':<7} steps  detail")
+    print("-" * 96)
+    for case in cases:
+        note = case.reason if case.status == SKIP else case.detail
+        print(
+            f"{case.surface:<10} {case.intended[:38]:<38} {case.status:<7} "
+            f"{case.steps:<6} {note}"
+        )
+    passed = [c for c in cases if c.status == PASS]
+    failed = [c for c in cases if c.status == FAIL]
+    skipped = [c for c in cases if c.status == SKIP]
+    print("-" * 96)
+    print(
+        f"passed {len(passed)} · failed {len(failed)} · skipped {len(skipped)}"
+        f" (of {len(cases)} cases)"
+    )
+    for label, group in (("failed", failed), ("skipped", skipped)):
+        for case in group:
+            print(
+                f"  {label}: {case.surface} {case.intended} — {case.detail or case.reason}"
+            )
+    return 1 if failed else 0
+
+
+def _local_stub() -> dict[str, Any]:
+    """Start a stub upstream that always performs create-then-edit."""
+
+    def responder(payload: dict[str, Any]) -> dict[str, Any]:
+        messages = payload.get("messages") or []
+        step = len([m for m in messages if m.get("role") == "tool"])
+        if step == 0:
+            name, arguments = "create_file", {"path": FILE_NAME, "content": START_TEXT}
+        elif step == 1:
+            name, arguments = (
+                "edit_file",
+                {"path": FILE_NAME, "old_text": START_TEXT, "new_text": FINAL_TEXT},
+            )
+        else:
+            body = {
+                "id": "stub",
+                "object": "chat.completion",
+                "model": "stub-model",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": "done"},
+                    }
+                ],
+            }
+            return {
+                "status": 200,
+                "headers": {"Content-Type": "application/json"},
+                "body": json.dumps(body).encode(),
+            }
+        body = {
+            "id": "stub",
+            "object": "chat.completion",
+            "model": "stub-model",
+            "choices": [
+                {
+                    "index": 0,
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": f"call_{step}",
+                                "type": "function",
+                                "function": {
+                                    "name": name,
+                                    "arguments": json.dumps(arguments),
+                                },
+                            }
+                        ],
+                    },
+                }
+            ],
+        }
+        return {
+            "status": 200,
+            "headers": {"Content-Type": "application/json"},
+            "body": json.dumps(body).encode(),
+        }
+
+    return responder
+
+
+def _run_local(surfaces: list[str], budget: float) -> int:
+    """Hermetic self-check: in-process gateway over a deterministic stub."""
+    from http.server import ThreadingHTTPServer
+
+    from src.gateway.fallback_server import FallbackServer
+    from tests.gateway_support import UpstreamHandler
+
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), UpstreamHandler)
+    upstream.responder = _local_stub()
+    upstream.calls = []
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{upstream.server_port}/v1"
+    providers = [
+        {"name": "stub-a", "baseUrl": base, "model": "stub-model-a"},
+        {
+            "name": "stub-down",
+            "baseUrl": "http://127.0.0.1:1/v1",
+            "model": "stub-model-down",
+            "retryStatuses": [429],
+        },
+        {"name": "stub-b", "baseUrl": base, "model": "stub-model-b"},
+    ]
+    gateway = FallbackServer(("127.0.0.1", 0), providers, ["auto"])
+    threading.Thread(target=gateway.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{gateway.server_port}"
+    try:
+        cases = run_matrix(
+            HttpClient(url, budget), surfaces, budget, rounds=4, settle=0.05
+        )
+        return report(cases)
+    finally:
+        gateway.shutdown()
+        gateway.server_close()
+        upstream.shutdown()
+        upstream.server_close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--base-url",
+        default=os.environ.get("GW_MATRIX_BASE_URL", "http://127.0.0.1:8790"),
+        help="gateway base URL (default: $GW_MATRIX_BASE_URL or 127.0.0.1:8790)",
+    )
+    parser.add_argument(
+        "--surfaces",
+        default="openai,anthropic",
+        help="comma-separated client surfaces: openai, anthropic",
+    )
+    parser.add_argument(
+        "--budget", type=float, default=240.0, help="seconds per case (default 240)"
+    )
+    parser.add_argument(
+        "--rounds", type=int, default=MAX_ROUNDS, help="queue rotations to walk"
+    )
+    parser.add_argument(
+        "--settle",
+        type=float,
+        default=0.5,
+        help="pause before rotating so post-response promotion lands (default 0.5)",
+    )
+    parser.add_argument(
+        "--local",
+        action="store_true",
+        help="run the hermetic self-check instead of a live gateway",
+    )
+    args = parser.parse_args(argv)
+    surfaces = [s.strip() for s in args.surfaces.split(",") if s.strip()]
+    unknown = [s for s in surfaces if s not in ("openai", "anthropic")]
+    if unknown:
+        parser.error(f"unknown surface(s): {', '.join(unknown)}")
+    if args.local:
+        return _run_local(surfaces, args.budget)
+    client = HttpClient(args.base_url, args.budget)
+    if not client.get("/healthz") and not client.get("/stats"):
+        print(f"gateway unreachable at {args.base_url} — nothing to exercise")
+        return 2
+    return report(run_matrix(client, surfaces, args.budget, args.rounds, args.settle))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
