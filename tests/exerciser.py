@@ -54,6 +54,9 @@ START_TEXT = "alpha"
 FINAL_TEXT = "beta"
 
 SHELL_TIMEOUT_SECONDS = 20
+# Promotion is bookkeeping the relay performs after the response reaches the
+# client, so a round pauses before the next rotation instead of racing it.
+SETTLE_SECONDS = 0.5
 SHELL_PATH_TOKEN = re.compile(r"(?<![\w.-])(/[\w./+-]*)")
 SHELL_DENIED = re.compile(
     r"\b(?:sudo|su|ssh|scp|curl|wget|nc|ncat|telnet|mkfs|mount|umount|"
@@ -830,13 +833,10 @@ def main(argv: list[str] | None = None) -> int:
         "--budget", type=float, default=240.0, help="seconds per case (default 240)"
     )
     parser.add_argument(
-        "--rounds", type=int, default=MAX_ROUNDS, help="queue rotations to walk"
-    )
-    parser.add_argument(
-        "--settle",
-        type=float,
-        default=0.5,
-        help="pause before rotating so post-response promotion lands (default 0.5)",
+        "--rounds",
+        type=int,
+        default=0,
+        help="queue rotations to walk (default: every configured provider)",
     )
     parser.add_argument(
         "--local",
