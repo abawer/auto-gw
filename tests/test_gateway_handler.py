@@ -5,7 +5,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from tests.gateway_support import GatewayTestCase
+from tests.gateway_support import GatewayTestCase, wait_until
 
 
 class GatewayHandlerTests(GatewayTestCase):
@@ -165,8 +165,16 @@ class GatewayHandlerTests(GatewayTestCase):
         by_model = {m["model"]: m for m in stats["proxies"]["opencode"]}
         self.assertEqual(by_model["first-model"]["rotated"], 1)
         self.assertEqual(by_model["second-model"]["requests"]["succeeded"], 1)
-        # The successor's success lands the rotation: flags are cleared.
-        self.assertFalse(any(p.intentionally_rotated for p in server.providers))
+        # The successor's success lands the rotation: flags are cleared. The
+        # flag is cleared after the response is relayed, so wait for it.
+        self.assertTrue(
+            wait_until(
+                lambda: (
+                    not any(p.intentionally_rotated for p in server.provider_snapshot())
+                )
+            ),
+            [(p.name, p.intentionally_rotated) for p in server.provider_snapshot()],
+        )
 
     def test_cooldown_endpoint_handles_invalid_scope_and_empty_providers(self):
         _, gateway_url = self.start_gateway(
@@ -324,8 +332,18 @@ class GatewayHandlerTests(GatewayTestCase):
         self.assertEqual(len(first.calls), 0)
         self.assertEqual(len(second.calls), 1)
         self.assertEqual(len(third.calls), 1)
-        self.assertEqual(server.provider_snapshot()[0].name, "third")
-        self.assertFalse(any(p.intentionally_rotated for p in server.providers))
+        # Promotion lands after the response was relayed to this client.
+        self.assertTrue(
+            wait_until(
+                lambda: (
+                    server.provider_snapshot()[0].name == "third"
+                    and not any(
+                        p.intentionally_rotated for p in server.provider_snapshot()
+                    )
+                )
+            ),
+            [(p.name, p.intentionally_rotated) for p in server.provider_snapshot()],
+        )
 
     def test_all_candidates_failing_does_not_revive_rotated_model(self):
         urls = {}

@@ -103,6 +103,23 @@ class ThoughtSignatureCacheTests(unittest.TestCase):
 
 
 class ThoughtSignatureGatewayTests(GatewayTestCase):
+    def _front_provider(self, gateway_server, adapter, attempts=100):
+        """Force `adapter` to the front, re-applying until the order sticks.
+
+        Promotion is bookkeeping the relay performs after the response reaches
+        the client, so a re-order made too early is undone by the previous
+        request's late promotion. Re-applying the order and confirming it after
+        a short pause leaves no such promotion pending.
+        """
+        for _ in range(attempts):
+            with gateway_server.providers_lock:
+                providers = gateway_server.providers
+                providers[:] = [adapter] + [p for p in providers if p is not adapter]
+            time.sleep(0.02)
+            if gateway_server.provider_snapshot()[0] is adapter:
+                return True
+        return False
+
     def test_caches_and_restores_google_thought_signatures_for_json_and_sse(self):
         sse_payloads = [
             b'data: {"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_sse_1","type":"function","function":{"name":"bash"}}]}}]}\n\n',
@@ -379,11 +396,13 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
             "sig_turn_1",
         )
 
-        with gateway_server.providers_lock:
-            gateway_server.providers[:] = [
-                gateway_server.providers[1],
-                gateway_server.providers[0],
-            ]
+        native_adapter = next(
+            a for a in gateway_server.provider_snapshot() if a.name == "google-native"
+        )
+        self.assertTrue(
+            self._front_provider(gateway_server, native_adapter),
+            "the native provider never became the front candidate",
+        )
         native_mode["status"] = 200
         status, _, _ = self.request(
             gateway_url + "/v1",
@@ -426,7 +445,7 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
         )
         self.assertEqual(status, 200)
         native_cache = next(
-            a for a in gateway_server.providers if a.name == "google-native"
+            a for a in gateway_server.provider_snapshot() if a.name == "google-native"
         ).signature_cache
         native_cache.put("hdr:session-alpha", {"call_old": "sig_old"})
         status, _, _ = self.request(

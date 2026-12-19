@@ -1,6 +1,7 @@
 import io
 import json
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
@@ -86,6 +87,22 @@ class GatewayTestCase(unittest.TestCase):
         except HTTPError as error:
             response = error
         return response.status, response.headers, response.read()
+
+
+def wait_until(predicate, timeout=2.0, interval=0.02):
+    """Poll predicate until it holds or timeout expires; return the result.
+
+    Provider promotion and rotation-flag clearing happen after the response has
+    been relayed, so a client can observe the settled queue slightly after it
+    has the body. Tests that assert on that bookkeeping wait for it instead of
+    reading the queue mid-transition.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(interval)
+    return bool(predicate())
 
 
 def capture_prompt_stdin(prompts):
