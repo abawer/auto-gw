@@ -426,17 +426,22 @@ otherwise falls back to a confined `sh -c` with a clean environment, a 20 s
 timeout, a denylist for network/privilege tools, and absolute paths mapped into
 the sandbox the same way the file tools map them.
 
-It is a plain HTTP client: it knows nothing about Docker. It asks the CLI where
-the gateway is with `./cli check --url` (which resolves the Docker host and
-prints `http://<host>:8790`), so a plain run needs no arguments. `--base-url`
-and `GW_MATRIX_BASE_URL` override that, and `http://127.0.0.1:8790` is the last
-resort. If the gateway does not answer `/healthz`, the run aborts before the
-first case instead of reporting a screen of skips.
+It is a plain HTTP client: it knows nothing about Docker. It takes the host
+from `ops.management.docker_host()` — the same resolver the CLI uses, so
+`DOCKER_TEST_HOST` / `DOCKER_HOST` are honoured — and `--base-url` or
+`GW_MATRIX_BASE_URL` override it. `http://127.0.0.1:8790` is the last resort. If
+the gateway does not answer `/healthz`, the run aborts before the first case
+instead of reporting a screen of skips.
+
+`--self-check` skips all of that: it starts a gateway in-process in front of a
+deterministic stub model (one provider of which always refuses), so the
+exerciser's own surfaces, sandbox, judging and skip classification can be
+checked with no model calls and no network.
 
 ```sh
 ./tests/exerciser.py                     # wherever ./cli check --url points
-./tests/exerciser.py --local             # hermetic self-check, no gateway
-./tests/exerciser.py --surfaces anthropic --budget 120
+./tests/exerciser.py --self-check        # stub gateway, checks the tool itself
+./tests/exerciser.py --surfaces anthropic --timeout 120
 GW_MATRIX_BASE_URL=http://other-host:8790 python3 -m pytest tests/test_exerciser.py
 ```
 

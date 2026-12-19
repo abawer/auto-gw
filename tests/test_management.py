@@ -464,15 +464,6 @@ class CliTests(unittest.TestCase):
         self.assertIn("FAIL  gateway-models", stdout.getvalue())
         self.assertIn("one or more checks failed", stdout.getvalue())
 
-    def test_check_url_prints_only_the_gateway_url(self):
-        with captured() as stdout:
-            rc = management.main(["check", "--url"])
-        self.assertEqual(rc, 0)
-        self.assertEqual(
-            stdout.getvalue().strip(),
-            f"http://{management._docker_host()}:8790",
-        )
-
     def test_check_fails_when_compose_query_fails(self):
         run = mock.Mock(
             return_value=mock.Mock(returncode=1, stdout="", stderr="docker missing")

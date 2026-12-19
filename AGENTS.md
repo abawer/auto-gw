@@ -37,7 +37,7 @@ one model, `auto`; the server owns provider routing and credentials.
 | `src/headless/prompt.py` | Prompt file handed to every headless CLI as stdin (keeps it out of argv) |
 | `src/gateway/thought_signatures.py`, `src/gateway/signature_capture.py` | Google `thought_signature` cache per session |
 | `src/gateway/tool_call_repair.py`, `src/gateway/tool_arguments.py` | Textual tool-call fence repair; schema-driven tool argument-key repair |
-| `tests/exerciser.py` | Client-surface × provider tool-call matrix (create + edit + shell run; live or `--local`) |
+| `tests/exerciser.py` | Client-surface × provider tool-call matrix (create + edit + shell run; live or `--self-check`) |
 | `src/gateway/reasoning.py` | `reasoning_effort` floor |
 | `src/gateway/gateway_stats.py` | In-memory per-proxy/model counters behind `GET /stats` |
 | `src/gateway/gateway_errors.py` | `GatewayRequestError` |
@@ -210,7 +210,7 @@ pre-commit run --all-files               # same checks as the commit hook
 ./cli purge    # remove stack + install-folder configs (interactive)
 
 ./tests/exerciser.py                                  # live tool matrix
-./tests/exerciser.py --local                          # hermetic matrix
+./tests/exerciser.py --self-check                     # stub-gateway self-check
 ```
 
 A pre-commit hook (`.pre-commit-config.yaml`) runs Ruff at commit time and

@@ -166,44 +166,44 @@ class BaseUrlResolutionTests(unittest.TestCase):
         with mock.patch.dict("os.environ", {"GW_MATRIX_BASE_URL": "http://env:8791"}):
             self.assertEqual(resolve_base_url(None), "http://env:8791")
 
-    def test_cli_url_is_used_when_nothing_is_configured(self):
+    def test_docker_host_is_used_when_nothing_is_configured(self):
         with mock.patch.dict("os.environ", {}, clear=True):
             with mock.patch(
-                "tests.exerciser.gateway_url_from_cli", return_value="http://gw:8790"
+                "tests.exerciser.gateway_url_from_management",
+                return_value="http://gw:8790",
             ):
                 self.assertEqual(resolve_base_url(None), "http://gw:8790")
 
     def test_localhost_is_the_last_resort(self):
         with mock.patch.dict("os.environ", {}, clear=True):
-            with mock.patch("tests.exerciser.gateway_url_from_cli", return_value=None):
+            with mock.patch(
+                "tests.exerciser.gateway_url_from_management", return_value=None
+            ):
                 self.assertEqual(resolve_base_url(None), "http://127.0.0.1:8790")
 
-    def test_cli_output_is_parsed_from_stdout(self):
-        completed = mock.Mock(
-            returncode=0, stdout="noise\nhttp://host:8790\n", stderr=""
-        )
-        with mock.patch("tests.exerciser.subprocess.run", return_value=completed):
-            from tests.exerciser import gateway_url_from_cli
+    def test_management_docker_host_drives_the_url(self):
+        with mock.patch.dict("os.environ", {"DOCKER_TEST_HOST": "stack-host"}):
+            from tests.exerciser import gateway_url_from_management
 
-            self.assertEqual(gateway_url_from_cli(), "http://host:8790")
+            self.assertEqual(gateway_url_from_management(), "http://stack-host:8790")
 
 
 class EarlyAbortTests(unittest.TestCase):
     def test_an_unreachable_gateway_aborts_before_any_case(self):
         output = io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
-            exit_code = main(["--base-url", "http://127.0.0.1:1", "--budget", "5"])
+            exit_code = main(["--base-url", "http://127.0.0.1:1", "--timeout", "5"])
         self.assertEqual(exit_code, 2)
         self.assertIn("aborting", output.getvalue())
         self.assertNotIn("surface", output.getvalue())
 
 
 class MatrixSelfCheckTests(unittest.TestCase):
-    def test_local_self_check_passes_and_skips_refusing_providers(self):
+    def test_self_check_passes_and_skips_refusing_providers(self):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             exit_code = main(
-                ["--local", "--budget", "20", "--surfaces", "openai,anthropic"]
+                ["--self-check", "--timeout", "20", "--surfaces", "openai,anthropic"]
             )
         text = output.getvalue()
         self.assertEqual(exit_code, 0, text)
@@ -255,7 +255,7 @@ class MatrixSelfCheckTests(unittest.TestCase):
         try:
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
-                exit_code = main(["--base-url", url, "--budget", "20"])
+                exit_code = main(["--base-url", url, "--timeout", "20"])
             text = output.getvalue()
             self.assertEqual(exit_code, 0, text)
             self.assertIn("passed", text)
@@ -311,8 +311,8 @@ class LiveMatrixTests(unittest.TestCase):
                 [
                     "--base-url",
                     os.environ["GW_MATRIX_BASE_URL"],
-                    "--budget",
-                    os.environ.get("GW_MATRIX_BUDGET", "240"),
+                    "--timeout",
+                    os.environ.get("GW_MATRIX_TIMEOUT", "240"),
                     "--rounds",
                     os.environ.get("GW_MATRIX_ROUNDS", "8"),
                 ]

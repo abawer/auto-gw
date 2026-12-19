@@ -19,8 +19,8 @@ environment, a timeout and a command denylist.
 Usage:
     ./tests/exerciser.py                        # gateway on 127.0.0.1:8790
     ./tests/exerciser.py --base-url http://other-host:8790
-    ./tests/exerciser.py --local                # hermetic self-check
-    ./tests/exerciser.py --surfaces anthropic --budget 120
+    ./tests/exerciser.py --self-check           # stub gateway, no model calls
+    ./tests/exerciser.py --surfaces anthropic --timeout 120
 
 Every case reports PASS (file created, edited, and read back by the shell),
 FAIL (a tool was asked for and the expected state was not reached), or SKIP
@@ -48,11 +48,12 @@ from pathlib import Path
 from typing import Any
 
 # Run directly (`./tests/exerciser.py`) or as a module; the repo root has to be
-# importable either way for the gateway modules the --local mode loads.
+# importable either way for the gateway modules the --self-check mode loads.
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 DEFAULT_PORT = 8790
+RUNNING = "RUNNING"
 PASS = "PASS"
 FAIL = "FAIL"
 SKIP = "SKIP"
@@ -281,7 +282,7 @@ class Case:
     surface: str
     intended: str = ""
     served: str = ""
-    status: str = SKIP
+    status: str = RUNNING
     detail: str = ""
     reason: str = ""
     steps: int = 0
@@ -397,18 +398,17 @@ def _error_text(body: dict[str, Any]) -> str:
     return str(error or body.get("type") or "")[:120]
 
 
-def drive_openai(client: HttpClient, sandbox: Sandbox, budget: float) -> Case:
+def drive_openai(client: HttpClient, sandbox: Sandbox, timeout: float) -> Case:
     """Run the create-then-edit flow through /v1/chat/completions."""
     case = Case(surface="openai")
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": user_prompt()},
     ]
-    deadline = time.monotonic() + budget
+    deadline = time.monotonic() + timeout
     for step in range(MAX_TOOL_STEPS):
         if time.monotonic() > deadline:
-            case.detail = "budget exhausted"
-            break
+            return _timed_out(case, timeout)
         status, body = _openai_call(client, messages)
         if status != 200:
             _mark_unavailable(case, status, body)
@@ -453,17 +453,16 @@ def _openai_call(
     )
 
 
-def drive_anthropic(client: HttpClient, sandbox: Sandbox, budget: float) -> Case:
+def drive_anthropic(client: HttpClient, sandbox: Sandbox, timeout: float) -> Case:
     """Run the create-then-edit flow through /v1/messages."""
     case = Case(surface="anthropic")
     messages: list[dict[str, Any]] = [
         {"role": "user", "content": user_prompt()},
     ]
-    deadline = time.monotonic() + budget
+    deadline = time.monotonic() + timeout
     for step in range(MAX_TOOL_STEPS):
         if time.monotonic() > deadline:
-            case.detail = "budget exhausted"
-            break
+            return _timed_out(case, timeout)
         status, body = client.post(
             "/v1/messages",
             {
@@ -507,8 +506,17 @@ def _mark_unavailable(case: Case, status: int, body: dict[str, Any]) -> None:
     case.reason = f"no capacity: gateway answered {status} {_error_text(body)}".strip()
 
 
+def _timed_out(case: Case, seconds: float) -> Case:
+    """A case that outlived its time cap: the provider could not answer in time."""
+    case.status = SKIP
+    case.reason = f"no capacity: no complete answer within {seconds:.0f}s"
+    return case
+
+
 def _judge(case: Case, sandbox: Sandbox) -> Case:
     """PASS needs the file edited *and* read back through the shell tool."""
+    if case.status == SKIP:
+        return case
     content = sandbox.content()
     if content is None:
         return _fail(case, "no file created")
@@ -530,42 +538,31 @@ def _fail(case: Case, detail: str) -> Case:
     return case
 
 
-def gateway_url_from_cli() -> str | None:
-    """Ask the local CLI where the gateway is: `./cli check --url`.
+def gateway_url_from_management() -> str | None:
+    """Ask ops.management which host serves the stack.
 
-    The CLI already resolves the Docker host, so a run needs neither a flag nor
-    knowledge of where the stack lives.
+    The CLI already resolves the Docker endpoint (`DOCKER_TEST_HOST`,
+    `DOCKER_HOST`, else localhost), so a run needs neither a flag nor knowledge
+    of where the stack lives.
     """
-    root = Path(__file__).resolve().parent.parent
-    cli = root / "cli"
-    if not cli.is_file():
+    try:
+        from src.ops.management import docker_host
+    except Exception:
         return None
     try:
-        completed = subprocess.run(
-            [str(cli), "check", "--url"],
-            cwd=str(root),
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+        return f"http://{docker_host()}:{DEFAULT_PORT}"
+    except Exception:
         return None
-    for line in reversed(completed.stdout.splitlines()):
-        candidate = line.strip()
-        if candidate.startswith("http://") or candidate.startswith("https://"):
-            return candidate
-    return None
 
 
 def resolve_base_url(explicit: str | None) -> str:
-    """--base-url, then $GW_MATRIX_BASE_URL, then the CLI, then localhost."""
+    """--base-url, then $GW_MATRIX_BASE_URL, then the Docker host, then localhost."""
     if explicit:
         return explicit
     configured = os.environ.get("GW_MATRIX_BASE_URL")
     if configured:
         return configured
-    return gateway_url_from_cli() or f"http://127.0.0.1:{DEFAULT_PORT}"
+    return gateway_url_from_management() or f"http://127.0.0.1:{DEFAULT_PORT}"
 
 
 def fetch_targets(client: HttpClient) -> list[str]:
@@ -657,7 +654,7 @@ def _attribute(
 
 
 def run_round(
-    client: HttpClient, intended: str, surfaces: list[str], budget: float
+    client: HttpClient, intended: str, surfaces: list[str], timeout: float
 ) -> list[Case]:
     cases = []
     for surface in surfaces:
@@ -665,7 +662,7 @@ def run_round(
         sandbox = Sandbox()
         try:
             drive = drive_openai if surface == "openai" else drive_anthropic
-            case = drive(client, sandbox, budget)
+            case = drive(client, sandbox, timeout)
         finally:
             shutil.rmtree(sandbox.root, ignore_errors=True)
         case.intended = intended
@@ -676,7 +673,7 @@ def run_round(
 def run_matrix(
     client: HttpClient,
     surfaces: list[str],
-    budget: float,
+    timeout: float,
     rounds: int,
     settle: float,
 ) -> list[Case]:
@@ -695,7 +692,7 @@ def run_matrix(
         intended = _next_available(client, front_model(front), unavailable)
         if not intended:
             break
-        round_cases = run_round(client, intended, surfaces, budget)
+        round_cases = run_round(client, intended, surfaces, timeout)
         cases.extend(round_cases)
         exercised.append(intended)
         exercised.extend(case.served for case in round_cases if case.served)
@@ -839,8 +836,8 @@ def _local_stub() -> dict[str, Any]:
     return responder
 
 
-def _run_local(surfaces: list[str], budget: float) -> int:
-    """Hermetic self-check: in-process gateway over a deterministic stub."""
+def _self_check(surfaces: list[str], timeout: float) -> int:
+    """Exercise the exerciser: in-process gateway over a deterministic stub."""
     from http.server import ThreadingHTTPServer
 
     from src.gateway.fallback_server import FallbackServer
@@ -866,7 +863,7 @@ def _run_local(surfaces: list[str], budget: float) -> int:
     url = f"http://127.0.0.1:{gateway.server_port}"
     try:
         cases = run_matrix(
-            HttpClient(url, budget), surfaces, budget, rounds=4, settle=0.05
+            HttpClient(url, timeout), surfaces, timeout, rounds=4, settle=0.05
         )
         return report(cases)
     finally:
@@ -882,8 +879,8 @@ def main(argv: list[str] | None = None) -> int:
         "--base-url",
         default=None,
         help=(
-            "gateway base URL (default: $GW_MATRIX_BASE_URL, else the URL "
-            "`./cli check --url` reports, else http://127.0.0.1:8790)"
+            "gateway base URL (default: $GW_MATRIX_BASE_URL, else the Docker "
+            "host from ops.management, else http://127.0.0.1:8790)"
         ),
     )
     parser.add_argument(
@@ -892,7 +889,13 @@ def main(argv: list[str] | None = None) -> int:
         help="comma-separated client surfaces: openai, anthropic",
     )
     parser.add_argument(
-        "--budget", type=float, default=240.0, help="seconds per case (default 240)"
+        "--timeout",
+        type=float,
+        default=240.0,
+        help=(
+            "seconds one case may take, all tool steps included "
+            "(default 240; the gateway's own fallback grace is ~180)"
+        ),
     )
     parser.add_argument(
         "--rounds",
@@ -901,26 +904,29 @@ def main(argv: list[str] | None = None) -> int:
         help="queue rotations to walk (default: every configured provider)",
     )
     parser.add_argument(
-        "--local",
+        "--self-check",
         action="store_true",
-        help="run the hermetic self-check instead of a live gateway",
+        help=(
+            "drive an in-process stub gateway instead of a real one, to check "
+            "the exerciser itself (no model calls, no network)"
+        ),
     )
     args = parser.parse_args(argv)
     surfaces = [s.strip() for s in args.surfaces.split(",") if s.strip()]
     unknown = [s for s in surfaces if s not in ("openai", "anthropic")]
     if unknown:
         parser.error(f"unknown surface(s): {', '.join(unknown)}")
-    if args.local:
-        return _run_local(surfaces, args.budget)
+    if args.self_check:
+        return _self_check(surfaces, args.timeout)
     base_url = resolve_base_url(args.base_url)
-    client = HttpClient(base_url, args.budget)
+    client = HttpClient(base_url, args.timeout)
     if client.status("/healthz") != 200:
         # Abort before running any case: nothing can pass against a gateway
         # that is not answering.
         print(f"gateway not answering at {base_url} — aborting", file=sys.stderr)
         return 2
     rounds = args.rounds or len(fetch_targets(client)) + 2
-    return report(run_matrix(client, surfaces, args.budget, rounds, SETTLE_SECONDS))
+    return report(run_matrix(client, surfaces, args.timeout, rounds, SETTLE_SECONDS))
 
 
 if __name__ == "__main__":

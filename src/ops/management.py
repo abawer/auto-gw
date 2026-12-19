@@ -34,13 +34,14 @@ def _run(args: Any, **kwargs: Any) -> subprocess.CompletedProcess[Any]:
     return subprocess.run(args, **kwargs)
 
 
-def _docker_host() -> str:
+def docker_host() -> str:
+    """Host that serves the stack: DOCKER_TEST_HOST, else the Docker endpoint, else localhost."""
     configured = os.environ.get("DOCKER_TEST_HOST")
     if configured:
         return configured
-    docker_host = os.environ.get("DOCKER_HOST", "").strip()
-    if docker_host and not docker_host.startswith("unix://"):
-        hostname = urlsplit(docker_host).hostname or ""
+    endpoint = os.environ.get("DOCKER_HOST", "").strip()
+    if endpoint and not endpoint.startswith("unix://"):
+        hostname = urlsplit(endpoint).hostname or ""
         if hostname and hostname not in {"127.0.0.1", "localhost", "::1"}:
             return f"[{hostname}]" if ":" in hostname else hostname
     return "localhost"
@@ -213,14 +214,6 @@ def _check_compose_services() -> bool:
     return ok
 
 
-GATEWAY_PORT = 8790
-
-
-def gateway_url(host: str | None = None) -> str:
-    """Base URL of the gateway as seen from this machine (http://host:port)."""
-    return f"http://{host or _docker_host()}:{GATEWAY_PORT}"
-
-
 def _check_reachability(host: str) -> bool:
     print(f"== reachability (host={host}) ==")
     ok = True
@@ -241,7 +234,7 @@ def _check_reachability(host: str) -> bool:
 
 def _check_gateway_models(host: str) -> bool:
     """True when the gateway still advertises `auto`."""
-    models_url = f"http://{host}:{GATEWAY_PORT}/v1/models"
+    models_url = f"http://{host}:8790/v1/models"
     status, err = _http_status(models_url)
     if status != 200:
         detail = f"HTTP {status}" if status is not None else str(err)
@@ -262,12 +255,7 @@ def _check_gateway_models(host: str) -> bool:
 
 
 def cmd_check(args: argparse.Namespace) -> int:
-    host = _docker_host()
-    if getattr(args, "url", False):
-        # Runtime information for other tools: the URL alone on stdout, so
-        # `./cli check --url` can be consumed in a command substitution.
-        print(gateway_url(host))
-        return 0
+    host = docker_host()
     ok = _check_compose_services()
     ok = _check_reachability(host) and ok
     ok = _check_gateway_models(host) and ok
@@ -316,7 +304,7 @@ def _print_stats_proxies(proxies: Mapping[str, Any]) -> None:
 
 
 def cmd_stats(args: argparse.Namespace) -> int:
-    url = f"http://{_docker_host()}:8790/stats"
+    url = f"http://{docker_host()}:8790/stats"
     payload = _fetch_stats_payload(url)
     if payload is None:
         return 1
@@ -474,7 +462,7 @@ def cmd_purge(args: argparse.Namespace) -> int:
 
 
 def cmd_next(args: argparse.Namespace) -> int:
-    url = f"http://{_docker_host()}:8790/cooldown"
+    url = f"http://{docker_host()}:8790/cooldown"
     body = json.dumps({"scope": args.scope}).encode("utf-8")
     req = Request(
         url,
@@ -527,11 +515,6 @@ def build_parser() -> argparse.ArgumentParser:
     deploy.set_defaults(func=cmd_deploy)
 
     check = sub.add_parser("check", help="Check health of the running setup.")
-    check.add_argument(
-        "--url",
-        action="store_true",
-        help="Print the gateway base URL (http://host:port) and exit.",
-    )
     check.set_defaults(func=cmd_check)
 
     logs = sub.add_parser("logs", help="Show service logs.")
