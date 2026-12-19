@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Client/provider matrix exerciser for tool calling (non-destructive).
 
 Drives the gateway's two client surfaces — OpenAI-compatible
@@ -16,9 +17,10 @@ directory — and otherwise falls back to a confined `sh -c` with a clean
 environment, a timeout and a command denylist.
 
 Usage:
-    python3 -m tests.exerciser --base-url http://chuwi:8790
-    python3 -m tests.exerciser --local          # hermetic self-check
-    python3 -m tests.exerciser --surfaces anthropic --rounds 3
+    ./tests/exerciser.py --base-url http://chuwi:8790
+    ./tests/exerciser.py --local                # hermetic self-check
+    ./tests/exerciser.py --surfaces anthropic --budget 120
+    python3 -m tests.exerciser                  # same, as a module
 
 Every case reports PASS (file created, edited, and read back by the shell),
 FAIL (a tool was asked for and the expected state was not reached), or SKIP
@@ -35,6 +37,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -43,6 +46,11 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+# Run directly (`./tests/exerciser.py`) or as a module; the repo root has to be
+# importable either way for the gateway modules the --local mode loads.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 PASS = "PASS"
 FAIL = "FAIL"

@@ -427,9 +427,9 @@ timeout, a denylist for network/privilege tools, and absolute paths mapped into
 the sandbox the same way the file tools map them.
 
 ```sh
-python3 -m tests.exerciser --base-url http://chuwi:8790   # live gateway
-python3 -m tests.exerciser --local                        # hermetic self-check
-python3 -m tests.exerciser --base-url http://chuwi:8790 --surfaces anthropic --budget 120
+./tests/exerciser.py --base-url http://chuwi:8790   # live gateway
+./tests/exerciser.py --local                        # hermetic self-check
+./tests/exerciser.py --base-url http://chuwi:8790 --surfaces anthropic --budget 120
 GW_MATRIX_BASE_URL=http://chuwi:8790 python3 -m pytest tests/test_exerciser.py
 ```
 
