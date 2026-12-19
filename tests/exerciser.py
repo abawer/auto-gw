@@ -2,23 +2,28 @@
 
 Drives the gateway's two client surfaces — OpenAI-compatible
 `/v1/chat/completions` (pi, OpenCode) and Anthropic `/v1/messages`
-(Claude Code) — through one create-a-file-then-edit-it tool flow against every
-provider the gateway reports in `GET /stats`, rotating the queue with
-`POST /cooldown` (`./cli next`) between rounds.
+(Claude Code) — through one tool flow against every provider the gateway
+reports in `GET /stats`, rotating the queue with `POST /cooldown`
+(`./cli next`) between rounds. The flow is create a file, edit it, then read it
+back with the shell tool.
 
 Tool calls are executed by this harness, the way a client executes them, and
 they may only touch a fresh temporary directory (see `Sandbox`): no path
 outside it is ever read or written, so a run cannot disturb the real project.
+The shell tool runs inside `bubblewrap` when it is installed — read-only
+filesystem, private network and process namespaces, sandbox as its working
+directory — and otherwise falls back to a confined `sh -c` with a clean
+environment, a timeout and a command denylist.
 
 Usage:
-    python3 -m tests.tool_matrix --base-url http://chuwi:8790
-    python3 -m tests.tool_matrix --local          # hermetic self-check
-    python3 -m tests.tool_matrix --surfaces anthropic --rounds 3
+    python3 -m tests.exerciser --base-url http://chuwi:8790
+    python3 -m tests.exerciser --local          # hermetic self-check
+    python3 -m tests.exerciser --surfaces anthropic --rounds 3
 
-Every case reports PASS (created and edited the file), FAIL (asked for a file
-tool and did not get the file into the expected state), or SKIP (the provider
-that answered was not the one being exercised, which is what an exhausted free
-provider looks like). SKIP is never counted as a pass.
+Every case reports PASS (file created, edited, and read back by the shell),
+FAIL (a tool was asked for and the expected state was not reached), or SKIP
+(the provider that answered was not the one being exercised, which is what an
+exhausted free provider looks like). SKIP is never counted as a pass.
 """
 
 from __future__ import annotations
@@ -26,7 +31,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shlex
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -44,6 +52,19 @@ MAX_ROUNDS = 64
 FILE_NAME = "note.txt"
 START_TEXT = "alpha"
 FINAL_TEXT = "beta"
+
+SHELL_TIMEOUT_SECONDS = 20
+SHELL_PATH_TOKEN = re.compile(r"(?<![\w.-])(/[\w./+-]*)")
+SHELL_DENIED = re.compile(
+    r"\b(?:sudo|su|ssh|scp|curl|wget|nc|ncat|telnet|mkfs|mount|umount|"
+    r"shutdown|reboot|systemctl|docker|kubectl|apt|apt-get|pip|npm)\b"
+)
+SAFE_ENV = {
+    "PATH": "/usr/local/bin:/usr/bin:/bin",
+    "LC_ALL": "C.UTF-8",
+    "LANG": "C.UTF-8",
+    "TERM": "dumb",
+}
 
 TOOLS = (
     {
@@ -72,6 +93,17 @@ TOOLS = (
         },
     },
     {
+        "name": "run_shell",
+        "description": "Run a shell command in the project directory.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": "Shell command"},
+            },
+            "required": ["command"],
+        },
+    },
+    {
         "name": "read_file",
         "description": "Read a file and return its content.",
         "parameters": {
@@ -93,6 +125,7 @@ class Sandbox:
     def __init__(self, root: str | None = None) -> None:
         self.root = Path(root or tempfile.mkdtemp(prefix="gw-matrix-")).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
+        self.written: list[Path] = []
 
     def resolve(self, raw: Any) -> Path:
         if not isinstance(raw, str) or not raw.strip():
@@ -107,6 +140,7 @@ class Sandbox:
         target = self.resolve(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(str(content), encoding="utf-8")
+        self.written.append(target)
         return f"wrote {len(str(content))} characters to {target.name}"
 
     def edit_file(self, path: Any, old_text: Any, new_text: Any) -> str:
@@ -127,9 +161,88 @@ class Sandbox:
             raise ToolError(f"no such file: {path}")
         return target.read_text(encoding="utf-8")
 
+    def run_shell(self, command: Any) -> str:
+        """Run a shell command confined to the sandbox; return its output."""
+        if not isinstance(command, str) or not command.strip():
+            raise ToolError("missing 'command' argument")
+        if SHELL_DENIED.search(command):
+            raise ToolError(f"command refused by policy: {command}")
+        mapped = self._map_paths(command)
+        argv = self._shell_argv(mapped)
+        try:
+            completed = subprocess.run(  # noqa: S603 - sandboxed, argv is ours
+                argv,
+                cwd=str(self.root),
+                env=dict(SAFE_ENV, HOME=str(self.root)),
+                capture_output=True,
+                text=True,
+                timeout=SHELL_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            raise ToolError(
+                f"command timed out after {SHELL_TIMEOUT_SECONDS}s"
+            ) from None
+        output = (completed.stdout + completed.stderr).strip()
+        if completed.returncode != 0:
+            raise ToolError(
+                f"exit {completed.returncode}: {output[:200] or 'no output'}"
+            )
+        return output[:2000] or "(no output)"
+
+    def _map_paths(self, command: str) -> str:
+        """Map absolute paths into the sandbox, as the file tools do."""
+
+        def _replace(match: re.Match[str]) -> str:
+            raw = match.group(1)
+            try:
+                return shlex.quote(str(self.resolve(raw)))
+            except ToolError:
+                return match.group(0)
+
+        return SHELL_PATH_TOKEN.sub(_replace, command)
+
+    def _shell_argv(self, command: str) -> list[str]:
+        """bubblewrap when available (read-only fs, no network), else plain sh."""
+        if shutil.which("bwrap"):
+            return [
+                "bwrap",
+                "--unshare-all",
+                "--die-with-parent",
+                "--new-session",
+                "--ro-bind",
+                "/",
+                "/",
+                "--bind",
+                str(self.root),
+                str(self.root),
+                "--chdir",
+                str(self.root),
+                "--dev",
+                "/dev",
+                "--proc",
+                "/proc",
+                "--setenv",
+                "HOME",
+                str(self.root),
+                "/bin/sh",
+                "-c",
+                command,
+            ]
+        return ["/bin/sh", "-c", command]
+
     def content(self, name: str = FILE_NAME) -> str | None:
+        """Content of the created file, wherever inside the sandbox it landed.
+
+        Models often pass an absolute path (a bridged headless provider hands
+        them paths from its own view of the filesystem), so the file is looked
+        up by what was actually written before falling back to the plain name.
+        """
         target = self.root / name
-        return target.read_text(encoding="utf-8") if target.is_file() else None
+        for candidate in [target, *reversed(self.written)]:
+            if candidate.is_file():
+                return candidate.read_text(encoding="utf-8")
+        return None
 
 
 def run_tool(sandbox: Sandbox, name: str, arguments: Any) -> tuple[str, bool]:
@@ -138,6 +251,7 @@ def run_tool(sandbox: Sandbox, name: str, arguments: Any) -> tuple[str, bool]:
         "create_file": sandbox.create_file,
         "edit_file": sandbox.edit_file,
         "read_file": sandbox.read_file,
+        "run_shell": sandbox.run_shell,
     }.get(name)
     args = arguments if isinstance(arguments, dict) else {}
     if handler is None:
@@ -159,6 +273,7 @@ class Case:
     detail: str = ""
     reason: str = ""
     steps: int = 0
+    shell_output: str = ""
 
 
 def _decode_arguments(raw: Any) -> dict[str, Any]:
@@ -206,8 +321,9 @@ SYSTEM_PROMPT = (
 
 def user_prompt() -> str:
     return (
-        f"Create {FILE_NAME} containing exactly {START_TEXT}, then call edit_file "
-        f"to replace {START_TEXT} with {FINAL_TEXT} in that same file."
+        f"Create {FILE_NAME} containing exactly {START_TEXT}. Then call edit_file "
+        f"to replace {START_TEXT} with {FINAL_TEXT} in that same file. Then call "
+        f"run_shell with `cat {FILE_NAME}` and report what it printed."
     )
 
 
@@ -289,6 +405,8 @@ def drive_openai(client: HttpClient, sandbox: Sandbox, budget: float) -> Case:
             name = (call.get("function") or {}).get("name", "")
             args = _decode_arguments((call.get("function") or {}).get("arguments"))
             result, is_error = run_tool(sandbox, name, args)
+            if name == "run_shell":
+                case.shell_output = "" if is_error else result
             messages.append(
                 {
                     "role": "tool",
@@ -343,7 +461,10 @@ def drive_anthropic(client: HttpClient, sandbox: Sandbox, budget: float) -> Case
         messages.append({"role": "assistant", "content": blocks})
         results = []
         for use in uses:
-            result, _ = run_tool(sandbox, use.get("name", ""), use.get("input"))
+            name = use.get("name", "")
+            result, is_error = run_tool(sandbox, name, use.get("input"))
+            if name == "run_shell":
+                case.shell_output = "" if is_error else result
             results.append(
                 {
                     "type": "tool_result",
@@ -363,15 +484,25 @@ def _mark_unavailable(case: Case, status: int, body: dict[str, Any]) -> None:
 
 
 def _judge(case: Case, sandbox: Sandbox) -> Case:
+    """PASS needs the file edited *and* read back through the shell tool."""
     content = sandbox.content()
-    if content == FINAL_TEXT:
-        case.status = PASS
-        return case
-    case.status = FAIL
     if content is None:
-        case.detail = "no file created"
-    else:
-        case.detail = f"file ended as {content!r}"
+        return _fail(case, "no file created")
+    if content != FINAL_TEXT:
+        return _fail(case, f"file ended as {content!r}")
+    if not case.shell_output:
+        return _fail(case, "file edited but the shell tool never ran")
+    if FINAL_TEXT not in case.shell_output:
+        return _fail(
+            case, f"shell output lacks {FINAL_TEXT!r}: {case.shell_output[:80]}"
+        )
+    case.status = PASS
+    return case
+
+
+def _fail(case: Case, detail: str) -> Case:
+    case.status = FAIL
+    case.detail = detail
     return case
 
 
@@ -592,6 +723,8 @@ def _local_stub() -> dict[str, Any]:
                 "edit_file",
                 {"path": FILE_NAME, "old_text": START_TEXT, "new_text": FINAL_TEXT},
             )
+        elif step == 2:
+            name, arguments = ("run_shell", {"command": f"cat {FILE_NAME}"})
         else:
             body = {
                 "id": "stub",

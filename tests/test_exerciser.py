@@ -2,13 +2,14 @@ import contextlib
 import io
 import json
 import os
+import tempfile
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 
 from src.gateway.fallback_server import FallbackServer
-from tests.gateway_support import UpstreamHandler
-from tests.tool_matrix import (
+from tests.exerciser import (
     FAIL,
     FILE_NAME,
     FINAL_TEXT,
@@ -26,6 +27,7 @@ from tests.tool_matrix import (
     run_matrix,
     run_tool,
 )
+from tests.gateway_support import UpstreamHandler
 
 
 class SandboxTests(unittest.TestCase):
@@ -52,6 +54,62 @@ class SandboxTests(unittest.TestCase):
     def test_absolute_path_is_confined_to_the_sandbox(self):
         target = self.sandbox.resolve("/tmp/escape.txt")
         self.assertEqual(target, (self.sandbox.root / "tmp/escape.txt").resolve())
+
+    def test_a_file_written_at_an_absolute_path_is_tracked_inside_the_sandbox(self):
+        for tool, args in (
+            ("create_file", {"path": "/tmp/elsewhere/note.txt", "content": START_TEXT}),
+            (
+                "edit_file",
+                {
+                    "path": "/tmp/elsewhere/note.txt",
+                    "old_text": START_TEXT,
+                    "new_text": FINAL_TEXT,
+                },
+            ),
+        ):
+            result, error = run_tool(self.sandbox, tool, args)
+            self.assertFalse(error, result)
+        self.assertEqual(self.sandbox.content(), FINAL_TEXT)
+        self.assertTrue(
+            str(self.sandbox.written[-1]).startswith(str(self.sandbox.root))
+        )
+
+    def test_shell_runs_inside_the_sandbox(self):
+        run_tool(
+            self.sandbox, "create_file", {"path": FILE_NAME, "content": FINAL_TEXT}
+        )
+        output, error = run_tool(self.sandbox, "run_shell", {"command": "cat note.txt"})
+        self.assertFalse(error)
+        self.assertEqual(output, FINAL_TEXT)
+        home, _ = run_tool(self.sandbox, "run_shell", {"command": "echo $HOME"})
+        self.assertEqual(home, str(self.sandbox.root))
+
+    def test_shell_cannot_write_outside_the_sandbox(self):
+        marker = Path(tempfile.mkdtemp()) / "gw-escape-marker"
+        output, error = run_tool(
+            self.sandbox, "run_shell", {"command": f"touch {marker}"}
+        )
+        self.assertTrue(error, output)
+        self.assertFalse(marker.exists())
+
+    def test_shell_refuses_network_and_privilege_tools(self):
+        output, error = run_tool(
+            self.sandbox, "run_shell", {"command": "curl -s http://example.com"}
+        )
+        self.assertTrue(error)
+        self.assertIn("refused by policy", output)
+
+    def test_shell_maps_absolute_paths_into_the_sandbox(self):
+        run_tool(
+            self.sandbox,
+            "create_file",
+            {"path": "/tmp/elsewhere/note.txt", "content": FINAL_TEXT},
+        )
+        output, error = run_tool(
+            self.sandbox, "run_shell", {"command": "cat /tmp/elsewhere/note.txt"}
+        )
+        self.assertFalse(error)
+        self.assertEqual(output, FINAL_TEXT)
 
     def test_parent_traversal_is_refused(self):
         with self.assertRaises(ToolError):

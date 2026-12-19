@@ -412,24 +412,31 @@ justify is left untouched, so the client still reports its own accurate error.
 
 ## Tool-call matrix
 
-`tests/tool_matrix.py` drives both client surfaces (OpenAI-compatible
-`/v1/chat/completions` and Anthropic `/v1/messages`) through one
-create-a-file-then-edit-it tool flow against every provider the gateway
-reports in `GET /stats`, rotating the queue with `POST /cooldown` between
-rounds. Tool calls are executed by the harness, exactly where a client would
-execute them, and may only touch a fresh temporary directory — nothing outside
-it is ever read or written.
+`tests/exerciser.py` drives both client surfaces (OpenAI-compatible
+`/v1/chat/completions` and Anthropic `/v1/messages`) through one tool flow —
+create a file, edit it, then read it back with the shell — against every
+provider the gateway reports in `GET /stats`, rotating the queue with
+`POST /cooldown` between rounds. Tool calls are executed by the harness,
+exactly where a client would execute them.
+
+Nothing outside a fresh temporary directory is read or written. The shell tool
+runs inside `bubblewrap` when it is installed (read-only filesystem, private
+network and process namespaces, the sandbox as working directory) and
+otherwise falls back to a confined `sh -c` with a clean environment, a 20 s
+timeout, a denylist for network/privilege tools, and absolute paths mapped into
+the sandbox the same way the file tools map them.
 
 ```sh
-python3 -m tests.tool_matrix --base-url http://chuwi:8790   # live gateway
-python3 -m tests.tool_matrix --local                        # hermetic self-check
-python3 -m tests.tool_matrix --surfaces anthropic --rounds 8 --budget 120
-GW_MATRIX_BASE_URL=http://chuwi:8790 python3 -m pytest tests/test_tool_matrix.py
+python3 -m tests.exerciser --base-url http://chuwi:8790   # live gateway
+python3 -m tests.exerciser --local                        # hermetic self-check
+python3 -m tests.exerciser --surfaces anthropic --rounds 8 --budget 120
+GW_MATRIX_BASE_URL=http://chuwi:8790 python3 -m pytest tests/test_exerciser.py
 ```
 
 The report separates all three outcomes and never counts a skip as a pass:
 
-- `PASS` — the model created the file and edited it to the expected content.
+- `PASS` — the model created the file, edited it to the expected content, and
+  read that content back through the shell tool.
 - `FAIL` — the provider answered but the file never reached that state (for
 example the model replied without calling a tool).
 - `SKIP` — the intended provider served nothing (429, quota, timeout, so the

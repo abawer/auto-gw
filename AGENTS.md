@@ -37,7 +37,7 @@ one model, `auto`; the server owns provider routing and credentials.
 | `src/headless/prompt.py` | Prompt file handed to every headless CLI as stdin (keeps it out of argv) |
 | `src/gateway/thought_signatures.py`, `src/gateway/signature_capture.py` | Google `thought_signature` cache per session |
 | `src/gateway/tool_call_repair.py`, `src/gateway/tool_arguments.py` | Textual tool-call fence repair; schema-driven tool argument-key repair |
-| `tests/tool_matrix.py` | Client-surface × provider tool-call matrix (temp-file create/edit; live or `--local`) |
+| `tests/exerciser.py` | Client-surface × provider tool-call matrix (create + edit + shell run; live or `--local`) |
 | `src/gateway/reasoning.py` | `reasoning_effort` floor |
 | `src/gateway/gateway_stats.py` | In-memory per-proxy/model counters behind `GET /stats` |
 | `src/gateway/gateway_errors.py` | `GatewayRequestError` |
@@ -208,8 +208,8 @@ pre-commit run --all-files               # same checks as the commit hook
 ./cli next     # rotate away from the current model to the next candidate
 ./cli purge    # remove stack + install-folder configs (interactive)
 
-python3 -m tests.tool_matrix --base-url http://<host>:8790   # live tool matrix
-python3 -m tests.tool_matrix --local                        # hermetic matrix
+python3 -m tests.exerciser --base-url http://<host>:8790   # live tool matrix
+python3 -m tests.exerciser --local                        # hermetic matrix
 ```
 
 A pre-commit hook (`.pre-commit-config.yaml`) runs Ruff at commit time and
