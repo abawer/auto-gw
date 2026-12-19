@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import shlex
 import shutil
@@ -608,12 +607,9 @@ def gateway_url_from_management() -> str | None:
 
 
 def resolve_base_url(explicit: str | None) -> str:
-    """--base-url, then $GW_COVERAGE_BASE_URL, then the Docker host, then localhost."""
+    """--base-url, then the Docker host, then localhost."""
     if explicit:
         return explicit
-    configured = os.environ.get("GW_COVERAGE_BASE_URL")
-    if configured:
-        return configured
     return gateway_url_from_management() or f"http://127.0.0.1:{DEFAULT_PORT}"
 
 
@@ -1050,8 +1046,8 @@ def main(argv: list[str] | None = None) -> int:
         "--base-url",
         default=None,
         help=(
-            "gateway base URL (default: $GW_COVERAGE_BASE_URL, else the Docker "
-            "host from ops.management, else http://127.0.0.1:8790)"
+            "gateway base URL (default: the Docker host from "
+            "ops.management, else http://127.0.0.1:8790)"
         ),
     )
     parser.add_argument(

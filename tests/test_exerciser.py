@@ -1,7 +1,6 @@
 import contextlib
 import io
 import json
-import os
 import shutil
 import tempfile
 import threading
@@ -163,10 +162,6 @@ class BaseUrlResolutionTests(unittest.TestCase):
         self.assertEqual(
             resolve_base_url("http://explicit:9000"), "http://explicit:9000"
         )
-
-    def test_env_var_is_used_when_no_flag(self):
-        with mock.patch.dict("os.environ", {"GW_COVERAGE_BASE_URL": "http://env:8791"}):
-            self.assertEqual(resolve_base_url(None), "http://env:8791")
 
     def test_docker_host_is_used_when_nothing_is_configured(self):
         with mock.patch.dict("os.environ", {}, clear=True):
@@ -335,30 +330,6 @@ class ReportedCaseTests(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             self.assertEqual(report(cases), 0)
         self.assertIn("passed 1 · failed 0 · skipped 1", output.getvalue())
-
-
-@unittest.skipUnless(
-    os.environ.get("GW_COVERAGE_BASE_URL"),
-    "set GW_COVERAGE_BASE_URL to exercise a live gateway",
-)
-class LiveCoverageTests(unittest.TestCase):
-    def test_live_coverage_covers_configured_providers(self):
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            exit_code = main(
-                [
-                    "--base-url",
-                    os.environ["GW_COVERAGE_BASE_URL"],
-                    "--timeout",
-                    os.environ.get("GW_COVERAGE_TIMEOUT", "240"),
-                    "--rounds",
-                    os.environ.get("GW_COVERAGE_ROUNDS", "8"),
-                ]
-            )
-        text = output.getvalue()
-        self.assertIn("passed", text)
-        self.assertNotEqual(exit_code, 2, text)
-        self.assertEqual(exit_code, 0, text)
 
 
 if __name__ == "__main__":

@@ -431,8 +431,8 @@ the sandbox the same way the file tools map them.
 
 It is a plain HTTP client: it knows nothing about Docker. It takes the host
 from `ops.management.docker_host()` — the same resolver the CLI uses, so
-`DOCKER_TEST_HOST` / `DOCKER_HOST` are honoured — and `--base-url` or
-`GW_COVERAGE_BASE_URL` override it. `http://127.0.0.1:8790` is the last resort. If
+`DOCKER_TEST_HOST` / `DOCKER_HOST` are honoured — and `--base-url` overrides it.
+`http://127.0.0.1:8790` is the last resort. If
 the gateway does not answer `/healthz`, the run aborts before the first case
 instead of reporting a screen of skips.
 
@@ -442,12 +442,12 @@ exerciser's own surfaces, sandbox, judging and skip classification can be
 checked with no model calls and no network.
 
 ```sh
-./tests/exerciser.py                     # wherever ./cli check --url points
+./tests/exerciser.py                     # host from ./cli check / Docker resolver
 ./tests/exerciser.py --self-check        # stub gateway, checks the tool itself
 ./tests/exerciser.py --clients anthropic --timeout 120
 ./tests/exerciser.py --provider kilo                # only Kilo candidates
 ./tests/exerciser.py --model glm-5.3-flash          # only this model id
-GW_COVERAGE_BASE_URL=http://other-host:8790 python3 -m pytest tests/test_exerciser.py
+./tests/exerciser.py --base-url http://other-host:8790
 ```
 
 `--provider` (provider family, e.g. `kilo`) and `--model` (exact model id)
@@ -467,9 +467,7 @@ gateway fell back to another provider) or the walk never reached it.
 Attribution comes from `GET /stats` counter deltas, not from the response
 `model` field: fallback happens inside the gateway, so the model that answered
 is the one whose success counter moved. Exit status is `1` when any case
-failed, `2` when the gateway is unreachable, `0` otherwise. The same run is
-available as a pytest case, which is skipped unless `GW_COVERAGE_BASE_URL` is
-set.
+failed, `2` when the gateway is unreachable, `0` otherwise.
 
 ## Tests
 

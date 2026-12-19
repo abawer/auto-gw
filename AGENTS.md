@@ -203,7 +203,6 @@ pre-commit run --all-files               # same checks as the commit hook
 
 ./cli deploy   # deploy/replace the Docker stack (interactive prompts)
 ./cli check    # compose state/health + gateway reachability (exit 1 if not OK)
-./cli check --url  # print the gateway base URL (http://host:8790) and exit
 ./cli logs     # gateway logs (-f follow, -a all services)
 ./cli stats    # per-proxy/model usage from GET /stats
 ./cli next     # rotate away from the current model to the next candidate
