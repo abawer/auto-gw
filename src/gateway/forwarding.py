@@ -10,6 +10,11 @@ from typing import Any
 
 from src.gateway.gateway_errors import GatewayRequestError
 from src.gateway.thought_signatures import request_session_key
+from src.gateway.tool_arguments import (
+    repair_response_arguments,
+    repair_sse_arguments,
+    tool_argument_schemas,
+)
 from src.gateway.tool_call_repair import repair_openai_response_body, repair_sse_body
 from src.headless.runner import DEFAULT_HEADLESS_BUDGET_SECONDS
 
@@ -319,7 +324,7 @@ class _ForwardContext:
             return True
         return self._relay_stream(result)
 
-    def _send_buffered(self, result: dict[str, Any]) -> None:
+    def _send_buffered(self, result: dict[str, Any], streaming: bool = False) -> None:
         body = result.get("body") or b""
         repaired, changed = repair_openai_response_body(body)
         if changed:
@@ -328,10 +333,28 @@ class _ForwardContext:
                 f"[gateway] repaired textual tool_call response from {result['provider']}",
                 flush=True,
             )
+        body = self._repair_tool_arguments(body, result["provider"], streaming)
         self.handler.send_response(result["status"])
         self._send_headers(result["headers"], result["provider"], buffered=len(body))
         self.handler.end_headers()
         self.handler.wfile.write(body)
+
+    def _repair_tool_arguments(
+        self, body: bytes, provider: str, streaming: bool
+    ) -> bytes:
+        """Rename argument keys the client's schema does not declare."""
+        schemas = tool_argument_schemas(self.payload.get("tools"))
+        if not schemas or not body:
+            return body
+        repair = repair_sse_arguments if streaming else repair_response_arguments
+        repaired, changed = repair(body, schemas)
+        if not changed:
+            return body
+        print(
+            f"[gateway] repaired tool arguments from {provider}",
+            flush=True,
+        )
+        return repaired
 
     def _send_headers(
         self, headers: Mapping[str, Any], provider: str, buffered: int | None = None
@@ -362,7 +385,8 @@ class _ForwardContext:
                 "headers": result["headers"],
                 "provider": result["provider"],
                 "body": body,
-            }
+            },
+            streaming=True,
         )
         return True
 

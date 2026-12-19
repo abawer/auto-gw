@@ -747,6 +747,126 @@ class ForwardingTests(GatewayTestCase):
         self.assertIn('"finish_reason":"tool_calls"', text)
         self.assertNotIn("```tool_call", text)
 
+    def _tool_request(self, stream):
+        return {
+            "model": "auto",
+            "stream": stream,
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "read",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"path": {"type": "string"}},
+                            "required": ["path"],
+                        },
+                    },
+                }
+            ],
+            "messages": [{"role": "user", "content": "read the file"}],
+        }
+
+    def test_repairs_claude_code_style_argument_keys_in_buffered_completion(self):
+        upstream_url, _ = self.start_upstream(
+            lambda payload: {
+                "status": 200,
+                "headers": {"Content-Type": "application/json"},
+                "body": json.dumps(
+                    {
+                        "id": "c1",
+                        "object": "chat.completion",
+                        "created": 1,
+                        "model": "m",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "finish_reason": "tool_calls",
+                                "message": {
+                                    "role": "assistant",
+                                    "content": None,
+                                    "tool_calls": [
+                                        {
+                                            "id": "call_1",
+                                            "type": "function",
+                                            "function": {
+                                                "name": "read",
+                                                "arguments": '{"file_path":"/tmp/a.html"}',
+                                            },
+                                        }
+                                    ],
+                                },
+                            }
+                        ],
+                    }
+                ).encode(),
+            }
+        )
+        _, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "middle-proxy",
+                    "baseUrl": upstream_url + "/v1",
+                    "model": "middle-model",
+                },
+            ]
+        )
+
+        status, _, body = self.request(
+            gateway_url + "/v1", "/chat/completions", self._tool_request(False)
+        )
+
+        self.assertEqual(status, 200)
+        arguments = json.loads(
+            json.loads(body)["choices"][0]["message"]["tool_calls"][0]["function"][
+                "arguments"
+            ]
+        )
+        self.assertEqual(arguments, {"path": "/tmp/a.html"})
+
+    def test_repairs_claude_code_style_argument_keys_in_streamed_tool_calls(self):
+        upstream_url, _ = self.start_upstream(
+            lambda payload: {
+                "status": 200,
+                "headers": {"Content-Type": "text/event-stream"},
+                "body": (
+                    b'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read","arguments":""}}]},"finish_reason":null}]}\n\n'
+                    b'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\\"file_"}}]},"finish_reason":null}]}\n\n'
+                    b'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"path\\":\\"/tmp/a.txt\\"}"}}]},"finish_reason":null}]}\n\n'
+                    b'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\n'
+                    b"data: [DONE]\n\n"
+                ),
+            }
+        )
+        _, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "middle-proxy",
+                    "baseUrl": upstream_url + "/v1",
+                    "model": "middle-model",
+                },
+            ]
+        )
+
+        status, _, body = self.request(
+            gateway_url + "/v1", "/chat/completions", self._tool_request(True)
+        )
+
+        self.assertEqual(status, 200)
+        fragments = []
+        for block in body.decode().replace("\r\n", "\n").split("\n\n"):
+            data = "".join(
+                line[5:].lstrip()
+                for line in block.split("\n")
+                if line.startswith("data:")
+            )
+            if not data or data.strip() == "[DONE]":
+                continue
+            for choice in json.loads(data).get("choices") or []:
+                for call in choice.get("delta", {}).get("tool_calls") or []:
+                    fragments.append(call.get("function", {}).get("arguments") or "")
+        self.assertEqual(json.loads("".join(fragments)), {"path": "/tmp/a.txt"})
+
     def _forward_context(self, stats):
         handler = mock.Mock()
         handler.headers = {}

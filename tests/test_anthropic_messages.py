@@ -488,6 +488,52 @@ class AnthropicMessagesEndpointTests(GatewayTestCase):
         self.assertEqual(sent["messages"][0]["role"], "system")
         self.assertEqual(sent["tools"][0]["function"]["name"], "Bash")
 
+    def test_repairs_argument_keys_for_anthropic_tool_schema(self):
+        request = {
+            "model": "claude-sonnet-4-5",
+            "max_tokens": 256,
+            "messages": [{"role": "user", "content": "read the file"}],
+            "tools": [
+                {
+                    "name": "Read",
+                    "description": "Read a file",
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {"file_path": {"type": "string"}},
+                        "required": ["file_path"],
+                    },
+                }
+            ],
+        }
+        body = completion(
+            tool_calls=[tool_call(name="Read", arguments='{"path":"/tmp/a.html"}')],
+            finish="tool_calls",
+        )
+        body["id"] = "chatcmpl-1"
+        upstream_url, _ = self.start_upstream(
+            lambda _payload: {
+                "status": 200,
+                "headers": {"Content-Type": "application/json"},
+                "body": json.dumps(body).encode(),
+            }
+        )
+        _, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "opencode-a",
+                    "baseUrl": upstream_url + "/v1",
+                    "model": "model-a",
+                }
+            ]
+        )
+
+        status, _, raw = self.request(gateway_url, "/v1/messages", request)
+
+        self.assertEqual(status, 200)
+        blocks = json.loads(raw)["content"]
+        tool_use = [block for block in blocks if block["type"] == "tool_use"][0]
+        self.assertEqual(tool_use["input"], {"file_path": "/tmp/a.html"})
+
     def test_stream_hides_details_and_reasoning_in_thinking_blocks(self):
         payloads = [
             {

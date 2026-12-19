@@ -36,7 +36,8 @@ one model, `auto`; the server owns provider routing and credentials.
 | `src/headless/runner.py` | Shared headless prompt rendering / error classification |
 | `src/headless/prompt.py` | Prompt file handed to every headless CLI as stdin (keeps it out of argv) |
 | `src/gateway/thought_signatures.py`, `src/gateway/signature_capture.py` | Google `thought_signature` cache per session |
-| `src/gateway/tool_call_repair.py`, `src/gateway/reasoning.py` | Textual tool-call fence repair; `reasoning_effort` floor |
+| `src/gateway/tool_call_repair.py`, `src/gateway/tool_arguments.py` | Textual tool-call fence repair; schema-driven tool argument-key repair |
+| `src/gateway/reasoning.py` | `reasoning_effort` floor |
 | `src/gateway/gateway_stats.py` | In-memory per-proxy/model counters behind `GET /stats` |
 | `src/gateway/gateway_errors.py` | `GatewayRequestError` |
 | `src/ops/management.py`, `src/ops/deploy.py` | `./cli deploy\|check\|logs\|stats\|next\|purge`; provisioning and secrets bootstrap |
@@ -89,6 +90,13 @@ Fallback order (port `8790`):
   upper-case `ERROR` is rejected and the CLI prints its help instead of
   running the request. The emitted log lines still say `level=ERROR`, which is
   what `extract_fatal_stderr_error` matches.
+- Tool arguments are repaired against the request's tool schemas before a
+  response leaves the gateway (`src/gateway/tool_arguments.py`): a model
+  spelling the file argument the Claude Code way (`file_path`) on the OpenCode
+  or pi surface (`path`) gets renamed back, so the client does not reject the
+  call (`Invalid arguments for tool "read": - path: Missing key`). Renames are
+  limited to a missing declared property and a name that matches modulo
+  case/separators or in a known alias group; everything else is left alone.
 - `reasoning_effort` is floored at `medium`; higher client values are kept.
 - MCP bridge invariants (headless providers — OpenCode CLI, Codex CLI, Pi):
   the CLI owns history after seeding, so a changed client history prefix or

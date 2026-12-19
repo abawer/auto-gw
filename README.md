@@ -391,6 +391,25 @@ MCP tools (capped by `MCP_BRIDGE_MAX_RETRIES`). Tool-bearing requests on
 HTTP-API providers (OpenCode API mode, Kilo, Gemini, Freebuff) use the
 provider's native tool-calling path instead of the bridge.
 
+## Tool argument repair
+
+Models memorise one harness's tool dialect: Claude Code names the file
+argument `file_path`, while pi and OpenCode call it `path`. A call with the
+wrong spelling is rejected by the client before it runs, e.g. OpenCode v2:
+`Invalid arguments for tool "read": - path: Missing key`.
+
+[`src/gateway/tool_arguments.py`](src/gateway/tool_arguments.py) renames such
+a key back, and it is schema-driven rather than a guess: the request's own tool
+schemas say which property is missing, and a key is renamed only when it is the
+same word modulo case/separators, or belongs to one known alias group
+(`path`/`file_path`/`filePath`/`file`/`dir`, and the old/new text pairs). Every
+tool-using response is already buffered (for textual tool-call repair), so the
+repair costs no extra buffering: buffered completions are rewritten in place
+and streamed fragments are folded into the last argument delta, which clients
+concatenate into exactly the repaired arguments. Anything the schema cannot
+justify is left untouched, so the client still reports its own accurate error.
+`[gateway] repaired tool arguments from <provider>` marks a rewrite.
+
 ## Tests
 
 ```sh
