@@ -208,8 +208,8 @@ pre-commit run --all-files               # same checks as the commit hook
 ./cli next     # rotate away from the current model to the next candidate
 ./cli purge    # remove stack + install-folder configs (interactive)
 
-./tests/exerciser.py --base-url http://<host>:8790   # live tool matrix
-./tests/exerciser.py --local                        # hermetic matrix
+./tests/exerciser.py                                  # live tool matrix
+./tests/exerciser.py --local                          # hermetic matrix
 ```
 
 A pre-commit hook (`.pre-commit-config.yaml`) runs Ruff at commit time and

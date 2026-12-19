@@ -17,10 +17,10 @@ directory — and otherwise falls back to a confined `sh -c` with a clean
 environment, a timeout and a command denylist.
 
 Usage:
-    ./tests/exerciser.py --base-url http://chuwi:8790
+    ./tests/exerciser.py                        # gateway on 127.0.0.1:8790
+    ./tests/exerciser.py --base-url http://other-host:8790
     ./tests/exerciser.py --local                # hermetic self-check
     ./tests/exerciser.py --surfaces anthropic --budget 120
-    python3 -m tests.exerciser                  # same, as a module
 
 Every case reports PASS (file created, edited, and read back by the shell),
 FAIL (a tool was asked for and the expected state was not reached), or SKIP
