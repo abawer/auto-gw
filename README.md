@@ -98,8 +98,8 @@ The server blacklist excludes model IDs containing `nemotron`; entries are
 case-insensitive substrings applied to OpenCode model IDs, Codex model slugs,
 free-pi model IDs, and Kilo catalog IDs, so entries like `nvidia/nemotron` or
 `lfm-3-1.7b` also work. OpenCode quota,
-unavailable-model, and payment errors are retryable, so the gateway continues
-to the next candidate/provider. On a retryable error the gateway itself
+unavailable-model, payment, and unprocessable-entity (422) errors are
+retryable, so the gateway continues to the next candidate/provider. On a retryable error the gateway itself
 rotates: the failing candidate is demoted to the back of the queue and the
 request walks on to the next candidate, whose success promotes it to front.
 The gateway sets `reasoning_effort` to at least

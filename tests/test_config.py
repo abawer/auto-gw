@@ -220,6 +220,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(kilo["providerCooldownSeconds"], 60)
         self.assertEqual(kilo["baseUrl"], "https://ai-gateway.kilo.ai/api/v1")
         self.assertNotIn("apiKey", kilo)
+        self.assertIn(422, kilo["retryStatuses"])
         self.assertIn(429, kilo["retryStatuses"])
         self.assertIn(502, kilo["retryStatuses"])
         self.assertNotIn("forwardClientAuthorization", kilo)

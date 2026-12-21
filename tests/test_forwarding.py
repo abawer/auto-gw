@@ -417,6 +417,38 @@ class ForwardingTests(GatewayTestCase):
         self.assertEqual(body, b'{"error":"unavailable"}')
         self.assertEqual(backup.calls, [])
 
+    def test_falls_through_when_provider_returns_retryable_422(self):
+        first_url, first = self.start_upstream(
+            lambda payload: {"status": 422, "body": b'{"error":"unprocessable"}'}
+        )
+        backup_url, backup = self.start_upstream(
+            lambda payload: {"status": 200, "body": b"ok"}
+        )
+        _, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "first",
+                    "baseUrl": first_url + "/v1",
+                    "model": "primary",
+                    "retryStatuses": [422, 429],
+                },
+                {
+                    "name": "backup",
+                    "baseUrl": backup_url + "/v1",
+                    "model": "backup",
+                },
+            ]
+        )
+        status, _, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "auto", "messages": []},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"ok")
+        self.assertEqual(len(first.calls), 1)
+        self.assertEqual(len(backup.calls), 1)
+
     def test_non_stream_request_with_sse_upstream_returns_json_completion(self):
         sse = (
             b'data: {"id":"g1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"Hello"},"finish_reason":null}]}\n\n'

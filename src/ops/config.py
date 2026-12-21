@@ -23,16 +23,30 @@ from src.providers.kilo import (
 )
 
 DEFAULT_FREEPI_COMMAND = "pi"
-FREEPI_RETRY_STATUSES = [400, 401, 402, 403, 404, 429, 502, 503]
+FREEPI_RETRY_STATUSES = [400, 401, 402, 403, 404, 422, 429, 502, 503]
 
 BLACKLIST_PATH = "/config/blacklist.json"
 DEFAULT_OPEN_CODE_BASE_URL = "https://opencode.ai/inference/openai/v1"
-KILO_RETRY_STATUSES = [400, 401, 402, 403, 404, 429, 500, 502, 503, 504]
-CODEX_RETRY_STATUSES = [400, 401, 402, 403, 404, 429, 502, 503]
+KILO_RETRY_STATUSES = [400, 401, 402, 403, 404, 422, 429, 500, 502, 503, 504]
+CODEX_RETRY_STATUSES = [400, 401, 402, 403, 404, 422, 429, 502, 503]
 # The free web-backed provider answers 403/409 (empty body) when its upstream
 # channel is blocked or busy; those must fall through instead of ending the
 # chain, so the client never sees its raw 403/409.
-FREEBUFF_RETRY_STATUSES = [400, 401, 402, 403, 404, 408, 409, 429, 500, 502, 503, 504]
+FREEBUFF_RETRY_STATUSES = [
+    400,
+    401,
+    402,
+    403,
+    404,
+    408,
+    409,
+    422,
+    429,
+    500,
+    502,
+    503,
+    504,
+]
 DISABLED_VALUES = {"0", "false", "no", "off"}
 PROVIDER_SLUG_SEPARATOR_PATTERN = re.compile(r"[^a-z0-9]+")
 MAX_CODEX_BRIDGE_RETRIES = 10
@@ -204,7 +218,7 @@ def _open_code_provider(
         "model": model,
         "opencodeHeadless": not bool(api_key),
         "opencodeCommand": command,
-        "retryStatuses": [400, 401, 402, 403, 404, 429, 502, 503],
+        "retryStatuses": [400, 401, 402, 403, 404, 422, 429, 502, 503],
         "retryOnNetworkError": True,
         "forwardOpenCodeSession": True,
     }
@@ -468,7 +482,7 @@ def _google_provider(gemini_api_key: str | None) -> dict[str, Any]:
         "apiKey": gemini_api_key,
         "omitBodyFields": ["store"],
         "addMissingGoogleThoughtSignatures": True,
-        "retryStatuses": [404, 429, 502, 503],
+        "retryStatuses": [404, 422, 429, 502, 503],
         "retryOnNetworkError": True,
     }
 
