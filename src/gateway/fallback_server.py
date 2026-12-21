@@ -236,6 +236,10 @@ class FallbackServer(ThreadingHTTPServer):
                 provider.intentionally_rotated = True
             self._demote_to_back_locked(demoted)
             self._move_to_front_locked(successor)
+            # Manual rotation overrides a failure cooldown: the promoted
+            # successor must actually be attempted by the next request
+            # instead of being skipped straight back to the queue behind it.
+            successor.clear_cooldown()
         print(
             f"[fallback] rotated from {current.name} ({current.model}) "
             f"to {successor.name} ({successor.model}) [scope={scope}]",

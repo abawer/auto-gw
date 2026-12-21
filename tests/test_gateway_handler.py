@@ -319,6 +319,61 @@ class GatewayHandlerTests(GatewayTestCase):
         self.assertTrue(by_model["m2"].intentionally_rotated)
         self.assertFalse(by_model["m3"].intentionally_rotated)
 
+    def test_manual_rotation_clears_successor_failure_cooldown(self):
+        first_url, first = self.start_upstream(
+            lambda _body: {"status": 200, "body": b'{"ok":"first"}'}
+        )
+        second_url, second = self.start_upstream(
+            lambda _body: {"status": 200, "body": b'{"ok":"second"}'}
+        )
+        third_url, third = self.start_upstream(
+            lambda _body: {"status": 200, "body": b'{"ok":"third"}'}
+        )
+        server, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "opencode-first",
+                    "providerFamily": "opencode",
+                    "providerCooldownSeconds": 300,
+                    "baseUrl": first_url + "/v1",
+                    "model": "first-model",
+                },
+                {
+                    "name": "freepi-second",
+                    "providerFamily": "freepi",
+                    "providerCooldownSeconds": 300,
+                    "baseUrl": second_url + "/v1",
+                    "model": "second-model",
+                },
+                {
+                    "name": "kilo-third",
+                    "providerFamily": "kilo",
+                    "providerCooldownSeconds": 300,
+                    "baseUrl": third_url + "/v1",
+                    "model": "third-model",
+                },
+            ]
+        )
+        # The successor is still cooling from an earlier failure when the
+        # user rotates to it; the manual rotation must win.
+        server.provider_snapshot()[1].mark_cooldown("provider")
+
+        status, _, _ = self.request(gateway_url, "/cooldown", {"scope": "model"})
+        self.assertEqual(status, 200)
+        self.assertFalse(server.provider_snapshot()[0].in_cooldown())
+
+        status, headers, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("X-Fallback-Provider"), "freepi-second")
+        self.assertEqual(body, b'{"ok":"second"}')
+        self.assertEqual(len(first.calls), 0)
+        self.assertEqual(len(second.calls), 1)
+        self.assertEqual(len(third.calls), 0)
+
     def test_gateway_rotates_on_error_and_never_revives_rotated_model(self):
         first_url, first = self.start_upstream(
             lambda _body: {"status": 200, "body": b'{"ok":"first"}'}

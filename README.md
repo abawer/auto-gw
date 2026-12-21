@@ -366,7 +366,9 @@ revived as a last resort — if the successor errors, the gateway walks on to
 further candidates instead — and its flag clears once another candidate
 succeeds. A new `next` releases the previous rotation, so models you already
 rotated past are still available to the fallback chain. A failure cooldown
-does not block `next`; it always advances in queue order. `--scope model`
+does not block `next`; it always advances in queue order, and rotating to a
+candidate clears its failure cooldown so the next request actually tries it
+instead of skipping to whatever sits behind it. `--scope model`
 (default) rotates to the next candidate; `--scope provider` rotates away from
 the whole provider family. Rotation is a no-op when no other candidate is
 available.
