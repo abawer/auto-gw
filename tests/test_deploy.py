@@ -18,7 +18,6 @@ from src.ops.deploy import (
     ensure_docker_volumes,
     ensure_freebuff_admin_credentials,
     ensure_freebuff_gateway_api_key,
-    ensure_freepi_models,
     ensure_local_files,
     ensure_provider_api_keys,
     remove_client_key,
@@ -238,6 +237,37 @@ class DeployTests(unittest.TestCase):
             self.assertIn("FREEBUFF_API_KEY=sk-fb-test-key", env_path.read_text())
             self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
 
+    def test_refreshes_freebuff_catalog(self):
+        responses = [
+            JSONResponse(
+                {"ok": True, "user": {"username": "admin", "role": "admin"}},
+                {"Set-Cookie": "fb_session=session-token; Path=/"},
+            ),
+            JSONResponse({"ok": True, "results": []}),
+        ]
+        requests = []
+
+        def open_url(request, timeout):
+            requests.append(request)
+            return responses.pop(0)
+
+        with mock.patch.dict("src.ops.deploy.os.environ", {"DOCKER_HOST": ""}):
+            with mock.patch("src.ops.deploy.urlopen", side_effect=open_url):
+                self.assertTrue(
+                    src.ops.deploy.refresh_freebuff_catalog("admin", "admin-secret")
+                )
+
+        self.assertEqual(
+            [request.full_url for request in requests],
+            [
+                "http://127.0.0.1:8787/api/auth/login",
+                "http://127.0.0.1:8787/api/accounts/refresh",
+            ],
+        )
+        self.assertEqual(requests[1].get_method(), "POST")
+        self.assertEqual(requests[1].get_header("Cookie"), "fb_session=session-token")
+        self.assertEqual(requests[1].data, b"{}")
+
     def test_reuses_existing_freebuff_gateway_user_key(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             config_dir = Path(temporary_directory)
@@ -272,39 +302,6 @@ class DeployTests(unittest.TestCase):
             self.assertIn(
                 "FREEBUFF_API_KEY=sk-fb-existing-key",
                 (config_dir / "gateway.env").read_text(),
-            )
-
-    def test_deploy_pins_free_pi_models_from_catalog(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            config_dir = Path(temporary_directory)
-            agent_dir = config_dir / "freepi-agent"
-            agent_dir.mkdir()
-            (agent_dir / "credentials.json").write_text(
-                json.dumps({"token": "test-token"}), encoding="utf-8"
-            )
-            env_path = config_dir / "gateway.env"
-            env_path.write_text("FREEPI_ENABLED=true\n")
-
-            catalog = [
-                {"id": "deepseek-v4.1-flash", "free": True},
-                {"id": "gpt-oss-20b", "access": "free"},
-                {"id": "gpt-6.2-astra", "access": "premium_only"},
-            ]
-            with mock.patch(
-                "src.ops.config.fetch_freepi_catalog", return_value=catalog
-            ):
-                ready = ensure_freepi_models(config_dir)
-
-            self.assertEqual(
-                ready,
-                [
-                    ("free-pi", "deepseek-v4.1-flash"),
-                    ("free-pi", "gpt-oss-20b"),
-                ],
-            )
-            self.assertIn(
-                "FREEPI_MODELS=free-pi:deepseek-v4.1-flash,free-pi:gpt-oss-20b",
-                env_path.read_text(),
             )
 
     def test_prompts_for_missing_provider_api_keys_and_preserves_existing_values(self):
@@ -503,7 +500,8 @@ class DeployTests(unittest.TestCase):
                     "src.ops.deploy.os.environ", {"DOCKER_HOST": ""}, clear=False
                 ),
                 mock.patch("src.ops.deploy.Path.home", return_value=home),
-                mock.patch("src.ops.deploy.ensure_freepi_models"),
+                mock.patch("src.ops.deploy._wait_for_freebuff"),
+                mock.patch("src.ops.deploy.refresh_freebuff_catalog"),
             ):
                 with mock.patch("src.ops.deploy.ensure_docker_volumes"):
                     with mock.patch("src.ops.deploy.prepare_freebuff_for_key_setup"):
@@ -597,8 +595,12 @@ class DeployTests(unittest.TestCase):
             ):
                 with mock.patch("src.ops.deploy.Path.home", return_value=home):
                     with mock.patch("src.ops.deploy.ensure_docker_volumes"):
-                        with mock.patch(
-                            "src.ops.deploy.prepare_freebuff_for_key_setup"
+                        with (
+                            mock.patch("src.ops.deploy.prepare_freebuff_for_key_setup"),
+                            mock.patch("src.ops.deploy._wait_for_freebuff"),
+                            mock.patch(
+                                "src.ops.deploy.refresh_freebuff_catalog"
+                            ) as refresh,
                         ):
                             with mock.patch(
                                 "src.ops.deploy.validate_provider_api_key",
@@ -620,11 +622,42 @@ class DeployTests(unittest.TestCase):
                                         ):
                                             self.assertEqual(src.ops.deploy.main(), 0)
 
+            self.assertEqual(refresh.call_count, 1)
             self.assertEqual(reprovisioned, [config_dir])
             self.assertIn(
                 "FREEBUFF_API_KEY=fresh-freebuff-key",
                 (config_dir / "gateway.env").read_text(),
             )
+
+    def test_compose_up_refreshes_freebuff_catalog_before_starting_gateway(self):
+        events = []
+
+        def run(args, **_kwargs):
+            events.append(("compose", tuple(args)))
+            return subprocess.CompletedProcess(args, 0)
+
+        def refresh(username, password):
+            events.append(("refresh", username, password))
+            return True
+
+        with (
+            mock.patch("src.ops.deploy.subprocess.run", side_effect=run),
+            mock.patch("src.ops.deploy._wait_for_freebuff"),
+            mock.patch("src.ops.deploy.refresh_freebuff_catalog", side_effect=refresh),
+        ):
+            self.assertEqual(
+                src.ops.deploy._compose_up("/project", ("admin", "admin-secret")), 0
+            )
+
+        self.assertEqual(
+            [event[0] for event in events], ["compose", "refresh", "compose"]
+        )
+        self.assertIn("freebuff-proxy", events[0][1])
+        self.assertIn("--build", events[0][1])
+        self.assertEqual(events[1], ("refresh", "admin", "admin-secret"))
+        self.assertIn("gateway", events[2][1])
+        self.assertIn("--no-build", events[2][1])
+        self.assertNotIn("freebuff-proxy", events[2][1])
 
     def test_engine_host_and_locality_follow_docker_host(self):
         cases = (

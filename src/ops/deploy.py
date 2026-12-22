@@ -311,42 +311,6 @@ def ensure_freepi_credentials(config_dir: Path | str, home_dir: Path | str) -> N
         target_file.chmod(0o600)
 
 
-def _discover_freepi_ready_models(
-    config_dir: Path,
-) -> list[tuple[str, str]]:
-    agent_dir = config_dir / "freepi-agent"
-    if not agent_dir.is_dir():
-        return []
-    from src.ops.config import discover_freepi_free_models
-
-    try:
-        return discover_freepi_free_models(agent_dir)
-    except RuntimeError:
-        return []
-
-
-def ensure_freepi_models(config_dir: Path | str) -> list[tuple[str, str]]:
-    """Probe auth-ready free-pi models and persist them in gateway.env."""
-    config_dir = Path(config_dir)
-    env_path = config_dir / "gateway.env"
-    if not env_path.is_file():
-        return []
-    enabled = _configured_env_value(env_path, "FREEPI_ENABLED")
-    if enabled is not None and enabled.strip().lower() in {"0", "false", "no", "off"}:
-        return []
-    existing = _configured_env_value(env_path, "FREEPI_MODELS")
-    if existing:
-        return []
-    ready = _discover_freepi_ready_models(config_dir)
-    if not ready:
-        return []
-    value = ",".join(f"{provider}:{model}" for provider, model in ready)
-    lines = env_path.read_text(encoding="utf-8").splitlines()
-    _write_env_file(env_path, config_dir, _set_env_value(lines, "FREEPI_MODELS", value))
-    print(f"[deploy] free-pi ready models: {value}", flush=True)
-    return ready
-
-
 def _current_env_value(lines: Iterable[str], name: str) -> str | None:
     return next(
         (value for line in lines if (value := _env_value(line, name)) is not None),
@@ -487,11 +451,15 @@ def _freebuff_request(path: str, method: str, body: Any, cookie: str | None) -> 
 
 
 def _freebuff_json_request(
-    path: str, method: str = "GET", body: Any = None, cookie: str | None = None
+    path: str,
+    method: str = "GET",
+    body: Any = None,
+    cookie: str | None = None,
+    timeout: float = 10,
 ) -> tuple[Any, Any]:
     request = _freebuff_request(path, method, body, cookie)
     try:
-        with urlopen(request, timeout=10) as response:
+        with urlopen(request, timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8")), response.headers
     except HTTPError as error:
         raise RuntimeError(
@@ -605,6 +573,26 @@ def validate_provider_api_key(name: str, value: str) -> None:
         raise RuntimeError(
             f"Unable to validate {name}: provider returned HTTP {status}"
         )
+
+
+def refresh_freebuff_catalog(username: str, password: str) -> bool:
+    """Probe the Freebuff upstream catalog so its `/v1/models` is populated."""
+    try:
+        cookie = _freebuff_admin_session(username, password)
+        response, _ = _freebuff_json_request(
+            "/api/accounts/refresh",
+            method="POST",
+            body={},
+            cookie=cookie,
+            timeout=30,
+        )
+    except (RuntimeError, OSError, ValueError) as error:
+        print(f"[deploy] Freebuff catalog refresh failed: {error}", flush=True)
+        return False
+    if response.get("ok") is not True:
+        print("[deploy] Freebuff catalog refresh returned an error", flush=True)
+        return False
+    return True
 
 
 def _freebuff_health() -> str | None:
@@ -763,23 +751,38 @@ def _freebuff_key_is_valid(api_key: str | None) -> bool:
     return True
 
 
-def _ensure_freebuff_access(project_dir: Path, config_dir: Path) -> None:
+def _ensure_freebuff_access(
+    project_dir: Path, config_dir: Path
+) -> tuple[str, str] | None:
     freebuff_key = _configured_env_value(config_dir / "gateway.env", "FREEBUFF_API_KEY")
     if not freebuff_key:
-        return
+        return None
     admin_username, admin_password = ensure_freebuff_admin_credentials(config_dir)
     prepare_freebuff_for_key_setup(project_dir)
     if not _freebuff_key_is_valid(freebuff_key):
         ensure_freebuff_gateway_api_key(config_dir, admin_username, admin_password)
+    return admin_username, admin_password
 
 
-def _compose_up(project_dir: Path | str) -> int:
-    result = subprocess.run(
-        ["docker", "compose", "up", "-d", "--build", "--remove-orphans"],
-        cwd=project_dir,
-        check=False,
-    )
-    return 0 if result.returncode == 0 else result.returncode
+def _compose_up(
+    project_dir: Path | str,
+    freebuff_admin: tuple[str, str] | None = None,
+) -> int:
+    def up(services: tuple[str, ...], build: bool) -> int:
+        args = ["docker", "compose", "up", "-d", "--remove-orphans"]
+        args.append("--build" if build else "--no-build")
+        args.extend(services)
+        return subprocess.run(args, cwd=project_dir, check=False).returncode
+
+    # Start the proxy first: it never auto-probes its upstream catalog on
+    # startup, so the admin refresh must run after the proxy container is
+    # recreated and before the gateway discovers models from /v1/models.
+    if up(("freebuff-proxy",), True):
+        return 1
+    if freebuff_admin:
+        _wait_for_freebuff(time.monotonic() + 120)
+        refresh_freebuff_catalog(*freebuff_admin)
+    return up(("gateway",), False)
 
 
 def _build_gateway_image(project_dir: Path | str) -> int:
@@ -797,16 +800,15 @@ def _local_deploy(project_dir: Path) -> int:
     ensure_local_files(project_dir, config_dir, home_dir)
     ensure_codex_credentials(config_dir, home_dir)
     ensure_freepi_credentials(config_dir, home_dir)
-    ensure_freepi_models(config_dir)
     remove_client_key(config_dir)
     ensure_docker_volumes()
     ensure_provider_api_keys(config_dir)
-    _ensure_freebuff_access(project_dir, config_dir)
+    freebuff_admin = _ensure_freebuff_access(project_dir, config_dir)
     build_status = _build_gateway_image(project_dir)
     if build_status:
         return build_status
     sync_engine_config(config_dir)
-    return _compose_up(project_dir)
+    return _compose_up(project_dir, freebuff_admin)
 
 
 def main() -> int:

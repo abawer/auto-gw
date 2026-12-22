@@ -579,7 +579,7 @@ def _case_note(case: Case) -> str:
 def provider_family(name: str | None) -> str:
     """Mirror the gateway's /stats proxy key for an adapter name."""
     name = str(name or "unknown")
-    for prefix in ("opencode-", "codex-", "kilo-", "freepi-"):
+    for prefix in ("opencode-", "codex-", "kilo-", "freepi-", "freebuff-"):
         if name.startswith(prefix):
             return prefix.rstrip("-")
     return name

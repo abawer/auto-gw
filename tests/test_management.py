@@ -482,9 +482,12 @@ class CliTests(unittest.TestCase):
     def test_stats_reports_fetch_failures(self):
         with self.subTest("connection error"):
             with captured() as stdout:
-                with mock.patch(
-                    "src.ops.management._http_status",
-                    return_value=(None, "connection refused"),
+                with (
+                    mock.patch("src.ops.management.time.sleep"),
+                    mock.patch(
+                        "src.ops.management._http_status",
+                        return_value=(None, "connection refused"),
+                    ),
                 ):
                     rc = management.main(["stats"])
             self.assertEqual(rc, 1)
@@ -508,6 +511,25 @@ class CliTests(unittest.TestCase):
                         rc = management.main(["stats"])
             self.assertEqual(rc, 1)
             self.assertIn("(boom)", stdout.getvalue())
+
+    def test_stats_retries_startup_connection_refused(self):
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = (
+            b'{"totals":{},"proxies":{}}'
+        )
+        with captured() as stdout:
+            with (
+                mock.patch("src.ops.management.time.sleep") as sleep,
+                mock.patch(
+                    "src.ops.management._http_status",
+                    side_effect=[(None, "connection refused"), (200, None)],
+                ),
+                mock.patch("src.ops.management.urlopen", return_value=response),
+            ):
+                rc = management.main(["stats"])
+        self.assertEqual(rc, 0)
+        self.assertIn("== gateway stats", stdout.getvalue())
+        sleep.assert_called_once_with(management.STATS_STARTUP_RETRY_SECONDS)
 
     def test_stats_prints_empty_proxies(self):
         for payload, expected in (

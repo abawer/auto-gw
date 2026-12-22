@@ -16,6 +16,10 @@ class GatewayStatsTests(unittest.TestCase):
                     {"name": "middle-proxy", "model": "middle-model"},
                     {"name": "freepi-free-pi-model-one", "model": "model-one"},
                     {
+                        "name": "freebuff-deepseek-v4-flash",
+                        "model": "DeepSeek-V4.1-Flash",
+                    },
+                    {
                         "name": "freepi-free-pi-defense-model-two",
                         "model": "model-two",
                     },
@@ -23,8 +27,10 @@ class GatewayStatsTests(unittest.TestCase):
             )
         snap = stats.snapshot()
         self.assertEqual(
-            list(snap["proxies"].keys()), ["freepi", "middle-proxy", "opencode"]
+            list(snap["proxies"].keys()),
+            ["freebuff", "freepi", "middle-proxy", "opencode"],
         )  # all null last_used, stable by name
+        self.assertEqual(snap["proxies"]["freebuff"][0]["model"], "DeepSeek-V4.1-Flash")
         self.assertEqual(snap["proxies"]["opencode"][0]["requests"]["total"], 0)
         self.assertEqual(len(snap["proxies"]["freepi"]), 2)
         self.assertEqual(

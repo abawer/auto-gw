@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterable, Mapping
@@ -16,11 +17,12 @@ from src.providers.codex import (
     codex_signed_in,
     discover_codex_models,
 )
-from src.providers.kilo import (
-    DEFAULT_KILO_BASE_URL,
-    ROUTER_PREFIXES,
-    discover_kilo_free_models,
+from src.providers.freebuff import (
+    DEFAULT_FREEBUFF_BASE_URL,
+    discover_freebuff_free_models,
 )
+from src.providers.kilo import DEFAULT_KILO_BASE_URL, discover_kilo_free_models
+from src.providers.opencode import discover_opencode_free_models
 
 DEFAULT_FREEPI_COMMAND = "pi"
 FREEPI_RETRY_STATUSES = [400, 401, 402, 403, 404, 422, 429, 502, 503]
@@ -50,6 +52,8 @@ FREEBUFF_RETRY_STATUSES = [
 DISABLED_VALUES = {"0", "false", "no", "off"}
 PROVIDER_SLUG_SEPARATOR_PATTERN = re.compile(r"[^a-z0-9]+")
 MAX_CODEX_BRIDGE_RETRIES = 10
+FREEBUFF_DISCOVERY_ATTEMPTS = 5
+FREEBUFF_DISCOVERY_RETRY_SECONDS = 1.0
 
 
 def _valid_model(value: str | None, separators: str) -> bool:
@@ -83,24 +87,9 @@ def _exclusions(excluded: str | Iterable[str]) -> list[str]:
     return [value.strip().lower() for value in values if value.strip()]
 
 
-def configured_open_code_models(
-    configured: str | None = None, excluded: str | Iterable[str] = ()
-) -> list[str]:
-    configured = (
-        os.environ.get("OPENCODE_MODELS", "") if configured is None else configured
-    )
-    models = [value.strip() for value in configured.split(",") if value.strip()]
-    exclusions = _exclusions(excluded)
-    error = "OPENCODE_MODELS and blacklist.json must contain valid model IDs"
-    if any(not _valid_model(model, "._:-") for model in models + exclusions):
-        raise ValueError(error)
-    if len(set(models)) != len(models):
-        raise ValueError(error)
-    return [
-        model
-        for model in models
-        if not any(exclusion in model.lower() for exclusion in exclusions)
-    ]
+def _is_blacklisted(model: str, exclusions: Iterable[str]) -> bool:
+    lowered = model.lower()
+    return any(exclusion in lowered for exclusion in exclusions)
 
 
 def _valid_blacklist_entry(entry: Any) -> bool:
@@ -139,33 +128,11 @@ def _provider_slug(model: str) -> str:
     return slug or "model"
 
 
-def _configured_kilo_models(
-    environ: Mapping[str, str], exclusions: str | Iterable[str]
-) -> list[str]:
-    configured = environ.get("KILO_MODELS", "").strip()
-    lowered_exclusions = _exclusions(exclusions)
-    if configured and configured.lower() != "auto":
-        models = [value.strip() for value in configured.split(",") if value.strip()]
-        error = "KILO_MODELS must be a comma-separated list of unique model IDs"
-        if not models or len(set(models)) != len(models):
-            raise ValueError(error)
-        if any(not _valid_model(model, "._:/-") for model in models):
-            raise ValueError(error)
-        return [
-            model
-            for model in models
-            if not any(model.lower().startswith(prefix) for prefix in ROUTER_PREFIXES)
-            and not any(exclusion in model.lower() for exclusion in lowered_exclusions)
-        ]
-
-    base_url = (
-        environ.get("KILO_BASE_URL", DEFAULT_KILO_BASE_URL).strip()
-        or DEFAULT_KILO_BASE_URL
-    )
+def _discover_kilo_models(base_url: str, exclusions: Iterable[str]) -> list[str]:
     try:
         return discover_kilo_free_models(
             base_url=base_url,
-            exclusions=lowered_exclusions,
+            exclusions=exclusions,
         )
     except RuntimeError as error:
         print(f"[fallback] skipping Kilo models: {error}", flush=True)
@@ -197,7 +164,7 @@ def _kilo_providers(
         or DEFAULT_KILO_BASE_URL
     )
     api_key = (environ.get("KILO_API_KEY") or "").strip() or None
-    models = _configured_kilo_models(environ, exclusions)
+    models = _discover_kilo_models(base_url, exclusions)
     return [_kilo_provider(base_url, model, api_key) for model in models]
 
 
@@ -227,12 +194,27 @@ def _open_code_provider(
     return provider
 
 
+def _discover_open_code_models(
+    base_url: str,
+    exclusions: Iterable[str],
+    api_key: str | None,
+) -> list[str]:
+    try:
+        return discover_opencode_free_models(base_url, exclusions, api_key=api_key)
+    except RuntimeError as error:
+        print(f"[fallback] skipping OpenCode models: {error}", flush=True)
+        return []
+
+
 def _open_code_providers(
-    environ: Mapping[str, str], exclusions: str | Iterable[str], api_key: str | None
+    environ: Mapping[str, str], exclusions: Iterable[str], api_key: str | None
 ) -> list[dict[str, Any]]:
-    base_url = environ.get("OPENCODE_BASE_URL", DEFAULT_OPEN_CODE_BASE_URL)
+    base_url = (
+        environ.get("OPENCODE_BASE_URL", DEFAULT_OPEN_CODE_BASE_URL).strip()
+        or DEFAULT_OPEN_CODE_BASE_URL
+    )
     command = environ.get("OPENCODE_COMMAND", "opencode")
-    models = configured_open_code_models(environ.get("OPENCODE_MODELS", ""), exclusions)
+    models = _discover_open_code_models(base_url, exclusions, api_key)
     return [_open_code_provider(base_url, command, model, api_key) for model in models]
 
 
@@ -363,46 +345,6 @@ def discover_freepi_free_models(
     return discovered
 
 
-def _parse_freepi_model_entry(value: str) -> tuple[str, str] | None:
-    raw = value.strip()
-    if not raw:
-        return None
-    if ":" in raw:
-        provider, model = raw.split(":", 1)
-    elif "/" in raw:
-        provider, model = raw.split("/", 1)
-    else:
-        return None
-    provider = provider.strip()
-    model = model.strip()
-    if not provider or not model:
-        return None
-    if not _valid_model(provider, "._:-") or not _valid_model(model, "._:/-"):
-        raise ValueError("FREEPI_MODELS must contain provider:model entries")
-    return provider, model
-
-
-def configured_freepi_models(
-    configured: str | None = None, excluded: str | Iterable[str] = ()
-) -> list[tuple[str, str]]:
-    configured = (
-        os.environ.get("FREEPI_MODELS", "") if configured is None else configured
-    )
-    lowered_exclusions = _exclusions(excluded)
-    models: list[tuple[str, str]] = []
-    for value in configured.split(","):
-        entry = _parse_freepi_model_entry(value)
-        if entry is None:
-            continue
-        provider, model = entry
-        if any(exclusion in model.lower() for exclusion in lowered_exclusions):
-            continue
-        models.append(entry)
-    if len(set(models)) != len(models):
-        raise ValueError("FREEPI_MODELS must contain unique provider:model entries")
-    return models
-
-
 def _freepi_provider(
     command: str,
     model: str,
@@ -452,19 +394,15 @@ def _freepi_providers(
             flush=True,
         )
         return []
-    configured = configured_freepi_models(environ.get("FREEPI_MODELS", ""), exclusions)
-    if configured:
-        discovered = configured
-    else:
-        try:
-            discovered = discover_freepi_free_models(
-                agent_dir,
-                exclusions,
-                base_url=(environ.get("FREEPI_BASE_URL") or "").strip() or None,
-            )
-        except RuntimeError as error:
-            print(f"[fallback] skipping FreePi models: {error}", flush=True)
-            return []
+    try:
+        discovered = discover_freepi_free_models(
+            agent_dir,
+            exclusions,
+            base_url=(environ.get("FREEPI_BASE_URL") or "").strip() or None,
+        )
+    except RuntimeError as error:
+        print(f"[fallback] skipping FreePi models: {error}", flush=True)
+        return []
     retries = _mcp_bridge_max_retries(environ)
     return [
         _freepi_provider(command, model, agent_dir, provider, retries)
@@ -487,17 +425,49 @@ def _google_provider(gemini_api_key: str | None) -> dict[str, Any]:
     }
 
 
-def _freebuff_provider(freebuff_api_key: str | None) -> dict[str, Any]:
+def _discover_freebuff_models(
+    base_url: str, api_key: str, exclusions: Iterable[str]
+) -> list[str]:
+    last_error: RuntimeError | None = None
+    for attempt in range(FREEBUFF_DISCOVERY_ATTEMPTS):
+        try:
+            return discover_freebuff_free_models(base_url, api_key, exclusions)
+        except RuntimeError as error:
+            last_error = error
+            if attempt + 1 < FREEBUFF_DISCOVERY_ATTEMPTS:
+                time.sleep(FREEBUFF_DISCOVERY_RETRY_SECONDS)
+    print(f"[fallback] skipping Freebuff models: {last_error}", flush=True)
+    return []
+
+
+def _freebuff_provider(
+    base_url: str, model: str, freebuff_api_key: str
+) -> dict[str, Any]:
     return {
-        "name": "freebuff",
+        "name": f"freebuff-{_provider_slug(model)}",
         "providerFamily": "freebuff",
         "providerCooldownSeconds": 60,
-        "baseUrl": "http://127.0.0.1:8787/v1",
-        "model": "Solar-Mini-4.5",
+        "baseUrl": base_url,
+        "model": model,
         "apiKey": freebuff_api_key,
         "retryStatuses": list(FREEBUFF_RETRY_STATUSES),
         "retryOnNetworkError": True,
     }
+
+
+def _freebuff_providers(
+    environ: Mapping[str, str],
+    exclusions: str | Iterable[str],
+    freebuff_api_key: str | None,
+) -> list[dict[str, Any]]:
+    if not freebuff_api_key:
+        return []
+    base_url = (
+        environ.get("FREEBUFF_BASE_URL", DEFAULT_FREEBUFF_BASE_URL).strip()
+        or DEFAULT_FREEBUFF_BASE_URL
+    )
+    models = _discover_freebuff_models(base_url, freebuff_api_key, exclusions)
+    return [_freebuff_provider(base_url, model, freebuff_api_key) for model in models]
 
 
 def _static_providers(
@@ -508,8 +478,7 @@ def _static_providers(
     providers = [*_kilo_providers(environ, exclusions)]
     if credentials["gemini"]:
         providers.append(_google_provider(credentials["gemini"]))
-    if credentials["freebuff"]:
-        providers.append(_freebuff_provider(credentials["freebuff"]))
+    providers.extend(_freebuff_providers(environ, exclusions, credentials["freebuff"]))
     return providers
 
 
@@ -525,7 +494,7 @@ def configured_providers(
     providers = _open_code_providers(
         environ,
         blacklist["models"],
-        environ.get("OPENCODE_API_KEY"),
+        (environ.get("OPENCODE_API_KEY") or "").strip() or None,
     )
     providers.extend(_codex_providers(environ, blacklist["models"]))
     providers.extend(_freepi_providers(environ, blacklist["models"]))
@@ -536,4 +505,8 @@ def configured_providers(
             blacklist["models"],
         )
     )
-    return providers
+    return [
+        provider
+        for provider in providers
+        if not _is_blacklisted(provider["model"], blacklist["models"])
+    ]

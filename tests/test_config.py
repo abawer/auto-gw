@@ -7,13 +7,13 @@ from unittest import mock
 from src.ops.config import (
     configured_blacklist,
     configured_models,
-    configured_open_code_models,
     configured_providers,
     discover_freepi_free_models,
     fetch_freepi_catalog,
     read_blacklist,
 )
 from src.providers.kilo import filter_kilo_free_models
+from src.providers.opencode import filter_opencode_free_models
 
 KILO_CATALOG = [
     {
@@ -49,7 +49,6 @@ def _environ(**extra):
         "OPENCODE_API_KEY": "test-opencode-key",
         "GEMINI_API_KEY": "test-gemini-key",
         "FREEBUFF_API_KEY": "test-freebuff-key",
-        "OPENCODE_MODELS": "big-pickle,nemotron-test",
     }
     values.update(extra)
     return values
@@ -130,19 +129,25 @@ class ConfigTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "blacklist.json"
             path.write_text(json.dumps({"models": ["Nemotron"]}))
-            self.assertEqual(
-                read_blacklist(path),
-                {"models": ["nemotron"]},
+            blacklist = read_blacklist(path)
+        self.assertEqual(blacklist, {"models": ["nemotron"]})
+        catalog = [
+            {
+                "id": model_id,
+                "type": "chat",
+                "isFree": True,
+                "capabilities": {"tools": {"supported": True}},
+            }
+            for model_id in (
+                "deepseek-v4.1-flash-free",
+                "nemotron-3.5-lightning-free",
+                "Big-Pickle",
             )
+        ]
         self.assertEqual(
-            configured_open_code_models(
-                "deepseek-v4.1-flash-free,nemotron-3.5-lightning-free,Big-Pickle",
-                "nemotron",
-            ),
+            filter_opencode_free_models(catalog, blacklist["models"]),
             ["deepseek-v4.1-flash-free", "Big-Pickle"],
         )
-        with self.assertRaisesRegex(ValueError, "valid model IDs"):
-            configured_open_code_models("big-pickle,big-pickle", ["nemotron"])
 
     def test_blacklist_accepts_provider_scoped_entries(self):
         self.assertEqual(
@@ -155,13 +160,14 @@ class ConfigTests(unittest.TestCase):
             with (
                 mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
                 mock.patch("src.ops.config.codex_signed_in", return_value=False),
+                mock.patch(
+                    "src.ops.config.discover_freepi_free_models",
+                    return_value=[("free-pi", "particle")],
+                ),
             ):
                 providers = configured_providers(
                     {"models": []},
-                    _environ(
-                        FREEPI_AGENT_DIR=directory,
-                        FREEPI_MODELS="free-pi:particle",
-                    ),
+                    _environ(FREEPI_AGENT_DIR=directory),
                 )
         names = [provider["name"] for provider in providers]
         self.assertIn("freepi-free-pi-particle", names)
@@ -170,6 +176,10 @@ class ConfigTests(unittest.TestCase):
         self,
     ):
         with (
+            mock.patch(
+                "src.ops.config.discover_opencode_free_models",
+                return_value=["big-pickle", "nemotron-test"],
+            ),
             mock.patch(
                 "src.ops.config.discover_kilo_free_models",
                 side_effect=lambda base_url, exclusions: filter_kilo_free_models(
@@ -180,6 +190,10 @@ class ConfigTests(unittest.TestCase):
             mock.patch(
                 "src.ops.config.discover_codex_models",
                 return_value=["gpt-6-luna", "gpt-5.6-luna"],
+            ),
+            mock.patch(
+                "src.ops.config.discover_freebuff_free_models",
+                return_value=["Solar-Mini-4.5"],
             ),
         ):
             providers = configured_providers(
@@ -195,7 +209,7 @@ class ConfigTests(unittest.TestCase):
                 "kilo-particle-ai-particle-1-free",
                 "kilo-google-gemma-4-31b-it-free",
                 "google-native",
-                "freebuff",
+                "freebuff-solar-mini-4-5",
             ],
         )
         self.assertEqual(
@@ -227,34 +241,148 @@ class ConfigTests(unittest.TestCase):
         provider_urls = {
             provider["name"]: provider["baseUrl"]
             for provider in providers
-            if provider["name"] in {"freebuff"}
+            if provider["name"].startswith("freebuff")
         }
         self.assertEqual(
             provider_urls,
             {
-                "freebuff": "http://127.0.0.1:8787/v1",
+                "freebuff-solar-mini-4-5": "http://127.0.0.1:8787/v1",
             },
         )
         for provider in providers:
             self.assertTrue(provider.get("retryOnNetworkError"))
             self.assertIn(502, provider.get("retryStatuses", []))
             self.assertIn(503, provider.get("retryStatuses", []))
-        freebuff = next(p for p in providers if p["name"] == "freebuff")
+        freebuff = next(p for p in providers if p["name"].startswith("freebuff"))
         # The free web-backed provider answers 403/409 when its upstream channel
         # is blocked or busy; both must fall through to the next candidate.
         self.assertIn(403, freebuff["retryStatuses"])
         self.assertIn(409, freebuff["retryStatuses"])
         self.assertEqual(configured_models("auto"), ["auto"])
 
+    def test_discovers_opencode_free_models(self):
+        with (
+            mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
+            mock.patch("src.ops.config.codex_signed_in", return_value=False),
+            mock.patch(
+                "src.ops.config.discover_opencode_free_models",
+                return_value=["big-pickle", "iceman-free"],
+            ) as discover,
+        ):
+            providers = configured_providers(
+                {"models": ["nemotron"]},
+                _environ(OPENCODE_API_KEY="", FREEPI_ENABLED="false"),
+            )
+        self.assertEqual(
+            [p["name"] for p in providers if p["name"].startswith("opencode-")],
+            ["opencode-big-pickle", "opencode-iceman-free"],
+        )
+        discover.assert_called_once_with(
+            "https://opencode.ai/inference/openai/v1",
+            ["nemotron"],
+            api_key=None,
+        )
+        self.assertTrue(
+            all(
+                p["opencodeHeadless"]
+                for p in providers
+                if p["name"].startswith("opencode-")
+            )
+        )
+
+    def test_opencode_discovery_failure_does_not_break_other_providers(self):
+        with (
+            mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
+            mock.patch("src.ops.config.codex_signed_in", return_value=False),
+            mock.patch(
+                "src.ops.config.discover_opencode_free_models",
+                side_effect=RuntimeError("catalog offline"),
+            ),
+        ):
+            providers = configured_providers(
+                {"models": []},
+                _environ(OPENCODE_API_KEY="", FREEPI_ENABLED="false"),
+            )
+        self.assertFalse(any(p["name"].startswith("opencode-") for p in providers))
+        self.assertIn("google-native", [p["name"] for p in providers])
+
+    def test_discovers_freebuff_free_models(self):
+        with (
+            mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
+            mock.patch("src.ops.config.codex_signed_in", return_value=False),
+            mock.patch(
+                "src.ops.config.discover_freebuff_free_models",
+                return_value=["deepseek/deepseek-v4-flash"],
+            ) as discover,
+        ):
+            providers = configured_providers(
+                {"models": ["mimo"]},
+                _environ(FREEPI_ENABLED="false"),
+            )
+        freebuff = [p for p in providers if p["name"].startswith("freebuff-")]
+        self.assertEqual(
+            [p["name"] for p in freebuff],
+            ["freebuff-deepseek-deepseek-v4-flash"],
+        )
+        discover.assert_called_once_with(
+            "http://127.0.0.1:8787/v1",
+            "test-freebuff-key",
+            ["mimo"],
+        )
+        self.assertEqual(freebuff[0]["providerFamily"], "freebuff")
+        self.assertEqual(freebuff[0]["model"], "deepseek/deepseek-v4-flash")
+
+    def test_freebuff_discovery_retries_then_gives_up_without_breaking_chain(self):
+        with (
+            mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
+            mock.patch("src.ops.config.codex_signed_in", return_value=False),
+            mock.patch(
+                "src.ops.config.discover_freebuff_free_models",
+                side_effect=RuntimeError("proxy not ready"),
+            ) as discover,
+            mock.patch("src.ops.config.time.sleep") as sleep,
+        ):
+            providers = configured_providers(
+                {"models": []},
+                _environ(FREEPI_ENABLED="false"),
+            )
+        self.assertEqual(discover.call_count, 5)
+        self.assertEqual(sleep.call_count, 4)
+        self.assertFalse(any(p["name"].startswith("freebuff-") for p in providers))
+        self.assertIn("google-native", [p["name"] for p in providers])
+
+    def test_freebuff_discovery_recovers_after_transient_failure(self):
+        with (
+            mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
+            mock.patch("src.ops.config.codex_signed_in", return_value=False),
+            mock.patch(
+                "src.ops.config.discover_freebuff_free_models",
+                side_effect=[RuntimeError("starting"), ["mimo/mimo-v2.5"]],
+            ) as discover,
+            mock.patch("src.ops.config.time.sleep") as sleep,
+        ):
+            providers = configured_providers(
+                {"models": []},
+                _environ(FREEPI_ENABLED="false"),
+            )
+        self.assertEqual(discover.call_count, 2)
+        sleep.assert_called_once()
+        self.assertIn("freebuff-mimo-mimo-v2-5", [p["name"] for p in providers])
+
     def test_uses_headless_opencode_mode_when_api_key_is_missing(self):
         environ = {
             "GEMINI_API_KEY": "test-gemini-key",
             "FREEBUFF_API_KEY": "test-freebuff-key",
-            "OPENCODE_MODELS": "big-pickle",
+            "FREEPI_ENABLED": "false",
         }
         with (
             mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
             mock.patch("src.ops.config.codex_signed_in", return_value=False),
+            mock.patch(
+                "src.ops.config.discover_opencode_free_models",
+                return_value=["big-pickle"],
+            ),
+            mock.patch("src.ops.config.discover_freebuff_free_models", return_value=[]),
         ):
             providers = configured_providers({"models": []}, environ)
         self.assertTrue(providers[0]["opencodeHeadless"])
@@ -352,25 +480,12 @@ class ConfigTests(unittest.TestCase):
         kilo = next(p for p in providers if p["name"].startswith("kilo-"))
         self.assertEqual(kilo["apiKey"], "test-kilo-key")
 
-    def test_kilo_can_be_disabled_or_configured_explicitly(self):
+    def test_kilo_can_be_disabled(self):
         disabled = configured_providers(
             {"models": []},
             _environ(KILO_ENABLED="false"),
         )
         self.assertFalse(any(p["name"].startswith("kilo-") for p in disabled))
-
-        explicit = configured_providers(
-            {"models": ["nemotron"]},
-            _environ(
-                KILO_MODELS=(
-                    "particle-ai/particle-1:free,nvidia/nemotron-3.5-lightning:free"
-                )
-            ),
-        )
-        self.assertEqual(
-            [p["name"] for p in explicit if p["name"].startswith("kilo-")],
-            ["kilo-particle-ai-particle-1-free"],
-        )
 
     def test_kilo_catalog_failure_does_not_break_other_providers(self):
         with mock.patch(
@@ -384,16 +499,38 @@ class ConfigTests(unittest.TestCase):
         self.assertFalse(any(p["name"].startswith("kilo-") for p in providers))
         self.assertIn("google-native", [p["name"] for p in providers])
 
-    def test_rejects_invalid_gateway_and_kilo_model_lists(self):
+    def test_rejects_invalid_gateway_model_lists(self):
         for configured in ("", "auto,auto", "bad model", "x" * 129):
             with self.subTest(configured=configured):
                 with self.assertRaisesRegex(ValueError, "unique model IDs"):
                     configured_models(configured)
-        with self.assertRaisesRegex(ValueError, "KILO_MODELS"):
-            configured_providers(
-                {"models": []},
-                _environ(KILO_MODELS="bad model"),
+
+    def test_blacklist_applies_to_every_provider_and_ignores_stale_model_pins(self):
+        with (
+            mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
+            mock.patch("src.ops.config.codex_signed_in", return_value=False),
+            mock.patch("src.ops.config.discover_opencode_free_models", return_value=[]),
+            mock.patch(
+                "src.ops.config.discover_freebuff_free_models", return_value=[]
+            ) as discover_freebuff,
+        ):
+            providers = configured_providers(
+                {"models": ["gemini"]},
+                _environ(
+                    FREEPI_ENABLED="false",
+                    OPENCODE_MODELS="big-pickle",
+                    FREEBUFF_MODELS="Solar-Mini-4.5",
+                    KILO_MODELS="particle-ai/particle-1:free",
+                    FREEPI_MODELS="free-pi:particle",
+                ),
             )
+        names = [p["name"] for p in providers]
+        self.assertNotIn("google-native", names)
+        self.assertFalse(any(name.startswith("opencode-") for name in names))
+        self.assertFalse(any(name.startswith("freebuff-") for name in names))
+        discover_freebuff.assert_called_once_with(
+            "http://127.0.0.1:8787/v1", "test-freebuff-key", ["gemini"]
+        )
 
 
 if __name__ == "__main__":

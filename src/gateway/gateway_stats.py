@@ -25,6 +25,8 @@ def provider_family(name: str | None) -> str:
         return "kilo"
     if name.startswith("freepi-"):
         return "freepi"
+    if name.startswith("freebuff-"):
+        return "freebuff"
     return name
 
 

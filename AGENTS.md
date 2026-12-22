@@ -23,6 +23,8 @@ one model, `auto`; the server owns provider routing and credentials.
 | `src/gateway/forwarding.py` | Fallback chain; streamed/chunked response relay |
 | `src/providers/adapter.py` | Upstream provider calls and retry/cooldown policy |
 | `src/ops/config.py` | Env + blacklist validation; provider/model selection (OpenCode, Codex, FreePi, Kilo, Gemini, Freebuff) |
+| `src/providers/opencode.py` | OpenCode free chat/tool-capable model discovery (fetched once at startup) |
+| `src/providers/freebuff.py` | Freebuff proxy free-model discovery (fetched once at startup) |
 | `src/providers/kilo.py` | Kilo free-model discovery (fetched once at startup) |
 | `src/providers/codex.py` | Codex sign-in probe + model-cache discovery (once at startup) |
 | `src/headless/opencode/runner.py` | Headless `opencode run` backend, used when `OPENCODE_API_KEY` is empty |
@@ -47,21 +49,25 @@ one model, `auto`; the server owns provider routing and credentials.
 
 Fallback order (port `8790`):
 
-1. `OPENCODE_MODELS`, after blacklist filtering (API-key mode when
-   `OPENCODE_API_KEY` is set, otherwise headless OpenCode CLI)
+1. OpenCode free models discovered from `OPENCODE_BASE_URL/models`, after
+   blacklist filtering (API-key mode when `OPENCODE_API_KEY` is set, otherwise
+   headless OpenCode CLI)
 2. Codex CLI models (headless; auto-discovered from the signed-in host CLI's
    model cache), after blacklist filtering
 3. FreePi free models (headless; discovered from the signed-in free-pi agent
-   dir `/client-version` catalog or pinned in `FREEPI_MODELS`), after blacklist
-   filtering
+   dir `/client-version` catalog), after blacklist filtering
 4. Kilo free models (skip opaque routers `kilo-auto/*`, `openrouter/*` and
    tools-only models), after blacklist filtering
 5. Google Gemini native API (when `GEMINI_API_KEY` is configured)
-6. Freebuff (`:8787`, when `FREEBUFF_API_KEY` is configured)
+6. Freebuff free models discovered from the local proxy's `/v1/models` catalog,
+   after blacklist filtering (`:8787`, when `FREEBUFF_API_KEY` is configured;
+   `./cli deploy` triggers the proxy's admin catalog refresh first because the
+   proxy does not auto-probe on startup)
 
+- Provider model lists are discovery-only; there are no `*_MODELS` pin env vars.
 - Blacklist (`/config/blacklist.json`, mounted read-only): `models` entries
-  are case-insensitive substrings matched against OpenCode, Codex, FreePi, and
-  Kilo IDs.
+  are case-insensitive substrings matched against every provider's model ID
+  (OpenCode, Codex, FreePi, Kilo, Freebuff, Gemini).
 - Retryable upstream errors (quota, payment, unavailable model) continue to
   the next candidate/provider. Freebuff's 403/409 (its upstream channel is
   blocked or busy) are retryable for that reason: relaying them would end the
@@ -162,12 +168,10 @@ gateway can invalidate the other; re-login + redeploy re-seeds.
 FreePi is headless-only and sign-in based: at startup `src/ops/config.py`
 reads the free-pi `credentials.json` token from `FREEPI_AGENT_DIR` (default
 `PI_CODING_AGENT_DIR` or `~/.free-pi/agent`), discovers free models from the
-free-pi `/client-version` catalog (or uses explicit `FREEPI_MODELS`
-`provider:model` entries), and serves them via `pi --print --mode json
+free-pi `/client-version` catalog, and serves them via `pi --print --mode json
 --no-session` with `src/headless/freepi/register-provider.js`. `FREEPI_ENABLED=false`
 opts out. `./cli deploy` seeds `~/.config/model-fallback-gateway/freepi-agent`
-from the workstation sign-in (copy-if-missing), pins discovered models into
-`FREEPI_MODELS` in `gateway.env` when empty, and compose bind-mounts it at
+from the workstation sign-in (copy-if-missing), and compose bind-mounts it at
 `/root/freepi-agent` (`PI_CODING_AGENT_DIR=/root/freepi-agent`). Requests with
 client `tools` use the MCP bridge: a per-run agent dir links/copies auth files
 and holds a generated `mcp.json`, and `pi` runs with `--no-builtin-tools` plus
@@ -231,17 +235,23 @@ Running bare (`python3 -m src.gateway.serve`) needs the env config and
   [`config/`](config/) (`*.env.example`, `blacklist.json.example`,
   `opencode.json.example`, `claude-settings.json.example`, `pi-*.json.example`).
 - Never commit or print real API keys, passwords, or cookies.
-- Kilo: `KILO_ENABLED`, `KILO_MODELS` (empty/`auto` = catalog discovery),
-  `KILO_API_KEY` (optional; raises the anonymous rate limit).
+- OpenCode: `OPENCODE_BASE_URL`, `OPENCODE_COMMAND`, `OPENCODE_API_KEY`.
+  Free models are discovered from `OPENCODE_BASE_URL/models`.
+- Freebuff: `FREEBUFF_API_KEY`, `FREEBUFF_BASE_URL` (default
+  `http://127.0.0.1:8787/v1`). Free models are discovered from `/v1/models`.
+- Kilo: `KILO_ENABLED`, `KILO_API_KEY` (optional; raises the anonymous rate
+  limit). Free models are discovered from the catalog.
 - Codex: `CODEX_ENABLED` (default on; auto-detected when the CLI is signed
   in), `CODEX_COMMAND`, `CODEX_HOME` (default `~/.codex`),
   `MCP_BRIDGE_MAX_RETRIES` (default `3`, range 0-10; cap on Codex MCP-bridge
   corrective retries when the model ignores client tools).
 - FreePi: `FREEPI_ENABLED` (default on; requires an agent dir/sign-in),
   `FREEPI_COMMAND` (default `pi`), `FREEPI_AGENT_DIR` (default
-  `PI_CODING_AGENT_DIR` or `~/.free-pi/agent`), `FREEPI_MODELS` (optional
-  comma-separated `provider:model` pins; empty = `/client-version` catalog
-  discovery), `FREEPI_BASE_URL` (catalog/API base override).
+  `PI_CODING_AGENT_DIR` or `~/.free-pi/agent`), `FREEPI_BASE_URL`
+  (catalog/API base override). Free models are discovered from
+  `/client-version`.
+- `GATEWAY_MODELS` (default `auto`) sets the client-facing model names only;
+  provider candidate lists come solely from discovery + `blacklist.json`.
 - MCP bridge: `MCP_BRIDGE_ENDPOINT` (default `http://127.0.0.1:<PORT>`).
   Parked calls expire after 600 s, idle sessions after 1 h, `MAX_SESSIONS`
   is 32. The stdio child is spawned per CLI run with a per-run token and

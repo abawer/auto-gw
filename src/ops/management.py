@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,8 @@ HEALTH_ENDPOINTS = (
     ("gateway", "/healthz", 8790),
     ("freebuff-proxy", "/healthz", 8787),
 )
+STATS_STARTUP_RETRIES = 3
+STATS_STARTUP_RETRY_SECONDS = 1.0
 INSTALL_CONFIG_NAMES = (
     "gateway.env",
     "freebuff.env",
@@ -268,7 +271,15 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 
 def _fetch_stats_payload(url: str) -> dict[str, Any] | None:
-    status, err = _http_status(url)
+    # Right after deploy/start, gateway discovery runs before port 8790 is
+    # bound; retry briefly so `./cli stats` does not fail on that startup race.
+    status, err = None, None
+    for attempt in range(STATS_STARTUP_RETRIES):
+        status, err = _http_status(url)
+        if status is not None:
+            break
+        if attempt + 1 < STATS_STARTUP_RETRIES:
+            time.sleep(STATS_STARTUP_RETRY_SECONDS)
     if status != 200:
         detail = err if err else f"HTTP {status}"
         print(f"FAIL  stats: {url} ({detail})")

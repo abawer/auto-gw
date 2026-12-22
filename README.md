@@ -3,7 +3,7 @@
 A multi-provider fallback gateway for coding agents, including Pi and OpenCode
 (OpenAI-compatible Chat Completions) and Claude Code (Anthropic Messages). Clients
 use one model, `auto`; the server owns provider routing, credentials, and the
-configurable OpenCode model list. The gateway is implemented in Python.
+free-model catalogs for the supported providers. The gateway is implemented in Python.
 
 ## System diagram
 
@@ -61,24 +61,28 @@ The gateway exposes `GET /v1/models`, `POST /v1/chat/completions`, and an
 Anthropic-compatible `POST /v1/messages` (plus `/v1/messages/count_tokens`) on
 `<server-host>:8790`. It advertises only `auto`, then tries providers in order:
 
-1. Each model in the server's `OPENCODE_MODELS`, after model-family blacklist filtering.
+1. OpenCode free chat/tool-capable models discovered from the OpenCode inference
+   catalog (`OPENCODE_BASE_URL/models`), after blacklist filtering.
 2. Codex CLI models, auto-discovered when the host is signed in to the Codex
    CLI (`codex login status`), from the CLI's model cache (`~/.codex`), after
    blacklist filtering. Codex is headless-only: the gateway runs `codex exec`
    as a subprocess under the user's sign-in and uses `--json` events.
 3. free-pi CLI free models discovered from the signed-in free-pi agent dir
-   (`credentials.json` token + free-pi `/client-version` catalog), or pinned
-   explicitly in `FREEPI_MODELS`. Enabled by default; set `FREEPI_ENABLED=false`
+   (`credentials.json` token + free-pi `/client-version` catalog), after
+   blacklist filtering. Enabled by default; set `FREEPI_ENABLED=false`
    to opt out. free-pi is headless-only: the gateway runs
    `pi --print --mode json --no-session` with an extension that registers the
    free-pi provider and reuses the agent dir for auth. `./cli deploy` copies the
    workstation sign-in into `~/.config/model-fallback-gateway/freepi-agent`
-   (copy-if-missing) and pins the discovered free models into `gateway.env`.
+   (copy-if-missing).
 4. Kilo free models discovered from Kilo's public `/models` catalog, after
    blacklist filtering. Opaque auto-routers (`kilo-auto/*`, `openrouter/*`) and
    tools-only models are skipped so a filtered weak model cannot be served.
 5. Google Gemini native API.
-6. Freebuff.
+6. Freebuff free models discovered from the local proxy's `/v1/models` catalog
+   (`FREEBUFF_BASE_URL`, default `http://127.0.0.1:8787/v1`), after blacklist
+   filtering. `./cli deploy` triggers the proxy's admin catalog refresh so the
+   catalog is ready when the gateway starts.
 
 Requests that carry client `tools` work on the headless providers (OpenCode
 CLI, Codex CLI, and free-pi `pi`) through a stdio MCP bridge. The gateway
@@ -95,9 +99,9 @@ tool path on headless providers: there is no separate app-server bridge.
 loopback-only and token-guarded; never expose it through a reverse proxy.
 
 The server blacklist excludes model IDs containing `nemotron`; entries are
-case-insensitive substrings applied to OpenCode model IDs, Codex model slugs,
-free-pi model IDs, and Kilo catalog IDs, so entries like `nvidia/nemotron` or
-`lfm-3-1.7b` also work. OpenCode quota,
+case-insensitive substrings applied to every discovered provider's model ID
+(OpenCode, Codex, free-pi, Kilo, Freebuff, and Gemini), so entries like
+`nvidia/nemotron` or `lfm-3-1.7b` also work. OpenCode quota,
 unavailable-model, payment, and unprocessable-entity (422) errors are
 retryable, so the gateway continues to the next candidate/provider. On a retryable error the gateway itself
 rotates: the failing candidate is demoted to the back of the queue and the
@@ -115,8 +119,7 @@ Kilo access is keyless by default and is shared by all clients behind the
 gateway, subject to Kilo's anonymous limit of 200 requests per hour per IP. Set
 `KILO_API_KEY` to a free Kilo account key to raise that limit; free models stay
 free. The catalog is fetched once at startup, so restart or redeploy to pick up
-model changes. Use `KILO_MODELS` for a fixed model list, or `KILO_ENABLED=false`
-to disable Kilo entirely. Free models may log prompts; do not send confidential
+model changes. Use `KILO_ENABLED=false` to disable Kilo entirely. Free models may log prompts; do not send confidential
 data.
 
 ### Which model served a request?
@@ -154,7 +157,7 @@ the resolved provider and upstream model in a few places:
   - **API-key mode:** set `OPENCODE_API_KEY` and the gateway calls the OpenCode inference API directly (for paid/Go/credits external-API use).
 - For Codex models, the gateway is headless-only and sign-in based: when the host is signed in to the Codex CLI (`codex login`), its visible models are added automatically and served via `codex exec --json`. `./cli deploy` copies the workstation's Codex sign-in (`auth.json`, `config.toml`, `models_cache.json`) into the deploy-managed directory `~/.config/model-fallback-gateway/codex-home/` (copy-if-missing, so container-refreshed tokens survive redeploys). MCP server entries are removed from the deployed `config.toml` because this deployment does not provide MCP servers, and the top-level key `check_for_update_on_startup = false` is written into it so the pinned Codex never checks for updates on startup. Compose bind-mounts that directory into the container at `/root/codex-home` (`CODEX_HOME=/root/codex-home`, kept separate from the CLI's own install under `/root/.codex`). OpenCode's free-tier headless mode needs no credentials (its free models are anonymous), so nothing is embedded for it.
   - **Refresh-token caveat:** the embedded sign-in is a cloned ChatGPT refresh-token chain. If the workstation Codex CLI and the deployed gateway both refresh it, the refresh token rotates and the one that refreshed second may be invalidated (need `codex login` again, then redeploy to re-seed). In practice the gateway is the main consumer, so this is usually fine; to avoid it entirely, sign in once on the Docker host instead of embedding.
-- For free-pi models, the gateway is headless-only and sign-in based: it reads the free-pi `credentials.json` token from the agent dir, discovers free models from the free-pi `/client-version` catalog (or uses `FREEPI_MODELS`), and serves them with the `pi` CLI plus the provider-registration extension. `./cli deploy` copies the workstation's free-pi agent files into `~/.config/model-fallback-gateway/freepi-agent/` (copy-if-missing), pins discovered free models into `FREEPI_MODELS` in `gateway.env`, and Compose bind-mounts the directory at `/root/freepi-agent` (`PI_CODING_AGENT_DIR=/root/freepi-agent`). Tool-bearing requests use the MCP bridge with a per-run agent dir that reuses the sign-in files and a `pi` MCP config; `pi` runs with `--no-builtin-tools`.
+- For free-pi models, the gateway is headless-only and sign-in based: it reads the free-pi `credentials.json` token from the agent dir, discovers free models from the free-pi `/client-version` catalog, and serves them with the `pi` CLI plus the provider-registration extension. `./cli deploy` copies the workstation's free-pi agent files into `~/.config/model-fallback-gateway/freepi-agent/` (copy-if-missing), and Compose bind-mounts the directory at `/root/freepi-agent` (`PI_CODING_AGENT_DIR=/root/freepi-agent`). Tool-bearing requests use the MCP bridge with a per-run agent dir that reuses the sign-in files and a `pi` MCP config; `pi` runs with `--no-builtin-tools`.
 
 ## Client configuration
 
@@ -236,10 +239,11 @@ containers:
 }
 ```
 
-Each entry in `models` is a case-insensitive substring filter applied to
-OpenCode model IDs, Codex model slugs, free-pi model IDs, and Kilo catalog
-IDs, so `nemotron` removes every NVIDIA Nemotron variant. The OpenCode
-candidate list remains in `gateway.env` as `OPENCODE_MODELS`. Codex is
+Each entry in `models` is a case-insensitive substring filter applied to every
+provider's model ID, so `nemotron` removes every NVIDIA Nemotron variant.
+Provider models are always discovered from their catalogs; there are no
+`*_MODELS` pin lists to maintain (`GATEWAY_MODELS` only sets the client-facing
+model name, usually `auto`). Codex is
 auto-detected: when the host is signed in to the Codex CLI, its visible models
 (from the CLI's model cache) join the chain right behind the OpenCode models:
 
@@ -262,7 +266,6 @@ FreePi is configured in the same file:
 - `FREEPI_ENABLED` (default `true`) enables free-pi free models.
 - `FREEPI_COMMAND` overrides the pi binary (default `pi`; the image sets `/usr/local/bin/pi`).
 - `FREEPI_AGENT_DIR` overrides the free-pi agent dir (default `PI_CODING_AGENT_DIR` or `~/.free-pi/agent`).
-- `FREEPI_MODELS` accepts an explicit comma-separated list of `provider:model` entries (for example `free-pi:gpt-oss-20b` or `free-pi-defense:...`); leave it empty to discover free models from the free-pi catalog.
 - `FREEPI_BASE_URL` overrides the free-pi API base used for the catalog fetch and provider registration.
 
 FreePi requests that carry client `tools` go through the MCP bridge by default:
@@ -276,9 +279,14 @@ Kilo is configured in the same file:
 - `KILO_ENABLED` (default `true`) enables keyless Kilo free models.
 - `KILO_BASE_URL` overrides the default
   `https://ai-gateway.kilo.ai/api/v1`.
-- `KILO_MODELS` accepts an explicit comma-separated list; leave it empty (or
-  `auto`) to discover free models from the catalog.
 - `KILO_API_KEY` is optional and only raises anonymous rate limits.
+
+OpenCode and Freebuff use the same discovery-only rules:
+
+- `OPENCODE_BASE_URL` overrides the OpenCode inference API base used for the
+  catalog fetch and requests (default `https://opencode.ai/inference/openai/v1`).
+- `FREEBUFF_BASE_URL` overrides the local Freebuff proxy base URL (default
+  `http://127.0.0.1:8787/v1`).
 
 ### CLI
 
@@ -342,8 +350,8 @@ empty-line fix applied; the initial build needs network access to GitHub and to
 download Bun. OpenCode candidates use `OPENCODE_API_KEY` when set and call the
 OpenCode inference API directly; without it they run the OpenCode CLI headless.
 Codex and free-pi are headless sign-in providers whose model lists are cached
-at startup. Kilo free models are discovered from Kilo's public catalog and
-free-pi free models from the free-pi catalog when the gateway starts, so
+at startup. OpenCode, Kilo, and free-pi free models are discovered from their catalogs and
+Freebuff free models from the local proxy catalog when the gateway starts, so
 restart the gateway after deploying to refresh them. The gateway image also
 installs the OpenCode, Codex, free-pi, and Pi CLIs used by the headless and
 CLI versions are pinned in the `Dockerfile` (`opencode --version`,
