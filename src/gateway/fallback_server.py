@@ -5,9 +5,14 @@ import threading
 from http.server import ThreadingHTTPServer
 from typing import Any
 
+from src.gateway.discovery import (
+    DiscoveryScheduler,
+    discovery_interval_seconds,
+    run_discovery,
+)
 from src.gateway.gateway_handler import GatewayHandler
-from src.gateway.gateway_stats import GatewayStats, provider_family
-from src.gateway.tool_bridge import ToolBridgeRegistry
+from src.gateway.provider_names import provider_family, utc_now_iso
+from src.gateway.state_store import StateStore, get_store, init_store
 from src.headless.runner import DEFAULT_HEADLESS_BUDGET_SECONDS
 from src.providers.adapter import Provider, ProviderAdapter
 
@@ -21,39 +26,112 @@ class FallbackServer(ThreadingHTTPServer):
         address: tuple[str, int],
         providers: list[dict[str, Any]],
         models: list[str] | None = None,
+        *,
+        store: StateStore | None = None,
+        errors: dict[str, str] | None = None,
+        attempted_families: list[str] | None = None,
+        reconcile: bool = True,
+        allow_empty: bool = False,
+        environ: dict[str, str] | None = None,
     ) -> None:
-        self._validate(providers, models)
-        self.providers_lock = threading.Lock()
+        if not allow_empty:
+            self._validate(providers, models)
+        self.store = store or get_store()
+        self.environ = os.environ if environ is None else environ
+        self.started_at = utc_now_iso()
+        self.providers_lock = threading.RLock()
         self.headless_budget_seconds = self._budget(None)
-        # Group model candidates by provider family so siblings share one
-        # Provider (cooldowns, signature cache) instead of isolated state.
-        by_family = {}
-        self.providers = []
-        for config in providers:
-            family = config.get("providerFamily") or provider_family(config.get("name"))
-            provider = by_family.setdefault(family, Provider.from_config(config))
-            self.providers.append(ProviderAdapter(config, provider=provider))
+        self.adapters: dict[str, ProviderAdapter] = {}
+        self.provider_by_family: dict[str, Provider] = {}
+        self.config_by_key: dict[str, dict[str, Any]] = {}
+        self._discovery_scheduler: DiscoveryScheduler | None = None
+        self._discovery_environ = self.environ
+        if reconcile:
+            self.store.reconcile(
+                providers,
+                errors=errors,
+                attempted_families=attempted_families
+                or [self._family(config) for config in providers],
+            )
+        if not providers:
+            saved = self.store.saved_configs()
+            providers = self._with_credentials(saved)
+        self._build_adapters(providers)
         self.models = ["auto"] if models is None else models
-        self.stats = GatewayStats(providers=self.providers)
         super().__init__(address, GatewayHandler)
         self.tool_bridge = self._build_tool_bridge()
 
-    def _build_tool_bridge(self) -> ToolBridgeRegistry | None:
-        if not any(adapter.headless for adapter in self.providers):
+    def _build_tool_bridge(self) -> Any:
+        if not any(adapter.headless for adapter in self.adapters.values()):
             return None
         port = self.server_address[1]
         endpoint = os.environ.get("MCP_BRIDGE_ENDPOINT") or (f"http://127.0.0.1:{port}")
+        from src.gateway.tool_bridge import ToolBridgeRegistry
+
         registry = ToolBridgeRegistry(endpoint=endpoint)
-        for adapter in self.providers:
+        for adapter in self.adapters.values():
             adapter.tool_bridge = registry
         print(f"[gateway] MCP tool bridge listening via {endpoint}", flush=True)
         return registry
 
-    def server_close(self) -> None:
-        bridge = getattr(self, "tool_bridge", None)
-        if bridge is not None:
-            bridge.close()
-        super().server_close()
+    def _family(self, config: dict[str, Any]) -> str:
+        return str(config.get("providerFamily") or provider_family(config.get("name")))
+
+    def _api_key_for(self, family: str | None) -> str | None:
+        environ = self.environ
+        key = {
+            "opencode": environ.get("OPENCODE_API_KEY"),
+            "freebuff": environ.get("FREEBUFF_API_KEY"),
+            "kilo": environ.get("KILO_API_KEY"),
+            "google-native": environ.get("GEMINI_API_KEY"),
+        }.get(family or "")
+        return (key or "").strip() or None
+
+    def _with_credentials(self, configs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Rebuild configs for saved models, restoring credentials from env."""
+        configured = []
+        for config in configs:
+            item = dict(config)
+            family = self._family(item)
+            api_key = self._api_key_for(family)
+            if api_key:
+                item["apiKey"] = api_key
+            configured.append(item)
+        return configured
+
+    def _build_adapters(self, configs: list[dict[str, Any]]) -> None:
+        with self.providers_lock:
+            live = {
+                row["key"]: row
+                for row in self.store.active_rows(
+                    include_cooling=True, include_flagged=True
+                )
+            }
+            for config in configs:
+                family = self._family(config)
+                provider = self.provider_by_family.get(family)
+                if provider is None:
+                    provider = Provider.from_config(config)
+                    self.provider_by_family[family] = provider
+                key = self.store.key_for(family, str(config.get("model") or ""))
+                if key is None:
+                    print(
+                        f"[fallback] skipping adapter for {family}/"
+                        f"{config.get('model')}: not mapped in state store",
+                        flush=True,
+                    )
+                    continue
+                adapter = ProviderAdapter(
+                    config, provider=provider, store=self.store, key=key
+                )
+                row = live.get(key)
+                if row is not None:
+                    adapter.intentionally_rotated = bool(row["intentionally_rotated"])
+                self.adapters[key] = adapter
+                self.config_by_key[key] = dict(config)
+            for key in list(self.adapters):
+                if key not in live:
+                    del self.adapters[key]
 
     @staticmethod
     def _validate(providers: list[dict[str, Any]], models: list[str] | None) -> None:
@@ -78,171 +156,196 @@ class FallbackServer(ThreadingHTTPServer):
 
     def provider_snapshot(self) -> list[ProviderAdapter]:
         with self.providers_lock:
-            return list(self.providers)
+            rows = self.store.active_rows(include_cooling=True, include_flagged=True)
+            snapshot = [
+                self.adapters[row["key"]] for row in rows if row["key"] in self.adapters
+            ]
+            for row in rows:
+                adapter = self.adapters.get(row["key"])
+                if adapter is not None:
+                    adapter.intentionally_rotated = bool(row["intentionally_rotated"])
+            return snapshot
 
     def front_candidate(self) -> ProviderAdapter | None:
-        with self.providers_lock:
-            return self.providers[0] if self.providers else None
+        rows = self.store.select_candidates(limit=1)
+        if not rows:
+            return None
+        return self.adapters.get(rows[0]["key"])
 
-    def _move_to_front_locked(self, adapter: ProviderAdapter) -> bool:
-        """Move adapter to index 0; caller must hold providers_lock."""
-        try:
-            index = self.providers.index(adapter)
-        except ValueError:
-            return False
-        if index == 0:
-            return True
-        self.providers.pop(index)
-        self.providers.insert(0, adapter)
-        return True
+    def select_candidate(
+        self, *, exclude: set[str] | None = None
+    ) -> ProviderAdapter | None:
+        rows = self.store.select_candidates(exclude=sorted(exclude or ()), limit=1)
+        if not rows:
+            return None
+        return self.adapters.get(rows[0]["key"])
 
-    def _clear_intentional_rotations_locked(self) -> None:
-        """Rotation has landed once some other adapter succeeds."""
-        for provider in self.providers:
-            provider.intentionally_rotated = False
-
-    def _flagged_to_back_locked(self) -> None:
-        """Keep skipped rotation candidates behind the active ones."""
-        active = [p for p in self.providers if not p.intentionally_rotated]
-        flagged = [p for p in self.providers if p.intentionally_rotated]
-        self.providers[:] = active + flagged
-
-    def _promote_locked(self, adapter: ProviderAdapter) -> bool:
-        """Promote adapter and clear rotation flags; caller holds the lock."""
-        moved = self._move_to_front_locked(adapter)
-        if moved:
-            self._clear_intentional_rotations_locked()
-        return moved
+    def record_outcome(
+        self,
+        adapter: ProviderAdapter,
+        outcome: str,
+        *,
+        latency_ms: float | None = None,
+    ) -> None:
+        if adapter.key is None:
+            return
+        self.store.record_outcome(adapter.key, outcome, latency_ms=latency_ms)
 
     def promote_adapter(self, adapter: ProviderAdapter) -> None:
-        """Move a successful provider to index 0 by identity, under lock.
-
-        Identity (not snapshot index) matters: demoting failed providers
-        during a request reorders the list, so a snapshot index can point
-        at the wrong adapter by the time the winner is promoted.
-        """
-        with self.providers_lock:
-            try:
-                index = self.providers.index(adapter)
-            except ValueError:
-                return
-            self._promote_locked(adapter)
-            names = [p.name for p in self.providers]
-        if index > 0:
+        """Promote a successful model to the front by identity, under the store lock."""
+        if adapter.key is None:
+            return
+        if self.store.promote(adapter.key):
+            with self.providers_lock:
+                names = [a.name for a in self.provider_snapshot()]
             print(
-                f"[fallback] promoted provider to front: {names[0]} (order: {names})",
+                f"[fallback] promoted provider to front: {names[0] if names else adapter.name} "
+                f"(order: {names})",
                 flush=True,
             )
 
     def promote_provider(self, index: int) -> None:
         """Move the provider at index to index 0 (in-place swap) under lock."""
-        if index <= 0:
-            with self.providers_lock:
-                self._clear_intentional_rotations_locked()
-            return
-        with self.providers_lock:
-            if index >= len(self.providers):
-                return
-            adapter = self.providers[index]
-            self._promote_locked(adapter)
-            names = [p.name for p in self.providers]
-        print(
-            f"[fallback] promoted provider to front: {names[0]} (order: {names})",
-            flush=True,
-        )
+        snapshot = self.provider_snapshot()
+        if 0 <= index < len(snapshot):
+            self.promote_adapter(snapshot[index])
 
     def demote_provider(self, adapter: ProviderAdapter) -> None:
-        """Move a provider that just errored to the end of the queue.
+        """Move a provider that just errored to the back of the queue."""
+        if adapter.key is None:
+            return
+        if self.store.demote(adapter.key):
+            with self.providers_lock:
+                names = [a.name for a in self.provider_snapshot()]
+            print(
+                f"[fallback] demoted errored provider to back: {adapter.name} "
+                f"(order: {names})",
+                flush=True,
+            )
 
-        The gateway rotates on its own errors: the failing candidate stops
-        being tried first, while the caller keeps walking the snapshot for
-        a successor in the same request.
-        """
+    def refresh_adapters(
+        self,
+        configs: list[dict[str, Any]],
+        *,
+        errors: dict[str, str] | None = None,
+        attempted_families: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Reconcile discovery results and rebuild the adapter registry."""
         with self.providers_lock:
-            try:
-                index = self.providers.index(adapter)
-            except ValueError:
-                return
-            if index == len(self.providers) - 1:
-                return
-            self.providers.pop(index)
-            self.providers.append(adapter)
-            # Rotation-skipped candidates must never end up at the front just
-            # because every active candidate failed once.
-            self._flagged_to_back_locked()
-            names = [p.name for p in self.providers]
-        print(
-            f"[fallback] demoted errored provider to back: {adapter.name} "
-            f"(order: {names})",
-            flush=True,
-        )
+            summary = self.store.reconcile(
+                configs,
+                errors=errors,
+                attempted_families=attempted_families
+                or [self._family(config) for config in configs],
+            )
+            self._build_adapters(configs)
+        return summary
 
-    def _rotation_successor_locked(
-        self, current: ProviderAdapter, scope: str
-    ) -> ProviderAdapter | None:
-        for provider in self.providers[1:]:
-            # Manual rotation overrides transient failure cooldowns: a
-            # cooldown candidate is still the next queue entry, and skipping
-            # it would make `next` a no-op exactly when everything is cooling.
-            if provider.intentionally_rotated:
-                continue
-            if scope == "provider" and provider.family == current.family:
-                continue
-            return provider
-        return None
-
-    def _demote_to_back_locked(self, demoted: list[ProviderAdapter]) -> None:
-        """Send rotated-away candidates behind every unvisited one.
-
-        Keeping them at the front would make the next rotation bounce back to
-        them as soon as an intervening success clears their rotation flag.
-        Sending them to the back instead makes repeated `next` calls walk the
-        whole queue: siblings of the same provider first, then the next
-        provider's models.
-        """
-        remaining = [p for p in self.providers if p not in demoted]
-        self.providers[:] = remaining + demoted
+    def _refresh_flags(self) -> None:
+        with self.providers_lock:
+            for row in self.store.active_rows(
+                include_cooling=True, include_flagged=True
+            ):
+                adapter = self.adapters.get(row["key"])
+                if adapter is not None:
+                    adapter.intentionally_rotated = bool(row["intentionally_rotated"])
 
     def rotate_front(
         self, scope: str = "model"
     ) -> tuple[ProviderAdapter | None, ProviderAdapter | None]:
-        """Intentionally rotate away from the front provider.
-
-        Demotes the front candidate (its whole family for provider scope),
-        promotes the next candidate in queue order to front *immediately* — so
-        repeated rotations walk the list without waiting for a successful
-        request — and flags the demoted adapters so forwarding will not
-        revive them until a successor succeeds. Demoted candidates go to the
-        back of the queue, so the next rotation advances instead of bouncing
-        back once a request clears the flag.
-        """
-        with self.providers_lock:
-            if not self.providers:
-                return None, None
-            current = self.providers[0]
-            successor = self._rotation_successor_locked(current, scope)
-            if successor is None:
-                return None, None
-            if scope == "provider":
-                demoted = [p for p in self.providers if p.family == current.family]
-            else:
-                demoted = [current]
-            # Only the candidate(s) demoted by this rotation stay skipped.
-            # Earlier rotations are released so the fallback chain can still
-            # use them when the new successor fails; otherwise repeated
-            # `next` calls would strand every previously rotated model.
-            self._clear_intentional_rotations_locked()
-            for provider in demoted:
-                provider.intentionally_rotated = True
-            self._demote_to_back_locked(demoted)
-            self._move_to_front_locked(successor)
-            # Manual rotation overrides a failure cooldown: the promoted
-            # successor must actually be attempted by the next request
-            # instead of being skipped straight back to the queue behind it.
-            successor.clear_cooldown()
-        print(
-            f"[fallback] rotated from {current.name} ({current.model}) "
-            f"to {successor.name} ({successor.model}) [scope={scope}]",
-            flush=True,
+        """Intentionally rotate away from the front candidate (see /cooldown)."""
+        demoted_row, successor_row = self.store.rotate_front(scope)
+        self._refresh_flags()
+        if demoted_row is None:
+            return None, None
+        successor_key = (successor_row or {}).get("key")
+        return (
+            self.adapters.get(demoted_row["key"]),
+            self.adapters.get(successor_key) if successor_key else None,
         )
-        return current, successor
+
+    def start_discovery_scheduler(
+        self,
+        *,
+        interval_seconds: float | None = None,
+        environ: dict[str, str] | None = None,
+    ) -> DiscoveryScheduler:
+        if self._discovery_scheduler is not None:
+            return self._discovery_scheduler
+        environ = self.environ if environ is None else environ
+        interval = (
+            interval_seconds
+            if interval_seconds is not None
+            else discovery_interval_seconds(environ)
+        )
+        self._discovery_scheduler = DiscoveryScheduler(
+            self.store,
+            interval,
+            environ=environ,
+            refresh_callback=self.refresh_adapters,
+        )
+        self._discovery_scheduler.start()
+        return self._discovery_scheduler
+
+    def stop_discovery_scheduler(self) -> None:
+        if self._discovery_scheduler is not None:
+            self._discovery_scheduler.stop()
+            self._discovery_scheduler = None
+
+    def server_close(self) -> None:
+        self.stop_discovery_scheduler()
+        bridge = getattr(self, "tool_bridge", None)
+        if bridge is not None:
+            bridge.close()
+        super().server_close()
+
+
+def create_server_with_discovery(
+    address: tuple[str, int],
+    models: list[str],
+    *,
+    store: StateStore | None = None,
+    environ: dict[str, str] | None = None,
+) -> FallbackServer:
+    """Run startup discovery, then build the server from reconciled configs."""
+    environ = os.environ if environ is None else environ
+    store = store or init_store(environ.get("GATEWAY_STATE_DB"))
+    summary = run_discovery(store, environ=environ, reason="startup")
+    configs = summary["configs"]
+    if not configs:
+        # Startup discovery degraded or empty: keep last-known-good adapter
+        # configs persisted in the store rather than serving an empty chain.
+        configs = store.saved_configs()
+        configs = [
+            {**config, "apiKey": _api_key(config.get("providerFamily"), environ)}
+            if _api_key(config.get("providerFamily"), environ)
+            else config
+            for config in configs
+        ]
+    server = FallbackServer(
+        address,
+        configs,
+        models,
+        store=store,
+        errors=summary["errors"],
+        attempted_families=summary["attempted"],
+        reconcile=False,
+        environ=environ,
+    )
+    print(
+        f"[gateway] discovery: providers={summary['providers']} "
+        f"models={summary['models']} added={summary['added']} "
+        f"removed={summary['removed']} errors={len(summary['errors'])}",
+        flush=True,
+    )
+    return server
+
+
+def _api_key(family: str | None, environ: dict[str, str]) -> str | None:
+    key = {
+        "opencode": environ.get("OPENCODE_API_KEY"),
+        "freebuff": environ.get("FREEBUFF_API_KEY"),
+        "kilo": environ.get("KILO_API_KEY"),
+        "google-native": environ.get("GEMINI_API_KEY"),
+    }.get(family or "")
+    return (key or "").strip() or None

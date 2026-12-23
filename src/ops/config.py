@@ -128,15 +128,14 @@ def _provider_slug(model: str) -> str:
     return slug or "model"
 
 
-def _discover_kilo_models(base_url: str, exclusions: Iterable[str]) -> list[str]:
+def _discover_kilo_models(
+    base_url: str, exclusions: Iterable[str]
+) -> tuple[list[str], str | None]:
     try:
-        return discover_kilo_free_models(
-            base_url=base_url,
-            exclusions=exclusions,
-        )
+        return discover_kilo_free_models(base_url=base_url, exclusions=exclusions), None
     except RuntimeError as error:
         print(f"[fallback] skipping Kilo models: {error}", flush=True)
-        return []
+        return [], str(error)
 
 
 def _kilo_provider(base_url: str, model: str, api_key: str | None) -> dict[str, Any]:
@@ -154,18 +153,34 @@ def _kilo_provider(base_url: str, model: str, api_key: str | None) -> dict[str, 
     return provider
 
 
+def _codex_command(environ: Mapping[str, str]) -> str:
+    return (environ.get("CODEX_COMMAND") or "").strip() or DEFAULT_CODEX_COMMAND
+
+
+def _freepi_agent_dir(environ: Mapping[str, str]) -> str | None:
+    configured = (environ.get("FREEPI_AGENT_DIR") or "").strip() or (
+        environ.get("PI_CODING_AGENT_DIR") or ""
+    ).strip()
+    if configured:
+        return configured
+    default_dir = Path("~/.free-pi/agent").expanduser()
+    return str(default_dir) if default_dir.is_dir() else None
+
+
 def _kilo_providers(
     environ: Mapping[str, str], exclusions: str | Iterable[str]
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], str | None]:
     if not _env_enabled(environ, "KILO_ENABLED"):
-        return []
+        return [], None
     base_url = (
         environ.get("KILO_BASE_URL", DEFAULT_KILO_BASE_URL).strip()
         or DEFAULT_KILO_BASE_URL
     )
     api_key = (environ.get("KILO_API_KEY") or "").strip() or None
-    models = _discover_kilo_models(base_url, exclusions)
-    return [_kilo_provider(base_url, model, api_key) for model in models]
+    models, error = _discover_kilo_models(base_url, exclusions)
+    if error is not None:
+        return [], error
+    return [_kilo_provider(base_url, model, api_key) for model in models], None
 
 
 def _provider_credentials(environ: Mapping[str, str]) -> dict[str, str | None]:
@@ -198,24 +213,33 @@ def _discover_open_code_models(
     base_url: str,
     exclusions: Iterable[str],
     api_key: str | None,
-) -> list[str]:
+) -> tuple[list[str], str | None]:
     try:
-        return discover_opencode_free_models(base_url, exclusions, api_key=api_key)
+        return (
+            discover_opencode_free_models(base_url, exclusions, api_key=api_key),
+            None,
+        )
     except RuntimeError as error:
         print(f"[fallback] skipping OpenCode models: {error}", flush=True)
-        return []
+        return [], str(error)
 
 
 def _open_code_providers(
-    environ: Mapping[str, str], exclusions: Iterable[str], api_key: str | None
-) -> list[dict[str, Any]]:
+    environ: Mapping[str, str],
+    exclusions: Iterable[str],
+    api_key: str | None,
+) -> tuple[list[dict[str, Any]], str | None]:
     base_url = (
         environ.get("OPENCODE_BASE_URL", DEFAULT_OPEN_CODE_BASE_URL).strip()
         or DEFAULT_OPEN_CODE_BASE_URL
     )
     command = environ.get("OPENCODE_COMMAND", "opencode")
-    models = _discover_open_code_models(base_url, exclusions, api_key)
-    return [_open_code_provider(base_url, command, model, api_key) for model in models]
+    models, error = _discover_open_code_models(base_url, exclusions, api_key)
+    if error is not None:
+        return [], error
+    return [
+        _open_code_provider(base_url, command, model, api_key) for model in models
+    ], None
 
 
 def _mcp_bridge_max_retries(environ: Mapping[str, str]) -> int:
@@ -255,19 +279,19 @@ def _codex_provider(
 
 def _codex_providers(
     environ: Mapping[str, str], exclusions: str | Iterable[str]
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], str | None]:
     if not _env_enabled(environ, "CODEX_ENABLED"):
-        return []
-    command = (environ.get("CODEX_COMMAND") or "").strip() or DEFAULT_CODEX_COMMAND
+        return [], None
+    command = _codex_command(environ)
     if not codex_signed_in(command):
-        return []
+        return [], None
     try:
         models = discover_codex_models(codex_home(environ), exclusions)
     except RuntimeError as error:
         print(f"[fallback] skipping Codex models: {error}", flush=True)
-        return []
+        return [], str(error)
     retries = _mcp_bridge_max_retries(environ)
-    return [_codex_provider(command, model, retries) for model in models]
+    return [_codex_provider(command, model, retries) for model in models], None
 
 
 DEFAULT_FREEBI_BASE_URL = "https://api.freepi.ai"
@@ -373,27 +397,19 @@ def _freepi_provider(
 
 def _freepi_providers(
     environ: Mapping[str, str], exclusions: str | Iterable[str]
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], str | None]:
     if not _env_enabled(environ, "FREEPI_ENABLED"):
-        return []
+        return [], None
     command = (environ.get("FREEPI_COMMAND") or "").strip() or DEFAULT_FREEPI_COMMAND
-    agent_dir = (
-        (environ.get("FREEPI_AGENT_DIR") or "").strip()
-        or (environ.get("PI_CODING_AGENT_DIR") or "").strip()
-        or None
-    )
+    agent_dir = _freepi_agent_dir(environ)
     if not agent_dir:
-        default_dir = Path("~/.free-pi/agent").expanduser()
-        if default_dir.is_dir():
-            agent_dir = str(default_dir)
-    if not agent_dir:
-        return []
+        return [], None
     if not Path(agent_dir).expanduser().is_dir():
         print(
             f"[fallback] skipping FreePi models: agent dir missing: {agent_dir}",
             flush=True,
         )
-        return []
+        return [], f"agent dir missing: {agent_dir}"
     try:
         discovered = discover_freepi_free_models(
             agent_dir,
@@ -402,12 +418,12 @@ def _freepi_providers(
         )
     except RuntimeError as error:
         print(f"[fallback] skipping FreePi models: {error}", flush=True)
-        return []
+        return [], str(error)
     retries = _mcp_bridge_max_retries(environ)
     return [
         _freepi_provider(command, model, agent_dir, provider, retries)
         for provider, model in discovered
-    ]
+    ], None
 
 
 def _google_provider(gemini_api_key: str | None) -> dict[str, Any]:
@@ -427,17 +443,17 @@ def _google_provider(gemini_api_key: str | None) -> dict[str, Any]:
 
 def _discover_freebuff_models(
     base_url: str, api_key: str, exclusions: Iterable[str]
-) -> list[str]:
+) -> tuple[list[str], str | None]:
     last_error: RuntimeError | None = None
     for attempt in range(FREEBUFF_DISCOVERY_ATTEMPTS):
         try:
-            return discover_freebuff_free_models(base_url, api_key, exclusions)
+            return discover_freebuff_free_models(base_url, api_key, exclusions), None
         except RuntimeError as error:
             last_error = error
             if attempt + 1 < FREEBUFF_DISCOVERY_ATTEMPTS:
                 time.sleep(FREEBUFF_DISCOVERY_RETRY_SECONDS)
     print(f"[fallback] skipping Freebuff models: {last_error}", flush=True)
-    return []
+    return [], str(last_error)
 
 
 def _freebuff_provider(
@@ -459,54 +475,79 @@ def _freebuff_providers(
     environ: Mapping[str, str],
     exclusions: str | Iterable[str],
     freebuff_api_key: str | None,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], str | None]:
     if not freebuff_api_key:
-        return []
+        return [], None
     base_url = (
         environ.get("FREEBUFF_BASE_URL", DEFAULT_FREEBUFF_BASE_URL).strip()
         or DEFAULT_FREEBUFF_BASE_URL
     )
-    models = _discover_freebuff_models(base_url, freebuff_api_key, exclusions)
-    return [_freebuff_provider(base_url, model, freebuff_api_key) for model in models]
+    models, error = _discover_freebuff_models(base_url, freebuff_api_key, exclusions)
+    if error is not None:
+        return [], error
+    return [
+        _freebuff_provider(base_url, model, freebuff_api_key) for model in models
+    ], None
 
 
-def _static_providers(
-    credentials: Mapping[str, Any],
-    environ: Mapping[str, str],
-    exclusions: str | Iterable[str],
-) -> list[dict[str, Any]]:
-    providers = [*_kilo_providers(environ, exclusions)]
+def _discovery_attempted_families(environ: Mapping[str, str]) -> list[str]:
+    """Families this discovery pass queries or deliberately leaves alone.
+
+    Every family is attempted so reconciliation can deactivate a provider that
+    is no longer configured; failures are recorded separately so a broken
+    family keeps its last-known-good models.
+    """
+    return ["opencode", "codex", "freepi", "kilo", "google-native", "freebuff"]
+
+
+def configured_providers_with_status(
+    blacklist: Mapping[str, Any] | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, str], list[str]]:
+    """Discovery result plus per-family errors and attempted families.
+
+    Families in ``errors`` must not be deactivated during reconciliation, so
+    their last-known-good models stay available.
+    """
+    environ = os.environ if environ is None else environ
+    blacklist = (
+        read_blacklist() if blacklist is None else configured_blacklist(blacklist)
+    )
+    exclusions = blacklist["models"]
+    credentials = _provider_credentials(environ)
+    errors: dict[str, str] = {}
+    providers: list[dict[str, Any]] = []
+
+    def add(result: tuple[list[dict[str, Any]], str | None], family: str) -> None:
+        built, error = result
+        if error is not None:
+            errors[family] = error
+        providers.extend(built)
+
+    api_key = (environ.get("OPENCODE_API_KEY") or "").strip() or None
+    add(_open_code_providers(environ, exclusions, api_key), "opencode")
+    add(_codex_providers(environ, exclusions), "codex")
+    add(_freepi_providers(environ, exclusions), "freepi")
+    add(_kilo_providers(environ, exclusions), "kilo")
     if credentials["gemini"]:
         providers.append(_google_provider(credentials["gemini"]))
-    providers.extend(_freebuff_providers(environ, exclusions, credentials["freebuff"]))
-    return providers
+    add(
+        _freebuff_providers(environ, exclusions, credentials["freebuff"]),
+        "freebuff",
+    )
+    providers = [
+        provider
+        for provider in providers
+        if not _is_blacklisted(provider["model"], exclusions)
+    ]
+    return providers, errors, _discovery_attempted_families(environ)
 
 
 def configured_providers(
     blacklist: Mapping[str, Any] | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    environ = os.environ if environ is None else environ
-    blacklist = (
-        read_blacklist() if blacklist is None else configured_blacklist(blacklist)
+    providers, _errors, _attempted = configured_providers_with_status(
+        blacklist, environ
     )
-    credentials = _provider_credentials(environ)
-    providers = _open_code_providers(
-        environ,
-        blacklist["models"],
-        (environ.get("OPENCODE_API_KEY") or "").strip() or None,
-    )
-    providers.extend(_codex_providers(environ, blacklist["models"]))
-    providers.extend(_freepi_providers(environ, blacklist["models"]))
-    providers.extend(
-        _static_providers(
-            credentials,
-            environ,
-            blacklist["models"],
-        )
-    )
-    return [
-        provider
-        for provider in providers
-        if not _is_blacklisted(provider["model"], blacklist["models"])
-    ]
+    return providers

@@ -899,16 +899,16 @@ class ForwardingTests(GatewayTestCase):
                     fragments.append(call.get("function", {}).get("arguments") or "")
         self.assertEqual(json.loads("".join(fragments)), {"path": "/tmp/a.txt"})
 
-    def _forward_context(self, stats):
+    def _forward_context(self, record):
         handler = mock.Mock()
         handler.headers = {}
         server = mock.Mock()
         server.provider_snapshot.return_value = []
-        server.stats = stats
+        server.record_outcome = record
         return _ForwardContext(handler, server, {}), server
 
     def test_relay_attempt_timeout_is_retryable_and_records_failure(self):
-        context, server = self._forward_context(stats=mock.Mock())
+        context, server = self._forward_context(record=mock.Mock())
         adapter = SimpleNamespace(name="p1", model="m1")
         result = {"provider": "p1", "status": 200, "headers": {}, "body": b""}
 
@@ -918,14 +918,16 @@ class ForwardingTests(GatewayTestCase):
             completed = context._relay_attempt(0, adapter, result)
 
         self.assertIsNone(completed)
-        server.stats.record_failure.assert_called_once_with("p1", "m1")
+        server.record_outcome.assert_called_once_with(
+            adapter, "failure", latency_ms=None
+        )
         self.assertEqual(context.last_retryable["status"], 502)
         self.assertTrue(context.last_retryable["network_error"])
 
-    def test_record_without_stats_is_noop(self):
-        context, _server = self._forward_context(stats=None)
+    def test_record_without_store_is_noop(self):
+        context, _server = self._forward_context(record=None)
         adapter = SimpleNamespace(name="p1", model="m1")
-        context._record(adapter, "attempt")  # must not raise
+        context._record(adapter, "failure")  # must not raise
 
 
 if __name__ == "__main__":

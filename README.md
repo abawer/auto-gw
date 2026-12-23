@@ -139,12 +139,33 @@ the resolved provider and upstream model in a few places:
 
 `mode=stream` marks streamed responses; `mode=buffered` marks buffered ones.
 
-- `GET /stats` (and `./cli stats`) returns in-memory usage counters and
-  `last_used_at` timestamps per proxy/model, sorted by most recent use (reset on
-  restart).
+- `GET /stats` (and `./cli stats`) returns counters (`total`, `succeeded`,
+  `failed`) plus `last_used_at` / `last_success_at` / `last_failure_at`,
+  `latency_ema_ms` and `latency_samples` (response time is recorded for
+  successful requests only), `rotated` counters, and the durable queue
+  ordering. Stats are persisted in SQLite (see [Gateway state](#gateway-state)
+  and survive restarts.
 - `GET /candidate` returns the current front provider/model
   (`{"name", "provider", "model"}`) without rotating the queue; `404` when no
   providers are configured.
+
+## Gateway state
+
+Provider/model identity, counters, response times, cooldowns, and rotation
+flags live in a SQLite database (`src/gateway/state_store.py`, stdlib only).
+The database is created on demand; in Compose it lives on the external
+`gateway-state` volume, mounted at `/data` with
+`GATEWAY_STATE_DB=/data/gateway.db`.
+
+Discovery is discovery-only (no `*_MODELS` env vars; `blacklist.json` is the
+only model filter) and runs:
+
+- once at startup (also after `./cli deploy`),
+- then every `DISCOVERY_INTERVAL_MINUTES` (default 30 minutes).
+
+A failed/notProbed family keeps its last-known-good models; unknown models are
+deactivated, and model rows that lose their provider mapping stay in the
+database (shown under the `unassigned` group in `/stats`).
 
 ## Deployment layout
 
@@ -243,7 +264,8 @@ Each entry in `models` is a case-insensitive substring filter applied to every
 provider's model ID, so `nemotron` removes every NVIDIA Nemotron variant.
 Provider models are always discovered from their catalogs; there are no
 `*_MODELS` pin lists to maintain (`GATEWAY_MODELS` only sets the client-facing
-model name, usually `auto`). Codex is
+model name, usually `auto`). Discovery also runs at startup and then every
+`DISCOVERY_INTERVAL_MINUTES` (default 30). Codex is
 auto-detected: when the host is signed in to the Codex CLI, its visible models
 (from the CLI's model cache) join the chain right behind the OpenCode models:
 

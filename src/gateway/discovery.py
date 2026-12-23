@@ -1,0 +1,137 @@
+from __future__ import annotations
+
+import os
+import threading
+import time
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from src.gateway.state_store import StateStore
+from src.ops.config import (
+    BLACKLIST_PATH,
+    configured_providers_with_status,
+    read_blacklist,
+)
+
+DEFAULT_DISCOVERY_INTERVAL_MINUTES = 30.0
+
+
+def discovery_interval_seconds(environ: Mapping[str, str] | None = None) -> float:
+    environ = os.environ if environ is None else environ
+    raw = environ.get("DISCOVERY_INTERVAL_MINUTES", "").strip()
+    if not raw:
+        return DEFAULT_DISCOVERY_INTERVAL_MINUTES * 60
+    try:
+        minutes = float(raw)
+    except ValueError as error:
+        raise ValueError(
+            "DISCOVERY_INTERVAL_MINUTES must be a number of minutes"
+        ) from error
+    if minutes <= 0:
+        raise ValueError("DISCOVERY_INTERVAL_MINUTES must be greater than zero")
+    return minutes * 60
+
+
+def run_discovery(
+    store: StateStore,
+    *,
+    environ: Mapping[str, str] | None = None,
+    blacklist_path: str | None = None,
+    reason: str = "manual",
+    refresh_callback: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
+    """Run one catalog discovery pass and reconcile it into the store.
+
+    A failed/notProbed family is recorded as an error and left untouched, so
+    last-known-good models survive. On discovery-level failure (e.g. the
+    blacklist cannot be read), nothing is reconciled.
+    """
+    environ = os.environ if environ is None else environ
+    path = blacklist_path or environ.get("BLACKLIST_PATH") or BLACKLIST_PATH
+    started = time.monotonic()
+    try:
+        blacklist = read_blacklist(path)
+    except Exception as error:
+        print(f"[discovery:{reason}] cannot read blacklist {path}: {error}", flush=True)
+        return {"ok": False, "reason": reason, "error": str(error), "configs": []}
+    configs, errors, attempted = configured_providers_with_status(blacklist, environ)
+    summary = store.reconcile(
+        configs,
+        errors=errors,
+        attempted_families=attempted,
+    )
+    summary.update(
+        {
+            "ok": not errors,
+            "reason": reason,
+            "configs": configs,
+            "errors": errors,
+            "attempted": attempted,
+            "duration_ms": round((time.monotonic() - started) * 1000, 1),
+        }
+    )
+    for family, error in errors.items():
+        print(f"[discovery:{reason}] {family} unavailable: {error}", flush=True)
+    print(
+        f"[discovery:{reason}] providers={summary['providers']} "
+        f"models={summary['models']} added={summary['added']} "
+        f"removed={summary['removed']} duration_ms={summary['duration_ms']}",
+        flush=True,
+    )
+    if refresh_callback is not None:
+        refresh_callback(configs, errors=errors, attempted_families=attempted)
+    return summary
+
+
+class DiscoveryScheduler(threading.Thread):
+    """Periodic reconciliation; sleeps via Event (no busy-wait)."""
+
+    def __init__(
+        self,
+        store: StateStore,
+        interval_seconds: float,
+        *,
+        environ: Mapping[str, str] | None = None,
+        blacklist_path: str | None = None,
+        refresh_callback: Callable[..., Any] | None = None,
+    ) -> None:
+        super().__init__(daemon=True, name="gateway-discovery")
+        self.store = store
+        self.interval_seconds = interval_seconds
+        self.environ = os.environ if environ is None else environ
+        self.blacklist_path = blacklist_path
+        self.refresh_callback = refresh_callback
+        self._stop_event = threading.Event()
+        self._last_summary: dict[str, Any] | None = None
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    def run_once(self) -> dict[str, Any] | None:
+        if self._stop_event.is_set():
+            return None
+        try:
+            self._last_summary = run_discovery(
+                self.store,
+                environ=self.environ,
+                blacklist_path=self.blacklist_path,
+                reason="interval",
+                refresh_callback=self.refresh_callback,
+            )
+            return self._last_summary
+        except Exception:
+            import traceback
+
+            print(
+                "[discovery:interval] run failed:\n" + traceback.format_exc(),
+                flush=True,
+            )
+            return None
+
+    def run(self) -> None:
+        # Sleep between completions (not before the first tick): a slow or
+        # overrunning discovery simply starts late, never twice concurrently.
+        while not self._stop_event.wait(self.interval_seconds):
+            if self._stop_event.is_set():
+                return
+            self.run_once()

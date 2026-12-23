@@ -116,7 +116,13 @@ def _relay_stream(
         provider = captured.header("x-fallback-provider") or None
         write_events(events_from_stream(body, model), handler, provider)
         return
-    send_json(handler, 200, message_from_stream(body, model))
+    provider = captured.header("x-fallback-provider") or None
+    send_json(
+        handler,
+        200,
+        message_from_stream(body, model),
+        headers={"X-Fallback-Provider": provider} if provider else None,
+    )
 
 
 def _relay_json(
@@ -139,7 +145,13 @@ def _relay_json(
         provider = captured.header("x-fallback-provider") or None
         write_events(events_from_message(message), handler, provider)
         return
-    send_json(handler, 200, message)
+    provider = captured.header("x-fallback-provider") or None
+    send_json(
+        handler,
+        200,
+        message,
+        headers={"X-Fallback-Provider": provider} if provider else None,
+    )
 
 
 def decode_chunked(raw: bytes) -> bytes:

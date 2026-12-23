@@ -12,9 +12,10 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from src.gateway.forwarding import relay_headers
-from src.gateway.gateway_stats import provider_family
+from src.gateway.provider_names import provider_family
 from src.gateway.reasoning import ensure_minimum_reasoning_effort
 from src.gateway.signature_capture import GoogleSignatureCapture
+from src.gateway.state_store import StateStore
 from src.gateway.thought_signatures import (
     ThoughtSignatureCache,
     has_assistant_history,
@@ -193,13 +194,20 @@ class ProviderAdapter:
     """
 
     def __init__(
-        self, config: Mapping[str, Any], provider: Provider | None = None
+        self,
+        config: Mapping[str, Any],
+        provider: Provider | None = None,
+        *,
+        store: StateStore | None = None,
+        key: str | None = None,
     ) -> None:
         self.config = dict(config)
         self.provider = (
             provider if provider is not None else Provider.from_config(self.config)
         )
         self.family = self.provider.family
+        self.store = store
+        self.key = key
         # Set by intentional rotation (POST /cooldown) only, never by a
         # failure cooldown: forwarding skips flagged adapters and never
         # revives them as a last resort until another adapter succeeds.
@@ -280,13 +288,31 @@ class ProviderAdapter:
             or DEFAULT_HEADLESS_TIMEOUT_SECONDS
         )
 
+    def _store_key(self) -> str | None:
+        if self.key is not None:
+            return self.key
+        if self.store is not None:
+            self.key = self.store.key_for(self.family, self.model)
+        return self.key
+
     def in_cooldown(self) -> bool:
+        key = self._store_key()
+        if self.store is not None and key is not None:
+            return self.store.in_cooldown(key)
         return self.provider.in_cooldown(self.model)
 
     def mark_cooldown(self, scope: str = "provider") -> None:
+        key = self._store_key()
+        if self.store is not None and key is not None:
+            self.store.cool_down(key, scope, self.provider.cooldown_seconds)
+            return
         self.provider.mark_cooldown(scope, self.model)
 
     def clear_cooldown(self) -> None:
+        key = self._store_key()
+        if self.store is not None and key is not None:
+            self.store.clear_cooldown(key)
+            return
         self.provider.clear_cooldown(self.model)
 
     def _apply_cooldown(
@@ -294,7 +320,7 @@ class ProviderAdapter:
     ) -> str | None:
         scope = cooldown_scope(status, body, headless=headless)
         if scope is not None:
-            self.provider.mark_cooldown(scope, self.model)
+            self.mark_cooldown(scope)
         return scope
 
     def _build_body(

@@ -9,6 +9,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from src.gateway.fallback_server import FallbackServer
+from src.gateway.state_store import StateStore, set_store
 
 
 class UpstreamHandler(BaseHTTPRequestHandler):
@@ -49,6 +50,9 @@ class GatewayTestCase(unittest.TestCase):
     def setUp(self):
         self.servers = []
         self.threads = []
+        # Each test gets a fresh lazily-created in-memory store so state does
+        # not leak between FallbackServer instances built in the same process.
+        set_store(None)
 
     def tearDown(self):
         for server in self.servers:
@@ -71,7 +75,8 @@ class GatewayTestCase(unittest.TestCase):
         return self.start_server(server), server
 
     def start_gateway(self, providers, models=None):
-        server = FallbackServer(("127.0.0.1", 0), providers, models)
+        store = StateStore(":memory:")
+        server = FallbackServer(("127.0.0.1", 0), providers, models, store=store)
         base_url = self.start_server(server)
         return server, base_url
 

@@ -7,24 +7,35 @@ from src.gateway import serve
 
 class ServeTests(unittest.TestCase):
     def test_create_server_uses_environment_settings(self):
+        summary = {
+            "configs": [
+                {"name": "p1", "baseUrl": "http://127.0.0.1:1/v1", "model": "m1"}
+            ],
+            "errors": {},
+            "attempted": ["opencode"],
+            "providers": 1,
+            "models": 1,
+            "added": 1,
+            "removed": 0,
+        }
         with mock.patch.dict(
             os.environ,
             {
                 "PORT": "0",
                 "GATEWAY_HOST": "127.0.0.1",
                 "GATEWAY_MODELS": "auto,extra",
+                "GATEWAY_STATE_DB": ":memory:",
             },
         ):
             with mock.patch(
-                "src.gateway.serve.configured_providers",
-                return_value=[
-                    {"name": "p1", "baseUrl": "http://127.0.0.1:1/v1", "model": "m1"}
-                ],
+                "src.gateway.fallback_server.run_discovery",
+                return_value=summary,
             ):
                 server = serve.create_server()
         try:
             self.assertEqual(server.server_address[0], "127.0.0.1")
             self.assertEqual(server.models, ["auto", "extra"])
+            self.assertIsNotNone(server._discovery_scheduler)
         finally:
             server.server_close()
 

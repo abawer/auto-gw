@@ -47,7 +47,8 @@ class DeployTests(unittest.TestCase):
             calls.append(args)
             if args[2] == "inspect":
                 return subprocess.CompletedProcess(
-                    args, 0 if args[3] == "freebuff-proxy-data" else 1
+                    args,
+                    0 if args[3] in ("freebuff-proxy-data", "gateway-state") else 1,
                 )
             return subprocess.CompletedProcess(args, 0)
 
@@ -58,6 +59,7 @@ class DeployTests(unittest.TestCase):
             calls,
             [
                 ["docker", "volume", "inspect", "freebuff-proxy-data"],
+                ["docker", "volume", "inspect", "gateway-state"],
             ],
         )
 

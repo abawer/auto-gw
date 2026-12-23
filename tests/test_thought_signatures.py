@@ -112,9 +112,7 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
         a short pause leaves no such promotion pending.
         """
         for _ in range(attempts):
-            with gateway_server.providers_lock:
-                providers = gateway_server.providers
-                providers[:] = [adapter] + [p for p in providers if p is not adapter]
+            gateway_server.promote_adapter(adapter)
             time.sleep(0.02)
             if gateway_server.provider_snapshot()[0] is adapter:
                 return True

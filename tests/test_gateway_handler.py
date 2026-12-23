@@ -208,7 +208,7 @@ class GatewayHandlerTests(GatewayTestCase):
         self.assertEqual(json.loads(body)["model"], "second-model")
 
         with server.providers_lock:
-            server.providers.clear()
+            server.store.reconcile([], attempted_families=["opencode", "kilo"])
         status, _, body = self.request(gateway_url, "/candidate")
         self.assertEqual(status, 404)
         self.assertIn(b"No providers configured", body)
@@ -237,7 +237,7 @@ class GatewayHandlerTests(GatewayTestCase):
             ]
         )
         with server.providers_lock:
-            server.providers.clear()
+            server.store.reconcile([], attempted_families=["opencode"])
         status, _, body = self.request(empty_url, "/cooldown", {"scope": "provider"})
         self.assertEqual(status, 400)
         self.assertIn(b"No providers configured", body)
@@ -277,9 +277,11 @@ class GatewayHandlerTests(GatewayTestCase):
             [p.model for p in server.provider_snapshot()],
             ["first-model", "second-model"],
         )
-        self.assertFalse(any(p.intentionally_rotated for p in server.providers))
-        self.assertFalse(any(p.in_cooldown() for p in server.providers))
-        stats = server.stats.snapshot()
+        self.assertFalse(
+            any(p.intentionally_rotated for p in server.provider_snapshot())
+        )
+        self.assertFalse(any(p.in_cooldown() for p in server.provider_snapshot()))
+        stats = server.store.stats_snapshot()
         models = {m["model"]: m for m in stats["proxies"]["opencode"]}
         self.assertEqual(models["first-model"]["rotated"], 0)
 

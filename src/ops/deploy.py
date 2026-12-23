@@ -27,7 +27,7 @@ PROVIDER_API_KEYS = (
     ("FREEBUFF_API_KEY", "Freebuff API key (optional; press Enter to skip)"),
 )
 OPTIONAL_PROVIDER_API_KEYS = {"OPENCODE_API_KEY", "GEMINI_API_KEY", "FREEBUFF_API_KEY"}
-DATA_VOLUMES = ("freebuff-proxy-data",)
+DATA_VOLUMES = ("freebuff-proxy-data", "gateway-state")
 CODEX_CREDENTIAL_FILES = ("auth.json", "config.toml", "models_cache.json")
 # Pinned Codex image: the gateway never wants a startup update check/prompt.
 CODEX_UPDATE_CHECK_KEY = "check_for_update_on_startup"

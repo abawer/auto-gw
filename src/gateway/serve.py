@@ -1,24 +1,34 @@
+from __future__ import annotations
+
 import os
 import sys
 
-from src.gateway.fallback_server import FallbackServer
-from src.ops.config import configured_models, configured_providers
+from src.gateway.fallback_server import FallbackServer, create_server_with_discovery
+from src.gateway.state_store import init_store
+from src.ops.config import configured_models
 
 
 def create_server() -> FallbackServer:
-    environ = os.environ
+    environ = dict(os.environ)
     host = environ.get("GATEWAY_HOST") or environ.get("HOST", "0.0.0.0")
     port = int(environ.get("PORT", "8790"))
     models = configured_models(environ.get("GATEWAY_MODELS"))
-    providers = configured_providers(environ=environ)
-    return FallbackServer((host, port), providers, models)
+    store = init_store(environ.get("GATEWAY_STATE_DB"))
+    server = create_server_with_discovery(
+        (host, port), models, store=store, environ=environ
+    )
+    server.start_discovery_scheduler(environ=environ)
+    return server
 
 
 def main(argv: list[str] | None = None) -> int:
     server = create_server()
     host, port = server.server_address[:2]
     print(f"model fallback gateway listening on {host}:{port}", flush=True)
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
     return 0
 
 

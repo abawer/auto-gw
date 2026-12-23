@@ -89,11 +89,16 @@ def relay_headers(headers: Any) -> dict[str, Any]:
     }
 
 
-def send_json(handler: Any, status: int, value: Any) -> None:
+def send_json(
+    handler: Any, status: int, value: Any, headers: Mapping[str, str] | None = None
+) -> None:
     body = json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     handler.send_response(status)
     handler.send_header("Content-Type", "application/json; charset=utf-8")
     handler.send_header("Content-Length", str(len(body)))
+    if headers:
+        for name, header_value in headers.items():
+            handler.send_header(name, header_value)
     handler.end_headers()
     handler.wfile.write(body)
 
@@ -151,10 +156,12 @@ class _ForwardContext:
             )
             self.skipped_budget_logged = True
 
-    def _record(self, adapter: Any, outcome: str) -> None:
-        stats = getattr(self.server, "stats", None)
-        if stats is not None:
-            getattr(stats, f"record_{outcome}")(adapter.name, adapter.model)
+    def _record(
+        self, adapter: Any, outcome: str, *, latency_ms: float | None = None
+    ) -> None:
+        record = getattr(self.server, "record_outcome", None)
+        if callable(record):
+            record(adapter, outcome, latency_ms=latency_ms)
 
     def _relay_attempt(
         self, index: int, adapter: Any, result: dict[str, Any]
@@ -195,8 +202,9 @@ class _ForwardContext:
         attempt_deadline = self.attempt_deadline(index, adapter)
         if attempt_deadline is None:
             return False
-        self._record(adapter, "attempt")
+        started = time.monotonic()
         result = self._execute(adapter, attempt_deadline)
+        latency_ms = (time.monotonic() - started) * 1000
         if result is None:
             return False
         if result["kind"] == "retry":
@@ -211,7 +219,7 @@ class _ForwardContext:
         if completed is None:
             return False
         if 200 <= result["status"] < 300:
-            self._record(adapter, "success")
+            self._record(adapter, "success", latency_ms=latency_ms)
             if completed:
                 self._promote(adapter, index)
         else:

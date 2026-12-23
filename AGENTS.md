@@ -41,7 +41,8 @@ one model, `auto`; the server owns provider routing and credentials.
 | `src/gateway/tool_call_repair.py`, `src/gateway/tool_arguments.py` | Textual tool-call fence repair; schema-driven tool argument-key repair |
 | `tests/exerciser.py` | Client-surface × provider tool-call coverage (create + edit + shell run; live or `--self-check`) |
 | `src/gateway/reasoning.py` | `reasoning_effort` floor |
-| `src/gateway/gateway_stats.py` | In-memory per-proxy/model counters behind `GET /stats` |
+| `src/gateway/state_store.py` | SQLite-backed provider/model state: membership, counters, response-time stats, cooldowns, rotation; selection and stats queries |
+| `src/gateway/discovery.py` | Startup + interval discovery (`DISCOVERY_INTERVAL_MINUTES`, default 30) and the `Event.wait` scheduler |
 | `src/gateway/gateway_errors.py` | `GatewayRequestError` |
 | `src/ops/management.py`, `src/ops/deploy.py` | `./cli deploy\|check\|logs\|stats\|next\|purge`; provisioning and secrets bootstrap |
 
