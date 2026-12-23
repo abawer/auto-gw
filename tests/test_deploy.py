@@ -335,8 +335,6 @@ class DeployTests(unittest.TestCase):
             )
             env_text = env_path.read_text()
             self.assertIn("GEMINI_API_KEY=existing-gemini-key", env_text)
-            # A Freebuff placeholder is not prompted for; deploy treats it as
-            # unconfigured and omits Freebuff until a real key is set.
             self.assertIn("FREEBUFF_API_KEY=replace-with-freebuff-key", env_text)
             self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
 
@@ -630,47 +628,29 @@ class DeployTests(unittest.TestCase):
                 (config_dir / "gateway.env").read_text(),
             )
 
-    def test_ensure_freebuff_access_skips_missing_placeholder_and_blank_keys(self):
-        for value in (None, "", "replace-with-freebuff-key"):
-            with self.subTest(value=value):
-                with tempfile.TemporaryDirectory() as temporary_directory:
-                    config_dir = Path(temporary_directory)
-                    lines = ["GEMINI_API_KEY=test-gemini-key"]
-                    if value is not None:
-                        lines.append(f"FREEBUFF_API_KEY={value}")
-                    (config_dir / "gateway.env").write_text("\n".join(lines) + "\n")
-                    with (
-                        mock.patch(
-                            "src.ops.deploy.prepare_freebuff_for_key_setup"
-                        ) as prepare,
-                        mock.patch(
-                            "src.ops.deploy.ensure_freebuff_gateway_api_key"
-                        ) as provision,
-                    ):
-                        self.assertIsNone(
-                            src.ops.deploy._ensure_freebuff_access(
-                                Path("/project"), config_dir
-                            )
-                        )
-                    prepare.assert_not_called()
-                    provision.assert_not_called()
+    def test_ensure_freebuff_access_provisions_missing_key(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_dir = Path(temporary_directory)
+            (config_dir / "gateway.env").write_text("GEMINI_API_KEY=test-gemini-key\n")
+            with (
+                mock.patch(
+                    "src.ops.deploy.ensure_freebuff_admin_credentials",
+                    return_value=("admin", "pass"),
+                ) as admin_creds,
+                mock.patch("src.ops.deploy.prepare_freebuff_for_key_setup") as prepare,
+                mock.patch(
+                    "src.ops.deploy.ensure_freebuff_gateway_api_key"
+                ) as provision,
+            ):
+                result = src.ops.deploy._ensure_freebuff_access(
+                    Path("/project"), config_dir
+                )
+            self.assertEqual(result, ("admin", "pass"))
+            admin_creds.assert_called_once_with(config_dir)
+            prepare.assert_called_once_with(Path("/project"))
+            provision.assert_called_once_with(config_dir, "admin", "pass")
 
-    def test_compose_up_omits_freebuff_proxy_without_a_key(self):
-        events = []
-
-        def run(args, **_kwargs):
-            events.append(tuple(args))
-            return subprocess.CompletedProcess(args, 0)
-
-        with mock.patch("src.ops.deploy.subprocess.run", side_effect=run):
-            self.assertEqual(src.ops.deploy._compose_up("/project", None), 0)
-
-        self.assertEqual(len(events), 1)
-        self.assertIn("gateway", events[0])
-        self.assertIn("--no-deps", events[0])
-        self.assertFalse(any("freebuff-proxy" in " ".join(event) for event in events))
-
-    def test_compose_up_refreshes_freebuff_catalog_before_starting_gateway(self):
+    def test_compose_up_starts_freebuff_proxy_and_refreshes_catalog(self):
         events = []
 
         def run(args, **_kwargs):

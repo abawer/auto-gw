@@ -61,9 +61,10 @@ Fallback order (port `8790`):
    tools-only models), after blacklist filtering
 5. Google Gemini native API (when `GEMINI_API_KEY` is configured)
 6. Freebuff free models discovered from the local proxy's `/v1/models` catalog,
-   after blacklist filtering (`:8787`, when `FREEBUFF_API_KEY` is configured;
-   `./cli deploy` triggers the proxy's admin catalog refresh first because the
-   proxy does not auto-probe on startup)
+   after blacklist filtering (`:8787`; `./cli deploy` always starts the proxy,
+   provisions/reuses a gateway API key when none is configured, and triggers
+   the proxy's admin catalog refresh first because the proxy does not
+   auto-probe on startup)
 
 - Provider model lists are discovery-only; there are no `*_MODELS` pin env vars.
 - Blacklist (`/config/blacklist.json`, mounted read-only): `models` entries
@@ -248,7 +249,8 @@ Running bare (`python3 -m src.gateway.serve`) needs the env config and
 - Never commit or print real API keys, passwords, or cookies.
 - OpenCode: `OPENCODE_BASE_URL`, `OPENCODE_COMMAND`, `OPENCODE_API_KEY`.
   Free models are discovered from `OPENCODE_BASE_URL/models`.
-- Freebuff: `FREEBUFF_API_KEY`, `FREEBUFF_BASE_URL` (default
+- Freebuff: `FREEBUFF_API_KEY` (provisioned by `./cli deploy`, never
+  prompted for), `FREEBUFF_BASE_URL` (default
   `http://127.0.0.1:8787/v1`). Free models are discovered from `/v1/models`.
 - Kilo: `KILO_ENABLED`, `KILO_API_KEY` (optional; raises the anonymous rate
   limit). Free models are discovered from the catalog.
@@ -318,8 +320,7 @@ Running bare (`python3 -m src.gateway.serve`) needs the env config and
   (`ruff format`) cannot add or infer types. Tests are exempt
   (`tests/**` per-file ignore). Use `from __future__ import annotations`
   where annotations reference types not yet defined or avoid import cycles.
-- Format only `src/`, `tests/`, and `cli` — not `freebuff/`, `exerciser.sh`,
-  or log files.
+- Format only `src/`, `tests/`, and `cli` — not `freebuff/` or log files.
 - Small single-purpose modules; private helpers prefixed `_`. Pass explicit
   values production callers actually supply (an `environ` mapping, a config
   path, provider dicts) rather than reading globals/env deep in logic.
@@ -349,7 +350,6 @@ Running bare (`python3 -m src.gateway.serve`) needs the env config and
 
 ## Repo hygiene
 
-- Leave untracked local artifacts alone (`exerciser.sh`, `exerciser.log`,
-  `gateway-logs-on-failure-*.log`).
+- Leave untracked local artifacts alone.
 - `.gitignore` already covers `*.env` (except `*.env.example`), `*.db`, and
   `__pycache__/` — don't add real config files to the repo to work around it.

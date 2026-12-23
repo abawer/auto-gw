@@ -754,14 +754,10 @@ def _freebuff_key_is_valid(api_key: str | None) -> bool:
     return True
 
 
-def _ensure_freebuff_access(
-    project_dir: Path, config_dir: Path
-) -> tuple[str, str] | None:
-    freebuff_key = _configured_env_value(config_dir / "gateway.env", "FREEBUFF_API_KEY")
-    if not freebuff_key:
-        return None
+def _ensure_freebuff_access(project_dir: Path, config_dir: Path) -> tuple[str, str]:
     admin_username, admin_password = ensure_freebuff_admin_credentials(config_dir)
     prepare_freebuff_for_key_setup(project_dir)
+    freebuff_key = _configured_env_value(config_dir / "gateway.env", "FREEBUFF_API_KEY")
     if not _freebuff_key_is_valid(freebuff_key):
         ensure_freebuff_gateway_api_key(config_dir, admin_username, admin_password)
     return admin_username, admin_password
@@ -769,30 +765,22 @@ def _ensure_freebuff_access(
 
 def _compose_up(
     project_dir: Path | str,
-    freebuff_admin: tuple[str, str] | None = None,
+    freebuff_admin: tuple[str, str],
 ) -> int:
-    def up(services: tuple[str, ...], build: bool, *, no_deps: bool) -> int:
+    def up(services: tuple[str, ...], build: bool) -> int:
         args = ["docker", "compose", "up", "-d", "--remove-orphans"]
         args.append("--build" if build else "--no-build")
-        if no_deps:
-            args.append("--no-deps")
         args.extend(services)
         return subprocess.run(args, cwd=project_dir, check=False).returncode
-
-    if freebuff_admin is None:
-        # No Freebuff key: do not start or build the proxy, and keep the
-        # gateway from pulling it in as a dependency. The gateway omits
-        # Freebuff from its provider chain when no key is configured.
-        return up(("gateway",), False, no_deps=True)
 
     # Start the proxy first: it never auto-probes its upstream catalog on
     # startup, so the admin refresh must run after the proxy container is
     # recreated and before the gateway discovers models from /v1/models.
-    if up(("freebuff-proxy",), True, no_deps=False):
+    if up(("freebuff-proxy",), True):
         return 1
     _wait_for_freebuff(time.monotonic() + 120)
     refresh_freebuff_catalog(*freebuff_admin)
-    return up(("gateway",), False, no_deps=True)
+    return up(("gateway",), False)
 
 
 def _build_gateway_image(project_dir: Path | str) -> int:
