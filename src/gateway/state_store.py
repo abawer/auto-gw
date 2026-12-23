@@ -13,13 +13,12 @@ from typing import Any
 
 from src.gateway.provider_names import provider_family, utc_now_iso
 
-USER_VERSION = 4
 SUCCESS_PRIOR = 0.5
 SUCCESS_PRIOR_WEIGHT = 5.0
 LATENCY_MIN_SAMPLES = 3
 LATENCY_EMA_ALPHA = 0.3
 
-DEFAULT_STATE_DB_PATH = "/data/gateway.db"
+DEFAULT_STATE_DB_PATH = ":memory:"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS providers (
@@ -33,6 +32,7 @@ CREATE TABLE IF NOT EXISTS providers (
 );
 CREATE TABLE IF NOT EXISTS models (
   key TEXT PRIMARY KEY,
+  provider_key TEXT REFERENCES providers(key) ON DELETE SET NULL,
   name TEXT NOT NULL,
   position INTEGER NOT NULL DEFAULT 0,
   cooldown_until REAL NOT NULL DEFAULT 0,
@@ -49,21 +49,15 @@ CREATE TABLE IF NOT EXISTS models (
   label TEXT,
   config TEXT
 );
-CREATE TABLE IF NOT EXISTS providers_to_models (
-  provider_key TEXT NOT NULL REFERENCES providers(key) ON DELETE CASCADE,
-  model_key TEXT NOT NULL REFERENCES models(key) ON DELETE CASCADE,
-  PRIMARY KEY (provider_key, model_key)
-);
+CREATE INDEX IF NOT EXISTS idx_models_provider ON models(provider_key);
 CREATE INDEX IF NOT EXISTS idx_models_position ON models(position);
 CREATE INDEX IF NOT EXISTS idx_models_name ON models(name);
-CREATE INDEX IF NOT EXISTS idx_ptm_model ON providers_to_models(model_key, provider_key);
-CREATE INDEX IF NOT EXISTS idx_ptm_position ON providers_to_models(provider_key, model_key);
 CREATE INDEX IF NOT EXISTS idx_providers_filter
   ON providers(active, cooldown_until, intentionally_rotated);
 """
 
-# Membership is authoritative in providers_to_models; models carries no
-# provider back-key. The mapping is the join key for selection and stats.
+# Membership lives on models.provider_key (NULL means unassigned). The
+# indexed FK is the single join key for selection and stats.
 _MODEL_SELECT = """
 SELECT m.key, m.name, m.label, m.position, m.cooldown_until, m.intentionally_rotated,
        m.attempts, m.successes, m.failures, m.rotated,
@@ -74,8 +68,7 @@ SELECT m.key, m.name, m.label, m.position, m.cooldown_until, m.intentionally_rot
        p.intentionally_rotated AS provider_intentionally_rotated,
        p.last_discovery_at, p.last_discovery_error
 FROM models AS m
-JOIN providers_to_models AS ptm ON ptm.model_key = m.key
-JOIN providers AS p ON p.key = ptm.provider_key
+JOIN providers AS p ON p.key = m.provider_key
 """
 
 # Smoothed success ratio (prior 0.5, weight 5) -> latency EMA with min samples
@@ -121,9 +114,8 @@ class StateStore:
     """Single SQLite accessor for provider/model identity, state, and stats.
 
     One connection guarded by one re-entrant lock; writes use explicit
-    ``BEGIN IMMEDIATE`` transactions. ``providers_to_models`` is the only
-    membership source (no provider back-key on ``models``); credentials and
-    prompts never live in this database.
+    ``BEGIN IMMEDIATE`` transactions. Membership is an indexed FK on
+    ``models.provider_key``; credentials and prompts never live in this DB.
     """
 
     def __init__(
@@ -148,43 +140,8 @@ class StateStore:
             self._conn.execute("PRAGMA foreign_keys = ON")
             self._conn.execute("PRAGMA journal_mode = WAL")
             self._conn.execute("PRAGMA synchronous = NORMAL")
-            self._migrate()
-
-    def _migrate(self) -> None:
-        version = self._conn.execute("PRAGMA user_version").fetchone()[0]
-        if version > USER_VERSION:
-            raise RuntimeError(
-                f"Gateway database version {version} is newer than supported "
-                f"version {USER_VERSION}"
-            )
-        if version == 0:
+            # State is rebuilt by discovery on every run; no schema migrations.
             self._conn.executescript(_SCHEMA)
-            self._conn.execute(f"PRAGMA user_version = {USER_VERSION}")
-            return
-        # v1 stored membership on models.provider_key and had no per-model
-        # config; v2 introduced providers_to_models; v3 persisted non-secret
-        # adapter configs for last-known-good rebuilds. Upgrade in place.
-        columns = {
-            row["name"]
-            for row in self._conn.execute("PRAGMA table_info(models)").fetchall()
-        }
-        if version < 2:
-            self._conn.execute(
-                "CREATE TABLE IF NOT EXISTS providers_to_models ("
-                "provider_key TEXT NOT NULL REFERENCES providers(key) ON DELETE CASCADE,"
-                "model_key TEXT NOT NULL REFERENCES models(key) ON DELETE CASCADE,"
-                "PRIMARY KEY (provider_key, model_key))"
-            )
-            if "provider_key" in columns:
-                self._conn.execute(
-                    "INSERT OR IGNORE INTO providers_to_models (provider_key, model_key) "
-                    "SELECT provider_key, key FROM models"
-                )
-        if version < 3:
-            self._conn.execute("ALTER TABLE models ADD COLUMN config TEXT")
-        if version < 4:
-            self._conn.execute("ALTER TABLE models ADD COLUMN label TEXT")
-        self._conn.execute(f"PRAGMA user_version = {USER_VERSION}")
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
@@ -226,9 +183,8 @@ class StateStore:
         with self._lock:
             row = self._conn.execute(
                 """
-                SELECT m.key FROM models AS m
-                JOIN providers_to_models AS ptm ON ptm.model_key = m.key
-                WHERE ptm.provider_key = ? AND m.name = ?
+                SELECT key FROM models
+                WHERE provider_key = ? AND name = ?
                 """,
                 (provider_key, name),
             ).fetchone()
@@ -243,11 +199,11 @@ class StateStore:
     ) -> dict[str, Any]:
         """Reconcile a discovery run into the DB without losing model state.
 
-        Membership is updated per provider through ``providers_to_models``:
-        new models are inserted (with a fresh key), disappeared mappings are
-        deleted (model rows stay for stats), and surviving keys/stats/cooldowns
-        are untouched. A family in ``errors`` is left untouched (last-known
-        good) and only its discovery error is recorded.
+        Membership is updated per provider via ``models.provider_key``: new
+        models are inserted (with a fresh key), models that disappeared from a
+        provider become unassigned (rows stay for stats), and surviving
+        keys/stats/cooldowns are untouched. A family in ``errors`` is left
+        untouched (last-known good) and only its discovery error is recorded.
         """
         configs = list(configs)
         errors = dict(errors or {})
@@ -266,9 +222,9 @@ class StateStore:
         now_iso = self._iso()
         with self._transaction() as conn:
             before_members = {
-                (r["provider_key"], r["model_key"])
+                (r["provider_key"], r["key"])
                 for r in conn.execute(
-                    "SELECT provider_key, model_key FROM providers_to_models"
+                    "SELECT provider_key, key FROM models WHERE provider_key IS NOT NULL"
                 )
             }
             next_position = conn.execute(
@@ -291,7 +247,7 @@ class StateStore:
                         (now_iso, family),
                     )
                     conn.execute(
-                        "DELETE FROM providers_to_models WHERE provider_key = ?",
+                        "UPDATE models SET provider_key = NULL WHERE provider_key = ?",
                         (family,),
                     )
                     continue
@@ -310,11 +266,7 @@ class StateStore:
                 existing = {
                     r["name"]: r["key"]
                     for r in conn.execute(
-                        """
-                        SELECT m.name, m.key FROM models AS m
-                        JOIN providers_to_models AS ptm ON ptm.model_key = m.key
-                        WHERE ptm.provider_key = ?
-                        """,
+                        "SELECT name, key FROM models WHERE provider_key = ?",
                         (family,),
                     )
                 }
@@ -325,55 +277,48 @@ class StateStore:
                     key = existing.pop(name, None)
                     if key is None:
                         key = conn.execute(
-                            """
-                            SELECT m.key FROM models AS m
-                            WHERE m.name = ?
-                              AND NOT EXISTS (
-                                SELECT 1 FROM providers_to_models AS ptm
-                                WHERE ptm.model_key = m.key
-                              )
-                            LIMIT 1
-                            """,
+                            "SELECT key FROM models WHERE name = ? "
+                            "AND provider_key IS NULL LIMIT 1",
                             (name,),
                         ).fetchone()
                         key = key["key"] if key is not None else uuid.uuid4().hex
                         conn.execute(
                             """
                             INSERT INTO models
-                              (key, name, label, position, attempts, successes, failures)
-                            VALUES (?, ?, ?, ?, 0, 0, 0)
+                              (key, provider_key, name, label, position,
+                               attempts, successes, failures)
+                            VALUES (?, ?, ?, ?, ?, 0, 0, 0)
                             """,
-                            (key, name, str(config.get("name") or ""), next_position),
+                            (
+                                key,
+                                family,
+                                name,
+                                str(config.get("name") or ""),
+                                next_position,
+                            ),
                         )
                         next_position += 1
                     conn.execute(
-                        """
-                        INSERT INTO providers_to_models (provider_key, model_key)
-                        VALUES (?, ?)
-                        ON CONFLICT(provider_key, model_key) DO NOTHING
-                        """,
-                        (family, key),
-                    )
-                    conn.execute(
-                        "UPDATE models SET config = ?, label = ? WHERE key = ?",
+                        "UPDATE models SET provider_key = ?, config = ?, label = ? "
+                        "WHERE key = ?",
                         (
+                            family,
                             json.dumps(_persisted_config(config)),
                             str(config.get("name") or ""),
                             key,
                         ),
                     )
-                # Models that vanished from this provider leave membership;
-                # their rows (and stats) remain, unassigned.
+                # Models that vanished from this provider stay as unassigned
+                # rows, keeping their stats.
                 if existing:
                     conn.executemany(
-                        "DELETE FROM providers_to_models WHERE provider_key = ? "
-                        "AND model_key = ?",
-                        [(family, key) for key in existing.values()],
+                        "UPDATE models SET provider_key = NULL WHERE key = ?",
+                        [(key,) for key in existing.values()],
                     )
             after_members = {
-                (r["provider_key"], r["model_key"])
+                (r["provider_key"], r["key"])
                 for r in conn.execute(
-                    "SELECT provider_key, model_key FROM providers_to_models"
+                    "SELECT provider_key, key FROM models WHERE provider_key IS NOT NULL"
                 )
             }
         return {
@@ -391,8 +336,7 @@ class StateStore:
                 """
                 SELECT m.key, m.name, m.config, p.key AS provider_key
                 FROM models AS m
-                JOIN providers_to_models AS ptm ON ptm.model_key = m.key
-                JOIN providers AS p ON p.key = ptm.provider_key
+                JOIN providers AS p ON p.key = m.provider_key
                 WHERE p.active = 1 AND m.config IS NOT NULL
                 ORDER BY p.position, m.position
                 """
@@ -416,13 +360,12 @@ class StateStore:
 
     def deactivate_all(self) -> None:
         with self._transaction() as conn:
-            conn.execute("DELETE FROM providers_to_models")
+            conn.execute("UPDATE models SET provider_key = NULL")
             conn.execute("UPDATE providers SET active = 0")
 
     def _provider_key(self, conn: sqlite3.Connection, key: str) -> str | None:
         row = conn.execute(
-            "SELECT provider_key FROM providers_to_models WHERE model_key = ?",
-            (key,),
+            "SELECT provider_key FROM models WHERE key = ?", (key,)
         ).fetchone()
         return row["provider_key"] if row is not None else None
 
@@ -521,7 +464,8 @@ class StateStore:
             membership = [
                 dict(row)
                 for row in self._conn.execute(
-                    "SELECT provider_key, model_key FROM providers_to_models"
+                    "SELECT provider_key, key AS model_key FROM models "
+                    "WHERE provider_key IS NOT NULL"
                 )
             ]
         return providers, models, membership
@@ -727,8 +671,7 @@ class StateStore:
                 SELECT m.cooldown_until AS model_until,
                        p.cooldown_until AS provider_until
                 FROM models AS m
-                JOIN providers_to_models AS ptm ON ptm.model_key = m.key
-                JOIN providers AS p ON p.key = ptm.provider_key
+                JOIN providers AS p ON p.key = m.provider_key
                 WHERE m.key = ?
                 """,
                 (key,),
@@ -823,10 +766,10 @@ class StateStore:
                 (r["provider_key"], r["key"])
                 for r in conn.execute(
                     """
-                    SELECT ptm.provider_key, m.key
-                    FROM models AS m
-                    JOIN providers_to_models AS ptm ON ptm.model_key = m.key
-                    ORDER BY m.position
+                    SELECT provider_key, key
+                    FROM models
+                    WHERE provider_key IS NOT NULL
+                    ORDER BY position
                     """
                 )
             ]
@@ -845,11 +788,10 @@ class StateStore:
                 dict(r)
                 for r in conn.execute(
                     """
-                    SELECT m.key, m.intentionally_rotated,
+                    SELECT m.key, m.provider_key, m.intentionally_rotated,
                            p.intentionally_rotated AS provider_intentionally_rotated
                     FROM models AS m
-                    JOIN providers_to_models AS ptm ON ptm.model_key = m.key
-                    JOIN providers AS p ON p.key = ptm.provider_key
+                    JOIN providers AS p ON p.key = m.provider_key
                     ORDER BY m.position
                     """
                 )
@@ -866,9 +808,7 @@ class StateStore:
             if target is not None:
                 active.remove(target)
                 active.append(target)
-            ordered = [
-                (self._provider_key(conn, r["key"]), r["key"]) for r in active + flagged
-            ]
+            ordered = [(r["provider_key"], r["key"]) for r in active + flagged]
             self._reorder(conn, ordered)
         return True
 
@@ -900,7 +840,7 @@ class StateStore:
         Manual rotation overrides transient cooldowns but never revives a
         previously rotated-away model. Demoted candidates are moved to the back
         and flagged; the successor is promoted to front immediately. Ordering
-        follows the durable queue (position), not success ranking.
+        follows the current queue (position), not success ranking.
         """
         with self._transaction() as conn:
             rows = self._queue_rows(conn, include_cooling=True, include_flagged=True)

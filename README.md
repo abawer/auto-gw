@@ -142,9 +142,9 @@ the resolved provider and upstream model in a few places:
 - `GET /stats` (and `./cli stats`) returns counters (`total`, `succeeded`,
   `failed`) plus `last_used_at` / `last_success_at` / `last_failure_at`,
   `latency_ema_ms` and `latency_samples` (response time is recorded for
-  successful requests only), `rotated` counters, and the durable queue
-  ordering. Stats are persisted in SQLite (see [Gateway state](#gateway-state)
-  and survive restarts.
+  successful requests only), `rotated` counters, and the current queue
+  ordering. Stats live in an in-memory SQLite database (see
+  [Gateway state](#gateway-state)) and reset when the gateway restarts.
 - `GET /candidate` returns the current front provider/model
   (`{"name", "provider", "model"}`) without rotating the queue; `404` when no
   providers are configured.
@@ -152,10 +152,12 @@ the resolved provider and upstream model in a few places:
 ## Gateway state
 
 Provider/model identity, counters, response times, cooldowns, and rotation
-flags live in a SQLite database (`src/gateway/state_store.py`, stdlib only).
-The database is created on demand; in Compose it lives on the external
-`gateway-state` volume, mounted at `/data` with
-`GATEWAY_STATE_DB=/data/gateway.db`.
+flags live in an in-memory SQLite database (`src/gateway/state_store.py`,
+stdlib only). Compose sets `GATEWAY_STATE_DB=:memory:`, so every gateway start
+begins fresh: discovery populates providers and models at startup and refreshes
+them periodically, while counters, cooldowns and rotations last only for that
+process. `GATEWAY_STATE_DB` can point at a file path if persistent state is
+explicitly wanted.
 
 Discovery is discovery-only (no `*_MODELS` env vars; `blacklist.json` is the
 only model filter) and runs:
@@ -344,9 +346,9 @@ value when Freebuff starts. Deploy also creates the protected config
 directory (`~/.config/model-fallback-gateway`, mode `0700`) and copies in
 any missing example configs (`gateway.env`, `freebuff.env`,
 `blacklist.json`); existing configuration files are preserved and client
-configuration examples are not copied or modified. Deploy creates missing
-persistent Docker volumes while keeping them external to Compose so
-`docker compose down -v` cannot remove their data.
+configuration examples are not copied or modified. Deploy creates the missing persistent Freebuff data volume while keeping it
+external to Compose so `docker compose down -v` cannot remove its data. The
+gateway needs no state volume.
 
 Deploy runs on the client and talks to the Docker engine selected by
 `DOCKER_HOST` (for example `ssh://user@host`). Compose reads `gateway.env` and
@@ -385,8 +387,8 @@ deploy-managed `codex-home/config.toml` by `./cli deploy`, so a running
 container never drifts off the image it was built from.
 MCP-bridge paths.
 
-`next` (`POST /cooldown`) durably rotates: the successor is promoted to front
-immediately and the model demoted by that call is flagged rotated-away, so
+`next` (`POST /cooldown`) rotates for the lifetime of the gateway process:
+the successor is promoted to front immediately and the model demoted by that call is flagged rotated-away, so
 following requests use the successor and repeated `next` calls walk the list
 without an intervening request. The demoted candidate is moved to the back of
 the queue, so rotation keeps moving forward instead of bouncing back once a

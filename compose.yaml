@@ -13,15 +13,12 @@ services:
     environment:
       CODEX_HOME: /root/codex-home
       PI_CODING_AGENT_DIR: /root/freepi-agent
-      GATEWAY_STATE_DB: /data/gateway.db
+      GATEWAY_STATE_DB: ":memory:"
     volumes:
       - type: bind
         source: ${HOME}/.config/model-fallback-gateway/blacklist.json
         target: /config/blacklist.json
         read_only: true
-      # Persistent gateway state (SQLite). Declared external so deploy can
-      # pre-create it and it survives `docker compose down`.
-      - gateway-state:/data
       # Deploy-managed Codex home (populated from the workstation sign-in by
       # `./cli deploy`). Mounted away from /root/.codex so it does not hide the
       # Codex CLI's own install; CODEX_HOME points the CLI/gateway at it.
@@ -70,7 +67,4 @@ services:
 volumes:
   freebuff-proxy-data:
     name: freebuff-proxy-data
-    external: true
-  gateway-state:
-    name: gateway-state
     external: true

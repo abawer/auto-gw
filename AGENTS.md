@@ -41,7 +41,7 @@ one model, `auto`; the server owns provider routing and credentials.
 | `src/gateway/tool_call_repair.py`, `src/gateway/tool_arguments.py` | Textual tool-call fence repair; schema-driven tool argument-key repair |
 | `tests/exerciser.py` | Client-surface × provider tool-call coverage (create + edit + shell run; live or `--self-check`) |
 | `src/gateway/reasoning.py` | `reasoning_effort` floor |
-| `src/gateway/state_store.py` | SQLite-backed provider/model state: membership, counters, response-time stats, cooldowns, rotation; selection and stats queries |
+| `src/gateway/state_store.py` | In-memory SQLite provider/model state (2 tables, membership on `models.provider_key`): counters, response-time stats, cooldowns, rotation; selection and stats queries |
 | `src/gateway/discovery.py` | Startup + interval discovery (`DISCOVERY_INTERVAL_MINUTES`, default 30) and the `Event.wait` scheduler |
 | `src/gateway/gateway_errors.py` | `GatewayRequestError` |
 | `src/ops/management.py`, `src/ops/deploy.py` | `./cli deploy\|check\|logs\|stats\|next\|purge`; provisioning and secrets bootstrap |
@@ -81,7 +81,11 @@ Fallback order (port `8790`):
   sibling model can remediate them (free-pi CLI 503s are model-scoped too).
   Other headless 5xx cool the provider family; HTTP 5xx without quota signals
   get no cooldown.
-- `./cli next` (`POST /cooldown`, default scope `model`) durably rotates:
+- State is per-process: `GATEWAY_STATE_DB=:memory:` in Compose, rebuilt by
+  discovery at startup and every interval; counters, cooldowns and rotations
+  reset on restart. A file path can be set explicitly to opt into persistence.
+- `./cli next` (`POST /cooldown`, default scope `model`) rotates for the life
+  of the process:
   the successor is promoted to front immediately and the candidate demoted
   by that call is flagged `intentionally_rotated` — skipped until the next
   rotation or another candidate succeeds. The demoted candidate is moved to
@@ -92,6 +96,7 @@ Fallback order (port `8790`):
   again, so fallback can still reach it. Skipped candidates stay behind the
   active ones. Transient failure cooldowns do not block `next`: it walks the
   queue order. Repeated `next` walks the list; no successor means no-op.
+  A restart rebuilds the queue from discovery and clears the rotation.
 - Headless prompts travel on the CLI's **stdin**, never in argv
   (`src/headless/prompt.py`). Linux caps a single argv element at
   `MAX_ARG_STRLEN` (128 KiB), and a tool-using history passes that as soon as
@@ -290,8 +295,9 @@ Running bare (`python3 -m src.gateway.serve`) needs the env config and
 - The gateway image installs the OpenCode, Codex, free-pi, and Pi CLIs and
   bind-mounts `blacklist.json` (read-only), `codex-home`, and `freepi-agent`;
   `CODEX_HOME=/root/codex-home` and `PI_CODING_AGENT_DIR=/root/freepi-agent`.
-- Volumes are declared `external: true` on purpose so
-  `docker compose down -v` cannot destroy data. Don't remove that.
+- The Freebuff data volume is declared `external: true` on purpose so
+  `docker compose down -v` cannot destroy data. Don't remove that. The gateway
+  has no state volume.
 - The gateway image (`Dockerfile`) copies only `src/`; dev dependencies
   (`requirements-dev.txt`) never enter the image.
 - Bind-mount paths (`${HOME}/.config/...`) resolve on the Docker daemon

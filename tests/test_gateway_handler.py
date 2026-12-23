@@ -142,8 +142,8 @@ class GatewayHandlerTests(GatewayTestCase):
         cooldown_info = json.loads(body)
         self.assertEqual(cooldown_info["cooled_down"]["model"], "first-model")
         self.assertEqual(cooldown_info["next"]["model"], "second-model")
-        # Rotation is durable and immediate: the successor is front before
-        # any request succeeds, and the demoted model is flagged.
+        # Rotation is immediate: the successor is front before any request
+        # succeeds, and the demoted model is flagged.
         snapshot = server.provider_snapshot()
         self.assertEqual([p.model for p in snapshot], ["second-model", "first-model"])
         self.assertTrue(snapshot[1].intentionally_rotated)
