@@ -76,6 +76,11 @@ Fallback order (port `8790`):
   error the gateway itself rotates: the failing candidate is demoted to the
   back of the queue and the first 2xx responder is promoted to front (by
   identity, not snapshot index).
+- Failure cooldown scope: quota/rate-limit/auth failures cool the whole
+  provider family; 400/404/409/422 and 503 cool only the failing model, so a
+  sibling model can remediate them (free-pi CLI 503s are model-scoped too).
+  Other headless 5xx cool the provider family; HTTP 5xx without quota signals
+  get no cooldown.
 - `./cli next` (`POST /cooldown`, default scope `model`) durably rotates:
   the successor is promoted to front immediately and the candidate demoted
   by that call is flagged `intentionally_rotated` — skipped until the next

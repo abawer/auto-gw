@@ -58,8 +58,9 @@ def cooldown_scope(status: int, body: Any = b"", headless: bool = False) -> str 
 
     Quota/rate-limit/auth failures are scoped to the whole provider family:
     on free tiers one model hitting 429 means its siblings will too.
-    Model-missing/bad-model/conflict/unprocessable failures stay scoped to that
-    single model.
+    Model-missing/bad-model/conflict/unprocessable and 503 service-unavailable
+    failures stay scoped to that single model: on free-pi a 503 is remediated
+    by switching to a sibling model, so siblings must stay usable.
     """
     if isinstance(body, (bytes, bytearray)):
         text = body.decode("utf-8", errors="replace").lower()
@@ -69,7 +70,7 @@ def cooldown_scope(status: int, body: Any = b"", headless: bool = False) -> str 
         return "provider"
     if status in (401, 402, 403):
         return "provider"
-    if status in (400, 404, 409, 422):
+    if status in (400, 404, 409, 422, 503):
         return "model"
     if headless and status >= 500:
         return "provider"
@@ -396,8 +397,9 @@ class ProviderAdapter:
             if not self.retry_on_network_error:
                 raise
             return _retry_response(self.name, 502, network_error=True)
-        # Transient network/5xx HTTP failures intentionally get no cooldown:
-        # cooldown_scope() returns None for them outside quota/auth signals.
+        # Transient network/5xx HTTP failures other than 503 intentionally get
+        # no cooldown: cooldown_scope() returns None for them outside
+        # quota/auth signals.
         print(f"[fallback] {self.name} returned HTTP {upstream.status}", flush=True)
         if upstream.status in self.retry_statuses:
             return self._retry_result(upstream)

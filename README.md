@@ -403,6 +403,11 @@ instead of skipping to whatever sits behind it. `--scope model`
 the whole provider family. Rotation is a no-op when no other candidate is
 available.
 
+Failure cooldowns are separate: quota/rate-limit/auth errors cool the whole
+provider family, while 400/404/409/422 and 503 (including 503s from the
+free-pi CLI) cool only the failing model, so a sibling model can serve the
+next request.
+
 The gateway mounts the blacklist read-only.
 
 ## How the MCP tool bridge works

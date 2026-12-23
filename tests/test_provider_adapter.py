@@ -457,7 +457,9 @@ class ProviderAdapterTests(unittest.TestCase):
         self.assertEqual(cooldown_scope(422), "model")
         self.assertEqual(cooldown_scope(422, b"unprocessable entity"), "model")
         self.assertIsNone(cooldown_scope(502))
-        self.assertIsNone(cooldown_scope(503))
+        self.assertEqual(cooldown_scope(503), "model")
+        self.assertEqual(cooldown_scope(503, headless=True), "model")
+        self.assertEqual(cooldown_scope(503, b'{"error":"quota exceeded"}'), "provider")
         self.assertEqual(cooldown_scope(502, headless=True), "provider")
 
     def test_sibling_models_share_provider_cooldown_but_not_model_cooldown(self):

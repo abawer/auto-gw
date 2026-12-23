@@ -42,6 +42,8 @@ def classify_headless_error(message: str | None) -> int:
         return 429
     if "unauthorized" in msg or "forbidden" in msg or "401" in msg or "403" in msg:
         return 401
+    if "503" in msg or "service unavailable" in msg:
+        return 503
     if (
         "not found" in msg
         or "unavailable" in msg

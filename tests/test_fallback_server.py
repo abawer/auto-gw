@@ -199,6 +199,57 @@ class FallbackServerTests(GatewayTestCase):
         self.assertTrue(candidates["kilo-m1"].in_cooldown())
         self.assertFalse(candidates["kilo-m2"].in_cooldown())
 
+    def test_http_503_cools_down_only_that_model_sibling_still_tried(self):
+        seen_models = []
+
+        def kilo_respond(payload):
+            seen_models.append(payload.get("model"))
+            if payload.get("model") == "m1":
+                return {"status": 503, "body": b'{"error":"upstream 503"}'}
+            return {"status": 200, "body": b'{"ok":"sibling"}'}
+
+        kilo_url, _ = self.start_upstream(kilo_respond)
+        backup_url, backup = self.start_upstream(
+            lambda payload: {"status": 200, "body": b'{"ok":"backup"}'}
+        )
+        server, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "kilo-m1",
+                    "providerFamily": "kilo",
+                    "providerCooldownSeconds": 60,
+                    "baseUrl": kilo_url + "/v1",
+                    "model": "m1",
+                    "retryStatuses": [503],
+                },
+                {
+                    "name": "kilo-m2",
+                    "providerFamily": "kilo",
+                    "providerCooldownSeconds": 60,
+                    "baseUrl": kilo_url + "/v1",
+                    "model": "m2",
+                    "retryStatuses": [503],
+                },
+                {
+                    "name": "backup",
+                    "baseUrl": backup_url + "/v1",
+                    "model": "backup-model",
+                },
+            ]
+        )
+        status, headers, _ = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("X-Fallback-Provider"), "kilo-m2")
+        self.assertEqual(seen_models, ["m1", "m2"])
+        self.assertEqual(len(backup.calls), 0)
+        candidates = {c.name: c for c in server.provider_snapshot()}
+        self.assertTrue(candidates["kilo-m1"].in_cooldown())
+        self.assertFalse(candidates["kilo-m2"].in_cooldown())
+
     def _freebuff_fallthrough(self, status):
         freebuff_url, freebuff = self.start_upstream(
             lambda payload: {"status": status, "body": b""}

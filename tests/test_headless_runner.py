@@ -50,6 +50,8 @@ class HeadlessRunnerTests(unittest.TestCase):
             ("Free usage limit reached", 429),
             ("Unauthorized", 401),
             ("model is unavailable", 404),
+            ("upstream returned 503", 503),
+            ("service unavailable", 503),
             ("something exploded", 502),
         )
         for message, expected in cases:
