@@ -18,15 +18,18 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 PLACEHOLDER_PREFIX = "replace-with-"
+# Freebuff is optional and fully managed by deploy: a configured key is
+# validated against the local proxy and repaired when invalid; when unset the
+# provider is omitted. It is deliberately not prompted for so a deploy never
+# blocks on a Freebuff credential the user may not have.
 PROVIDER_API_KEYS = (
     (
         "OPENCODE_API_KEY",
         "OpenCode API key (optional; press Enter for free-tier headless mode)",
     ),
     ("GEMINI_API_KEY", "Gemini API key (optional; press Enter to skip)"),
-    ("FREEBUFF_API_KEY", "Freebuff API key (optional; press Enter to skip)"),
 )
-OPTIONAL_PROVIDER_API_KEYS = {"OPENCODE_API_KEY", "GEMINI_API_KEY", "FREEBUFF_API_KEY"}
+OPTIONAL_PROVIDER_API_KEYS = {"OPENCODE_API_KEY", "GEMINI_API_KEY"}
 DATA_VOLUMES = ("freebuff-proxy-data",)
 CODEX_CREDENTIAL_FILES = ("auth.json", "config.toml", "models_cache.json")
 # Pinned Codex image: the gateway never wants a startup update check/prompt.
@@ -768,21 +771,28 @@ def _compose_up(
     project_dir: Path | str,
     freebuff_admin: tuple[str, str] | None = None,
 ) -> int:
-    def up(services: tuple[str, ...], build: bool) -> int:
+    def up(services: tuple[str, ...], build: bool, *, no_deps: bool) -> int:
         args = ["docker", "compose", "up", "-d", "--remove-orphans"]
         args.append("--build" if build else "--no-build")
+        if no_deps:
+            args.append("--no-deps")
         args.extend(services)
         return subprocess.run(args, cwd=project_dir, check=False).returncode
+
+    if freebuff_admin is None:
+        # No Freebuff key: do not start or build the proxy, and keep the
+        # gateway from pulling it in as a dependency. The gateway omits
+        # Freebuff from its provider chain when no key is configured.
+        return up(("gateway",), False, no_deps=True)
 
     # Start the proxy first: it never auto-probes its upstream catalog on
     # startup, so the admin refresh must run after the proxy container is
     # recreated and before the gateway discovers models from /v1/models.
-    if up(("freebuff-proxy",), True):
+    if up(("freebuff-proxy",), True, no_deps=False):
         return 1
-    if freebuff_admin:
-        _wait_for_freebuff(time.monotonic() + 120)
-        refresh_freebuff_catalog(*freebuff_admin)
-    return up(("gateway",), False)
+    _wait_for_freebuff(time.monotonic() + 120)
+    refresh_freebuff_catalog(*freebuff_admin)
+    return up(("gateway",), False, no_deps=True)
 
 
 def _build_gateway_image(project_dir: Path | str) -> int:

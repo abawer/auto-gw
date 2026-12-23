@@ -81,8 +81,10 @@ Anthropic-compatible `POST /v1/messages` (plus `/v1/messages/count_tokens`) on
 5. Google Gemini native API.
 6. Freebuff free models discovered from the local proxy's `/v1/models` catalog
    (`FREEBUFF_BASE_URL`, default `http://127.0.0.1:8787/v1`), after blacklist
-   filtering. `./cli deploy` triggers the proxy's admin catalog refresh so the
-   catalog is ready when the gateway starts.
+   filtering. This provider is opt-in: set `FREEBUFF_API_KEY` to enable it.
+   `./cli deploy` starts the proxy and triggers its admin catalog refresh when
+   a Freebuff key is configured, so the catalog is ready when the gateway
+   starts; without a key it omits Freebuff and skips the proxy.
 
 Requests that carry client `tools` work on the headless providers (OpenCode
 CLI, Codex CLI, and free-pi `pi`) through a stdio MCP bridge. The gateway
@@ -334,13 +336,19 @@ confirmation before replacing it; answer `N` to abort. The CLI calls
 `src.deploy.main()` for the actual deploy flow.
 
 On first run, deploy creates missing protected configuration files from the
-checked-in examples. It prompts for provider API keys (OpenCode/Gemini/Freebuff;
-press Enter to skip any key). Existing provider keys are kept on subsequent
-runs. Gemini keys are validated against Google when provided; if a key is
-rejected, deploy prompts again. If a Freebuff key is configured but missing or
-invalid, deploy persists a random admin password in the protected `freebuff.env`,
+checked-in examples. It prompts for optional OpenCode/Gemini API keys (press
+Enter to skip either); Freebuff is never prompted for. Existing provider keys
+are kept on subsequent runs. Gemini keys are validated against Google when
+provided; if a key is rejected, deploy prompts again. Freebuff is opt-in: add
+`FREEBUFF_API_KEY` (a Freebuff gateway API key) to enable it. To enable,
+change, or remove it, edit `FREEBUFF_API_KEY` in `gateway.env` and redeploy; an
+invalid value is replaced with a freshly provisioned gateway key. If a Freebuff
+key is configured but invalid, deploy persists a random admin password in the
+protected `freebuff.env`,
 starts Freebuff, logs in as the configured admin, and creates a dedicated
-regular user for the gateway. Its API key is stored in `gateway.env`; neither
+regular user for the gateway, replacing the rejected key in `gateway.env`;
+with no key configured, deploy skips Freebuff entirely and the gateway omits
+it from its provider chain. Its API key is stored in `gateway.env`; neither
 password nor API key is printed. The admin password is rotated to the persisted
 value when Freebuff starts. Deploy also creates the protected config
 directory (`~/.config/model-fallback-gateway`, mode `0700`) and copies in

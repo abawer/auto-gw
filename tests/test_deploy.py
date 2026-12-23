@@ -305,7 +305,7 @@ class DeployTests(unittest.TestCase):
                 (config_dir / "gateway.env").read_text(),
             )
 
-    def test_prompts_for_missing_provider_api_keys_and_preserves_existing_values(self):
+    def test_prompts_for_opencode_and_gemini_but_not_freebuff(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             config_dir = Path(temporary_directory)
             env_path = config_dir / "gateway.env"
@@ -318,7 +318,7 @@ class DeployTests(unittest.TestCase):
 
             def prompt(message):
                 prompted.append(message)
-                return "new-freebuff-key"
+                return "new-opencode-key"
 
             with mock.patch("src.ops.deploy.getpass.getpass", side_effect=prompt):
                 with mock.patch(
@@ -331,11 +331,13 @@ class DeployTests(unittest.TestCase):
                 prompted,
                 [
                     "OpenCode API key (optional; press Enter for free-tier headless mode) (OPENCODE_API_KEY): ",
-                    "Freebuff API key (optional; press Enter to skip) (FREEBUFF_API_KEY): ",
                 ],
             )
-            self.assertIn("GEMINI_API_KEY=existing-gemini-key", env_path.read_text())
-            self.assertIn("FREEBUFF_API_KEY=new-freebuff-key", env_path.read_text())
+            env_text = env_path.read_text()
+            self.assertIn("GEMINI_API_KEY=existing-gemini-key", env_text)
+            # A Freebuff placeholder is not prompted for; deploy treats it as
+            # unconfigured and omits Freebuff until a real key is set.
+            self.assertIn("FREEBUFF_API_KEY=replace-with-freebuff-key", env_text)
             self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
 
     def test_reprompts_when_a_provider_rejects_the_api_key(self):
@@ -347,7 +349,6 @@ class DeployTests(unittest.TestCase):
                     "valid-opencode-key",
                     "bad-gemini-key",
                     "valid-gemini-key",
-                    "freebuff-key",
                 ]
             )
             validations = []
@@ -369,7 +370,7 @@ class DeployTests(unittest.TestCase):
             env_text = (config_dir / "gateway.env").read_text()
             self.assertIn("OPENCODE_API_KEY=valid-opencode-key", env_text)
             self.assertIn("GEMINI_API_KEY=valid-gemini-key", env_text)
-            self.assertIn("FREEBUFF_API_KEY=freebuff-key", env_text)
+            self.assertNotIn("FREEBUFF_API_KEY", env_text)
             self.assertEqual(
                 validations,
                 [
@@ -377,7 +378,6 @@ class DeployTests(unittest.TestCase):
                     ("OPENCODE_API_KEY", "valid-opencode-key"),
                     ("GEMINI_API_KEY", "bad-gemini-key"),
                     ("GEMINI_API_KEY", "valid-gemini-key"),
-                    ("FREEBUFF_API_KEY", "freebuff-key"),
                 ],
             )
 
@@ -422,7 +422,7 @@ class DeployTests(unittest.TestCase):
             with self.assertRaises(InvalidProviderAPIKey):
                 src.ops.deploy.validate_provider_api_key("GEMINI_API_KEY", "bad-key")
 
-    def test_all_provider_keys_are_optional(self):
+    def test_opencode_and_gemini_keys_are_optional(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             config_dir = Path(temporary_directory)
             prompts = []
@@ -438,13 +438,13 @@ class DeployTests(unittest.TestCase):
             env_text = (config_dir / "gateway.env").read_text()
             self.assertIn("OPENCODE_API_KEY=", env_text)
             self.assertIn("GEMINI_API_KEY=", env_text)
-            self.assertIn("FREEBUFF_API_KEY=", env_text)
-            self.assertEqual(len(prompts), 3)
+            self.assertNotIn("FREEBUFF_API_KEY", env_text)
+            self.assertEqual(len(prompts), 2)
 
     def test_blank_opencode_key_selects_headless_mode(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             config_dir = Path(temporary_directory)
-            values = iter(["", "gemini-key", "freebuff-key"])
+            values = iter(["", "gemini-key"])
             with mock.patch(
                 "src.ops.deploy.getpass.getpass",
                 side_effect=lambda _message: next(values),
@@ -457,6 +457,7 @@ class DeployTests(unittest.TestCase):
             env_text = (config_dir / "gateway.env").read_text()
             self.assertIn("OPENCODE_API_KEY=", env_text)
             self.assertIn("GEMINI_API_KEY=gemini-key", env_text)
+            self.assertNotIn("FREEBUFF_API_KEY", env_text)
 
     def test_removes_existing_gateway_client_key(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -477,24 +478,17 @@ class DeployTests(unittest.TestCase):
             )
             self.assertFalse((config_dir / ".client-key-print-pending").exists())
 
-    def test_main_does_not_create_or_print_a_client_key(self):
+    def test_main_keeps_existing_freebuff_key_and_prompts_for_others(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             home = Path(temporary_directory)
             config_dir = home / ".config" / "model-fallback-gateway"
+            config_dir.mkdir(parents=True)
+            (config_dir / "gateway.env").write_text(
+                "FREEBUFF_API_KEY=test-freebuff-key\n"
+            )
             output = io.StringIO()
-
-            def provision_freebuff_key(directory, *_args):
-                env_path = directory / "gateway.env"
-                lines = env_path.read_text().splitlines()
-                src.ops.deploy._write_env_file(
-                    env_path,
-                    directory,
-                    src.ops.deploy._set_env_value(
-                        lines,
-                        "FREEBUFF_API_KEY",
-                        "test-freebuff-key",
-                    ),
-                )
+            refresh = mock.Mock()
+            provision = mock.Mock()
 
             with (
                 mock.patch.dict(
@@ -502,13 +496,13 @@ class DeployTests(unittest.TestCase):
                 ),
                 mock.patch("src.ops.deploy.Path.home", return_value=home),
                 mock.patch("src.ops.deploy._wait_for_freebuff"),
-                mock.patch("src.ops.deploy.refresh_freebuff_catalog"),
+                mock.patch("src.ops.deploy.refresh_freebuff_catalog", refresh),
             ):
                 with mock.patch("src.ops.deploy.ensure_docker_volumes"):
                     with mock.patch("src.ops.deploy.prepare_freebuff_for_key_setup"):
                         with mock.patch(
                             "src.ops.deploy.ensure_freebuff_gateway_api_key",
-                            side_effect=provision_freebuff_key,
+                            provision,
                         ):
                             with mock.patch("src.ops.deploy.validate_provider_api_key"):
 
@@ -517,7 +511,9 @@ class DeployTests(unittest.TestCase):
                                         return "test-opencode-key"
                                     if "Gemini" in message:
                                         return "test-gemini-key"
-                                    return "test-freebuff-key"
+                                    raise AssertionError(
+                                        f"unexpected prompt: {message}"
+                                    )
 
                                 with mock.patch(
                                     "src.ops.deploy.getpass.getpass",
@@ -530,20 +526,24 @@ class DeployTests(unittest.TestCase):
                                         with contextlib.redirect_stdout(output):
                                             self.assertEqual(src.ops.deploy.main(), 1)
 
-                                self.assertEqual(output.getvalue(), "")
-                                self.assertNotIn(
-                                    "FALLBACK_API_KEY=",
-                                    (config_dir / "gateway.env").read_text(),
-                                )
+                                    self.assertEqual(output.getvalue(), "")
+                                    self.assertNotIn(
+                                        "FALLBACK_API_KEY=",
+                                        (config_dir / "gateway.env").read_text(),
+                                    )
 
-                                with mock.patch(
-                                    "src.ops.deploy.subprocess.run",
-                                    return_value=subprocess.CompletedProcess([], 0),
-                                ):
-                                    with contextlib.redirect_stdout(output):
-                                        self.assertEqual(src.ops.deploy.main(), 0)
+                                    with mock.patch(
+                                        "src.ops.deploy.subprocess.run",
+                                        return_value=subprocess.CompletedProcess([], 0),
+                                    ):
+                                        with contextlib.redirect_stdout(output):
+                                            self.assertEqual(src.ops.deploy.main(), 0)
 
-                                self.assertEqual(prompt.call_count, 3)
+                                    # Only OpenCode/Gemini are prompted for; the
+                                    # existing Freebuff key is reused as-is.
+                                    self.assertEqual(prompt.call_count, 2)
+                                    self.assertEqual(refresh.call_count, 1)
+                                    provision.assert_not_called()
 
             self.assertEqual(output.getvalue(), "")
             gateway_env = (config_dir / "gateway.env").read_text()
@@ -557,11 +557,11 @@ class DeployTests(unittest.TestCase):
             )
             self.assertNotIn(
                 "FALLBACK_API_KEY=",
-                (config_dir / "gateway.env").read_text(),
+                gateway_env,
             )
             self.assertIn(
                 "FREEBUFF_API_KEY=test-freebuff-key",
-                (config_dir / "gateway.env").read_text(),
+                gateway_env,
             )
 
     def test_regenerates_rejected_freebuff_key_on_deploy(self):
@@ -629,6 +629,46 @@ class DeployTests(unittest.TestCase):
                 "FREEBUFF_API_KEY=fresh-freebuff-key",
                 (config_dir / "gateway.env").read_text(),
             )
+
+    def test_ensure_freebuff_access_skips_missing_placeholder_and_blank_keys(self):
+        for value in (None, "", "replace-with-freebuff-key"):
+            with self.subTest(value=value):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    config_dir = Path(temporary_directory)
+                    lines = ["GEMINI_API_KEY=test-gemini-key"]
+                    if value is not None:
+                        lines.append(f"FREEBUFF_API_KEY={value}")
+                    (config_dir / "gateway.env").write_text("\n".join(lines) + "\n")
+                    with (
+                        mock.patch(
+                            "src.ops.deploy.prepare_freebuff_for_key_setup"
+                        ) as prepare,
+                        mock.patch(
+                            "src.ops.deploy.ensure_freebuff_gateway_api_key"
+                        ) as provision,
+                    ):
+                        self.assertIsNone(
+                            src.ops.deploy._ensure_freebuff_access(
+                                Path("/project"), config_dir
+                            )
+                        )
+                    prepare.assert_not_called()
+                    provision.assert_not_called()
+
+    def test_compose_up_omits_freebuff_proxy_without_a_key(self):
+        events = []
+
+        def run(args, **_kwargs):
+            events.append(tuple(args))
+            return subprocess.CompletedProcess(args, 0)
+
+        with mock.patch("src.ops.deploy.subprocess.run", side_effect=run):
+            self.assertEqual(src.ops.deploy._compose_up("/project", None), 0)
+
+        self.assertEqual(len(events), 1)
+        self.assertIn("gateway", events[0])
+        self.assertIn("--no-deps", events[0])
+        self.assertFalse(any("freebuff-proxy" in " ".join(event) for event in events))
 
     def test_compose_up_refreshes_freebuff_catalog_before_starting_gateway(self):
         events = []
