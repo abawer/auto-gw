@@ -127,6 +127,24 @@ class FreePiDiscoveryTests(unittest.TestCase):
 
 
 class ConfigTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # Keep unit tests from hitting real CLIs, network, or sleeping.
+        self._patches = [
+            mock.patch("src.ops.config.codex_signed_in", return_value=False),
+            mock.patch("src.ops.config.discover_codex_models", return_value=[]),
+            mock.patch("src.ops.config.discover_freebuff_free_models", return_value=[]),
+            mock.patch("src.ops.config.discover_opencode_free_models", return_value=[]),
+            mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
+            mock.patch("src.ops.config.discover_freepi_free_models", return_value=[]),
+            mock.patch("src.ops.config.time.sleep"),
+        ]
+        for patcher in self._patches:
+            patcher.start()
+
+    def tearDown(self) -> None:
+        for patcher in reversed(self._patches):
+            patcher.stop()
+
     def test_reads_blacklist_and_filters_open_code_model_families(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "blacklist.json"
