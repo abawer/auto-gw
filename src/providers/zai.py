@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Any
 
 DEFAULT_ZAI_BASE_URL = "https://api.z.ai/api/paas/v4"
 # Z.AI publishes these as free on the standard API, but its `/models` catalog
@@ -14,7 +13,7 @@ def _is_blacklisted(model_id: str, exclusions: Iterable[str]) -> bool:
     return any(exclusion in lowered for exclusion in exclusions)
 
 
-def filter_zai_free_models(exclusions: Iterable[Any] = ()) -> list[str]:
+def filter_zai_free_models(exclusions: Iterable[object] = ()) -> list[str]:
     """Return Z.AI free model IDs in priority order after blacklist filtering."""
     lowered_exclusions = [
         exclusion.strip().lower()

@@ -1,3 +1,5 @@
+# Server logs intentionally use print(..., flush=True) for container stdout.
+# ruff: noqa: T201
 """Serve the Anthropic ``/v1/messages`` surface over the fallback chain.
 
 The gateway routes chat completions; Anthropic clients speak a different
@@ -11,7 +13,6 @@ from __future__ import annotations
 
 import json
 import traceback
-from typing import Any
 
 from src.gateway.anthropic_request import estimate_input_tokens, to_openai_payload
 from src.gateway.anthropic_response import (
@@ -27,7 +28,7 @@ from src.gateway.forwarding import forward, send_json
 from src.gateway.thought_signatures import request_session_key
 
 
-def serve_messages(handler: Any, server: Any, payload: dict[str, Any]) -> None:
+def serve_messages(handler: object, server: object, payload: dict[str, object]) -> None:
     """Answer one Anthropic Messages request from the fallback chain."""
     openai_payload = to_openai_payload(payload)
     model = _resolve_model(server, str(openai_payload["model"]))
@@ -59,13 +60,15 @@ def serve_messages(handler: Any, server: Any, payload: dict[str, Any]) -> None:
     _relay(handler, captured, payload, str(payload.get("model") or model))
 
 
-def serve_count_tokens(handler: Any, server: Any, payload: dict[str, Any]) -> None:
+def serve_count_tokens(
+    handler: object, server: object, payload: dict[str, object]
+) -> None:
     """Answer ``/v1/messages/count_tokens`` with a rough estimate."""
     del server
     send_json(handler, 200, {"input_tokens": estimate_input_tokens(payload)})
 
 
-def _resolve_model(server: Any, requested: str) -> str | None:
+def _resolve_model(server: object, requested: str) -> str | None:
     models = list(getattr(server, "models", []))
     if requested in models:
         return requested
@@ -76,7 +79,7 @@ def _resolve_model(server: Any, requested: str) -> str | None:
     return None
 
 
-def _session_headers(handler: Any, payload: dict[str, Any]) -> _Headers:
+def _session_headers(handler: object, payload: dict[str, object]) -> _Headers:
     headers = _Headers(handler.headers)
     if not headers.get("X-OpenCode-Session"):
         # Claude Code has no session header of its own. Deriving one from the
@@ -87,7 +90,7 @@ def _session_headers(handler: Any, payload: dict[str, Any]) -> _Headers:
 
 
 def _relay(
-    handler: Any, captured: _CaptureHandler, payload: dict[str, Any], model: str
+    handler: object, captured: _CaptureHandler, payload: dict[str, object], model: str
 ) -> None:
     body = decode_chunked(captured.body) if captured.chunked else captured.body
     status = captured.status
@@ -106,10 +109,10 @@ def _relay(
 
 
 def _relay_stream(
-    handler: Any,
+    handler: object,
     captured: _CaptureHandler,
     body: bytes,
-    payload: dict[str, Any],
+    payload: dict[str, object],
     model: str,
 ) -> None:
     if payload.get("stream"):
@@ -126,10 +129,10 @@ def _relay_stream(
 
 
 def _relay_json(
-    handler: Any,
+    handler: object,
     captured: _CaptureHandler,
     body: bytes,
-    payload: dict[str, Any],
+    payload: dict[str, object],
     model: str,
 ) -> None:
     try:
@@ -180,14 +183,14 @@ def decode_chunked(raw: bytes) -> bytes:
 class _Headers:
     """Case-insensitive header view with shim-owned overrides."""
 
-    def __init__(self, headers: Any) -> None:
+    def __init__(self, headers: object) -> None:
         self._headers = headers
         self._extra: dict[str, str] = {}
 
     def set(self, name: str, value: str) -> None:
         self._extra[name.lower()] = value
 
-    def get(self, name: str, default: Any = None) -> Any:
+    def get(self, name: str, default: object = None) -> object:
         value = self._extra.get(name.lower())
         if value is not None:
             return value

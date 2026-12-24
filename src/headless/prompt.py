@@ -14,7 +14,10 @@ def prompt_stdin(prompt: str) -> IO[str]:
     `codex exec`, `pi --print`) reads its prompt from stdin when no prompt
     argument is given, so the prompt never has to touch argv.
     """
-    handle = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
+    # The caller owns the handle and closes it after spawning the CLI.
+    handle = tempfile.TemporaryFile(  # noqa: SIM115
+        mode="w+", encoding="utf-8", errors="replace"
+    )
     handle.write(prompt)
     handle.seek(0)
     return handle

@@ -15,7 +15,7 @@ class PromptStdinTests(unittest.TestCase):
     def test_prompt_stdin_is_readable_from_the_start(self):
         handle = prompt_stdin("USER:\nhi")
         try:
-            self.assertEqual(handle.read(), "USER:\nhi")
+            assert handle.read() == "USER:\nhi"
         finally:
             handle.close()
 
@@ -75,9 +75,9 @@ class PromptStdinTests(unittest.TestCase):
             )
 
         command = popen.call_args.args[0]
-        self.assertLess(max(len(arg.encode()) for arg in command), MAX_ARG_STRLEN)
-        self.assertIsNot(popen.call_args.kwargs["stdin"], subprocess.DEVNULL)
-        self.assertIn("line of a read file", prompts[0])
+        assert max(len(arg.encode()) for arg in command) < MAX_ARG_STRLEN
+        assert popen.call_args.kwargs["stdin"] is not subprocess.DEVNULL
+        assert "line of a read file" in prompts[0]
 
 
 if __name__ == "__main__":

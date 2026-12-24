@@ -1,5 +1,8 @@
+# Server logs intentionally use print(..., flush=True) for container stdout.
+# ruff: noqa: T201
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -7,7 +10,6 @@ import threading
 import time
 import uuid
 from collections.abc import Iterable, Mapping
-from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -53,7 +55,9 @@ PROVIDER_COOLDOWN_MARKERS = (
 )
 
 
-def cooldown_scope(status: int, body: Any = b"", headless: bool = False) -> str | None:
+def cooldown_scope(
+    status: int, body: object = b"", headless: bool = False
+) -> str | None:
     """Classify a retryable failure as provider-wide, model-only, or none.
 
     Quota/rate-limit/auth failures are scoped to the whole provider family:
@@ -99,7 +103,7 @@ class Provider:
         self._model_cooldown_until = {}
 
     @classmethod
-    def from_config(cls, config: Mapping[str, Any]) -> Provider:
+    def from_config(cls, config: Mapping[str, object]) -> Provider:
         family = config.get("providerFamily") or provider_family(
             config.get("name", "provider")
         )
@@ -139,7 +143,7 @@ class Provider:
                 self._model_cooldown_until.pop(model, None)
 
 
-def _provider_cooldown_seconds(config: Mapping[str, Any], family: str) -> float:
+def _provider_cooldown_seconds(config: Mapping[str, object], family: str) -> float:
     configured = config.get("providerCooldownSeconds")
     if configured is None:
         configured = config.get("headlessCooldownSeconds")
@@ -165,7 +169,7 @@ def _provider_cooldown_seconds(config: Mapping[str, Any], family: str) -> float:
     return DEFAULT_PROVIDER_COOLDOWN_SECONDS
 
 
-def _header(headers: Any, name: str) -> Any:
+def _header(headers: object, name: str) -> object:
     return headers.get(name) if hasattr(headers, "get") else None
 
 
@@ -173,9 +177,9 @@ def _retry_response(
     provider: str,
     status: int,
     body: bytes = b'{"error":"Provider unavailable"}',
-    headers: Mapping[str, Any] | None = None,
+    headers: Mapping[str, object] | None = None,
     network_error: bool = False,
-) -> dict[str, Any]:
+) -> dict[str, object]:
     return {
         "kind": "retry",
         "provider": provider,
@@ -196,7 +200,7 @@ class ProviderAdapter:
 
     def __init__(
         self,
-        config: Mapping[str, Any],
+        config: Mapping[str, object],
         provider: Provider | None = None,
         *,
         store: StateStore | None = None,
@@ -317,7 +321,7 @@ class ProviderAdapter:
         self.provider.clear_cooldown(self.model)
 
     def _apply_cooldown(
-        self, status: int, body: Any = b"", headless: bool = False
+        self, status: int, body: object = b"", headless: bool = False
     ) -> str | None:
         scope = cooldown_scope(status, body, headless=headless)
         if scope is not None:
@@ -325,8 +329,8 @@ class ProviderAdapter:
         return scope
 
     def _build_body(
-        self, payload: Mapping[str, Any], session_key: str
-    ) -> tuple[dict[str, Any], bool]:
+        self, payload: Mapping[str, object], session_key: str
+    ) -> tuple[dict[str, object], bool]:
         body = dict(payload)
         body.update(self.extra_body)
         body["model"] = self.model
@@ -338,7 +342,9 @@ class ProviderAdapter:
             body.pop(field, None)
         return body, used_cached
 
-    def _build_headers(self, incoming_headers: Any, session_id: str) -> dict[str, str]:
+    def _build_headers(
+        self, incoming_headers: object, session_id: str
+    ) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
         accept_header = _header(incoming_headers, "Accept")
         if accept_header:
@@ -356,12 +362,12 @@ class ProviderAdapter:
 
     def execute(
         self,
-        payload: dict[str, Any],
-        headers: Any,
+        payload: dict[str, object],
+        headers: object,
         deadline: float,
         session_id: str | None = None,
         session_key: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         """Execute one upstream request and return a success/retry result dict."""
         session_id = session_id or str(uuid.uuid4())
         if session_key is None:
@@ -381,13 +387,13 @@ class ProviderAdapter:
 
     def _execute_http(
         self,
-        body: dict[str, Any],
-        headers: Any,
+        body: dict[str, object],
+        headers: object,
         deadline: float,
         session_id: str,
         session_key: str,
         used_cached: bool,
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         request = self._build_request(body, headers, session_id)
         try:
             upstream = self._open_upstream(request, deadline)
@@ -406,9 +412,9 @@ class ProviderAdapter:
         return self._success_result(upstream, session_key, used_cached)
 
     def _build_request(
-        self, body: dict[str, Any], headers: Any, session_id: str
+        self, body: dict[str, object], headers: object, session_id: str
     ) -> Request:
-        return Request(
+        return Request(  # noqa: S310 - configured upstream URL
             self.base_url.rstrip("/") + "/chat/completions",
             data=json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode(
                 "utf-8"
@@ -417,13 +423,13 @@ class ProviderAdapter:
             method="POST",
         )
 
-    def _open_upstream(self, request: Request, deadline: float) -> Any:
+    def _open_upstream(self, request: Request, deadline: float) -> object:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("Fallback request timed out")
-        return urlopen(request, timeout=min(remaining, STREAM_READ_TIMEOUT_SECONDS))
+        return urlopen(request, timeout=min(remaining, STREAM_READ_TIMEOUT_SECONDS))  # noqa: S310 - configured upstream URL
 
-    def _retry_result(self, upstream: Any) -> dict[str, Any]:
+    def _retry_result(self, upstream: object) -> dict[str, object]:
         body = upstream.read()
         upstream.close()
         self._apply_cooldown(upstream.status, body)
@@ -435,8 +441,8 @@ class ProviderAdapter:
         )
 
     def _success_result(
-        self, upstream: Any, session_key: str, used_cached: bool
-    ) -> dict[str, Any]:
+        self, upstream: object, session_key: str, used_cached: bool
+    ) -> dict[str, object]:
         status = upstream.status
         if 200 <= status < 300:
             self.clear_cooldown()
@@ -464,15 +470,15 @@ class ProviderAdapter:
             self.signature_cache.flush_session(session_key)
 
     def store_captured_signatures(
-        self, session_key: str, signatures: Mapping[str, Any]
+        self, session_key: str, signatures: Mapping[str, object]
     ) -> None:
         if self.signature_cache is None or not signatures:
             return
         self.signature_cache.put(session_key, signatures)
 
     def _execute_headless(
-        self, body: dict[str, Any], session_key: str, deadline: float
-    ) -> dict[str, Any]:
+        self, body: dict[str, object], session_key: str, deadline: float
+    ) -> dict[str, object]:
         prompt = render_prompt_for_headless(body)
         command = self._headless_command(body)
         remaining = deadline - time.monotonic()
@@ -491,8 +497,8 @@ class ProviderAdapter:
         return self._interpret_headless(output, body, session_key)
 
     def _execute_mcp_bridge(
-        self, body: dict[str, Any], session_key: str, deadline: float
-    ) -> dict[str, Any] | None:
+        self, body: dict[str, object], session_key: str, deadline: float
+    ) -> dict[str, object] | None:
         registry = getattr(self, "tool_bridge", None)
         if registry is None:
             return None
@@ -524,7 +530,7 @@ class ProviderAdapter:
             decision.text, list(decision.tool_calls), body, session_key
         )
 
-    def _bridge_failure(self, error: Exception) -> dict[str, Any]:
+    def _bridge_failure(self, error: Exception) -> dict[str, object]:
         detail = str(error).replace("\n", " ")[:180]
         print(f"[fallback] {self.name} MCP bridge failed: {detail}", flush=True)
         status = classify_headless_error(str(error))
@@ -538,7 +544,7 @@ class ProviderAdapter:
             {"Content-Type": "application/json; charset=utf-8"},
         )
 
-    def _headless_command(self, body: Mapping[str, Any]) -> list[str]:
+    def _headless_command(self, body: Mapping[str, object]) -> list[str]:
         if self.codex_headless:
             return codex_build_command(self.codex_command, str(self.model))
         if self.freepi_headless:
@@ -561,7 +567,7 @@ class ProviderAdapter:
     ) -> subprocess.Popen[str]:
         stdin = prompt_stdin(prompt)
         try:
-            return subprocess.Popen(
+            return subprocess.Popen(  # noqa: S603 - fixed argv, no shell
                 command,
                 env=env,
                 stdin=stdin,
@@ -574,7 +580,9 @@ class ProviderAdapter:
         finally:
             stdin.close()
 
-    def _headless_give_up(self, error: BaseException | None = None) -> dict[str, Any]:
+    def _headless_give_up(
+        self, error: BaseException | None = None
+    ) -> dict[str, object]:
         if not self.retry_on_network_error and error is not None:
             raise error
         self.mark_cooldown()
@@ -582,7 +590,7 @@ class ProviderAdapter:
 
     def _run_process(
         self, process: subprocess.Popen[str], attempt_timeout: float
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         stdout_lines = []
         stderr_lines = []
         fatal = {"message": None}
@@ -605,7 +613,7 @@ class ProviderAdapter:
         process: subprocess.Popen[str],
         stdout_lines: list[str],
         stderr_lines: list[str],
-        fatal: dict[str, Any],
+        fatal: dict[str, object],
         fatal_lock: threading.Lock,
     ) -> tuple[threading.Thread, threading.Thread]:
         out_reader = threading.Thread(
@@ -633,7 +641,7 @@ class ProviderAdapter:
         self,
         process: subprocess.Popen[str],
         lines: list[str],
-        fatal: dict[str, Any],
+        fatal: dict[str, object],
         fatal_lock: threading.Lock,
     ) -> None:
         if process.stderr is None:
@@ -657,7 +665,7 @@ class ProviderAdapter:
     def _record_fatal(
         self,
         process: subprocess.Popen[str],
-        fatal: dict[str, Any],
+        fatal: dict[str, object],
         fatal_lock: threading.Lock,
         error: str,
     ) -> None:
@@ -667,10 +675,8 @@ class ProviderAdapter:
         self._kill(process)
 
     def _kill(self, process: subprocess.Popen[str]) -> None:
-        try:
+        with contextlib.suppress(OSError):
             process.kill()
-        except OSError:
-            pass
 
     def _wait_process(
         self, process: subprocess.Popen[str], attempt_timeout: float
@@ -690,14 +696,12 @@ class ProviderAdapter:
             reader.join(timeout=1)
         for pipe in (process.stdout, process.stderr):
             if pipe is not None:
-                try:
+                with contextlib.suppress(OSError):
                     pipe.close()
-                except OSError:
-                    pass
 
     def _interpret_headless(
-        self, output: Mapping[str, Any], body: dict[str, Any], session_key: str
-    ) -> dict[str, Any]:
+        self, output: Mapping[str, object], body: dict[str, object], session_key: str
+    ) -> dict[str, object]:
         if output["timed_out"] and not output["early_error"]:
             timeout_error = subprocess.TimeoutExpired(self._headless_command_name, 0)
             return self._headless_give_up(timeout_error)
@@ -714,8 +718,8 @@ class ProviderAdapter:
         return self._headless_success(text, body, session_key)
 
     def _headless_failure(
-        self, output: Mapping[str, Any], error_message: str | None
-    ) -> dict[str, Any]:
+        self, output: Mapping[str, object], error_message: str | None
+    ) -> dict[str, object]:
         message = output["early_error"] or error_message
         combined = message or output["stderr"] or output["stdout"]
         status = classify_headless_error(combined)
@@ -738,7 +742,7 @@ class ProviderAdapter:
             "body": self._error_body(message),
         }
 
-    def _error_body(self, message: Any) -> bytes:
+    def _error_body(self, message: object) -> bytes:
         if self.codex_headless:
             cli_name = "Codex"
         elif self.freepi_headless:
@@ -749,17 +753,17 @@ class ProviderAdapter:
         return json.dumps({"error": {"message": text}}).encode("utf-8")
 
     def _headless_success(
-        self, text: str, body: Mapping[str, Any], session_key: str
-    ) -> dict[str, Any]:
+        self, text: str, body: Mapping[str, object], session_key: str
+    ) -> dict[str, object]:
         return self._completion_result(text, [], body, session_key)
 
     def _completion_result(
         self,
         text: str | None,
-        tool_calls: list[dict[str, Any]],
-        body: Mapping[str, Any],
+        tool_calls: list[dict[str, object]],
+        body: Mapping[str, object],
         session_key: str,
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         created = int(time.time())
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
         if body.get("stream"):
@@ -784,9 +788,9 @@ class ProviderAdapter:
         self,
         completion_id: str,
         created: int,
-        delta: Mapping[str, Any],
+        delta: Mapping[str, object],
         finish_reason: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         return {
             "id": completion_id,
             "object": "chat.completion.chunk",
@@ -800,7 +804,7 @@ class ProviderAdapter:
         completion_id: str,
         created: int,
         text: str | None,
-        tool_calls: list[dict[str, Any]],
+        tool_calls: list[dict[str, object]],
     ) -> bytes:
         if tool_calls:
             delta = {
@@ -835,9 +839,9 @@ class ProviderAdapter:
         completion_id: str,
         created: int,
         text: str | None,
-        tool_calls: list[dict[str, Any]],
+        tool_calls: list[dict[str, object]],
     ) -> bytes:
-        message: dict[str, Any] = {"role": "assistant", "content": text}
+        message: dict[str, object] = {"role": "assistant", "content": text}
         finish_reason = "stop"
         if tool_calls:
             message["tool_calls"] = tool_calls

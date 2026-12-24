@@ -1,3 +1,5 @@
+# CLI output is intentionally written to stdout/stderr.
+# ruff: noqa: T201
 from __future__ import annotations
 
 import json
@@ -8,7 +10,6 @@ import urllib.error
 import urllib.request
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Any
 
 from src.gateway.tool_bridge import DEFAULT_MAX_CORRECTIVE_RETRIES
 from src.providers.codex import (
@@ -113,11 +114,11 @@ def _is_blacklisted(model: str, exclusions: Iterable[str]) -> bool:
     return any(exclusion in lowered for exclusion in exclusions)
 
 
-def _valid_blacklist_entry(entry: Any) -> bool:
+def _valid_blacklist_entry(entry: object) -> bool:
     return isinstance(entry, str) and len(entry) <= 128 and _valid_model(entry, "._:-/")
 
 
-def configured_blacklist(value: Any) -> dict[str, list[str]]:
+def configured_blacklist(value: object) -> dict[str, list[str]]:
     if (
         not isinstance(value, dict)
         or not isinstance(value.get("models"), list)
@@ -131,7 +132,7 @@ def configured_blacklist(value: Any) -> dict[str, list[str]]:
 
 
 def read_blacklist(path: str | Path = BLACKLIST_PATH) -> dict[str, list[str]]:
-    with open(path, encoding="utf-8") as blacklist_file:
+    with Path(path).open(encoding="utf-8") as blacklist_file:
         return configured_blacklist(json.load(blacklist_file))
 
 
@@ -159,7 +160,7 @@ def _discover_kilo_models(
         return [], str(error)
 
 
-def _kilo_provider(base_url: str, model: str, api_key: str | None) -> dict[str, Any]:
+def _kilo_provider(base_url: str, model: str, api_key: str | None) -> dict[str, object]:
     provider = {
         "name": f"kilo-{_provider_slug(model)}",
         "providerFamily": "kilo",
@@ -190,7 +191,7 @@ def _freepi_agent_dir(environ: Mapping[str, str]) -> str | None:
 
 def _kilo_providers(
     environ: Mapping[str, str], exclusions: str | Iterable[str]
-) -> tuple[list[dict[str, Any]], str | None]:
+) -> tuple[list[dict[str, object]], str | None]:
     if not _env_enabled(environ, "KILO_ENABLED"):
         return [], None
     base_url = (
@@ -212,7 +213,7 @@ def _provider_credentials(environ: Mapping[str, str]) -> dict[str, str | None]:
 
 def _open_code_provider(
     base_url: str, command: str, model: str, api_key: str | None
-) -> dict[str, Any]:
+) -> dict[str, object]:
     provider = {
         "name": f"opencode-{model}",
         "providerFamily": "opencode",
@@ -249,7 +250,7 @@ def _open_code_providers(
     environ: Mapping[str, str],
     exclusions: Iterable[str],
     api_key: str | None,
-) -> tuple[list[dict[str, Any]], str | None]:
+) -> tuple[list[dict[str, object]], str | None]:
     base_url = (
         environ.get("OPENCODE_BASE_URL", DEFAULT_OPEN_CODE_BASE_URL).strip()
         or DEFAULT_OPEN_CODE_BASE_URL
@@ -283,8 +284,8 @@ def _codex_provider(
     command: str,
     model: str,
     max_corrective_retries: int = DEFAULT_MAX_CORRECTIVE_RETRIES,
-) -> dict[str, Any]:
-    provider = {
+) -> dict[str, object]:
+    return {
         "name": f"codex-{_provider_slug(model)}",
         "providerFamily": "codex",
         "providerCooldownSeconds": 300,
@@ -295,12 +296,11 @@ def _codex_provider(
         "retryStatuses": list(CODEX_RETRY_STATUSES),
         "retryOnNetworkError": True,
     }
-    return provider
 
 
 def _codex_providers(
     environ: Mapping[str, str], exclusions: str | Iterable[str]
-) -> tuple[list[dict[str, Any]], str | None]:
+) -> tuple[list[dict[str, object]], str | None]:
     if not _env_enabled(environ, "CODEX_ENABLED"):
         return [], None
     command = _codex_command(environ)
@@ -331,10 +331,10 @@ def _freepi_token(agent_dir: str | Path) -> str:
     return token
 
 
-def _fetch_json(url: str, headers: Mapping[str, str], timeout: float = 10.0) -> Any:
-    request = urllib.request.Request(url, headers=dict(headers), method="GET")
+def _fetch_json(url: str, headers: Mapping[str, str], timeout: float = 10.0) -> object:
+    request = urllib.request.Request(url, headers=dict(headers), method="GET")  # noqa: S310 - configured upstream URL
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - configured upstream URL
             return json.load(response)
     except (urllib.error.URLError, OSError, json.JSONDecodeError) as error:
         raise RuntimeError(f"unable to fetch {url}: {error}") from error
@@ -345,7 +345,7 @@ def fetch_freepi_catalog(
     *,
     base_url: str | None = None,
     timeout: float = 10.0,
-) -> list[Mapping[str, Any]]:
+) -> list[Mapping[str, object]]:
     """Return the free-pi /client-version catalog for the agent-dir sign-in."""
     token = _freepi_token(agent_dir)
     endpoint = (base_url or DEFAULT_FREEBI_BASE_URL).rstrip("/") + "/client-version"
@@ -396,9 +396,9 @@ def _freepi_provider(
     agent_dir: str | None,
     provider: str | None,
     max_corrective_retries: int,
-) -> dict[str, Any]:
+) -> dict[str, object]:
     name_model = f"{provider}-{model}" if provider else model
-    configured: dict[str, Any] = {
+    configured: dict[str, object] = {
         "name": f"freepi-{_provider_slug(name_model)}",
         "providerFamily": "freepi",
         "providerCooldownSeconds": 300,
@@ -418,7 +418,7 @@ def _freepi_provider(
 
 def _freepi_providers(
     environ: Mapping[str, str], exclusions: str | Iterable[str]
-) -> tuple[list[dict[str, Any]], str | None]:
+) -> tuple[list[dict[str, object]], str | None]:
     if not _env_enabled(environ, "FREEPI_ENABLED"):
         return [], None
     command = (environ.get("FREEPI_COMMAND") or "").strip() or DEFAULT_FREEPI_COMMAND
@@ -447,7 +447,7 @@ def _freepi_providers(
     ], None
 
 
-def _zai_provider(base_url: str, model: str, zai_api_key: str) -> dict[str, Any]:
+def _zai_provider(base_url: str, model: str, zai_api_key: str) -> dict[str, object]:
     return {
         "name": f"zai-{_provider_slug(model)}",
         "providerFamily": "zai",
@@ -464,7 +464,7 @@ def _zai_providers(
     environ: Mapping[str, str],
     exclusions: str | Iterable[str],
     zai_api_key: str | None,
-) -> tuple[list[dict[str, Any]], str | None]:
+) -> tuple[list[dict[str, object]], str | None]:
     if not _env_enabled(environ, "ZAI_ENABLED"):
         return [], None
     if not zai_api_key:
@@ -481,7 +481,7 @@ def _zai_providers(
     return [_zai_provider(base_url, model, zai_api_key) for model in models], None
 
 
-def _google_provider(gemini_api_key: str | None) -> dict[str, Any]:
+def _google_provider(gemini_api_key: str | None) -> dict[str, object]:
     return {
         "name": "google-native",
         "providerFamily": "google-native",
@@ -513,7 +513,7 @@ def _discover_freebuff_models(
 
 def _freebuff_provider(
     base_url: str, model: str, freebuff_api_key: str
-) -> dict[str, Any]:
+) -> dict[str, object]:
     return {
         "name": f"freebuff-{_provider_slug(model)}",
         "providerFamily": "freebuff",
@@ -530,7 +530,7 @@ def _freebuff_providers(
     environ: Mapping[str, str],
     exclusions: str | Iterable[str],
     freebuff_api_key: str | None,
-) -> tuple[list[dict[str, Any]], str | None]:
+) -> tuple[list[dict[str, object]], str | None]:
     if not freebuff_api_key:
         return [], None
     base_url = (
@@ -545,7 +545,7 @@ def _freebuff_providers(
     ], None
 
 
-def _discovery_attempted_families(environ: Mapping[str, str]) -> list[str]:
+def _discovery_attempted_families(_environ: Mapping[str, str]) -> list[str]:
     """Families this discovery pass queries or deliberately leaves alone.
 
     Every family is attempted so reconciliation can deactivate a provider that
@@ -564,9 +564,9 @@ def _discovery_attempted_families(environ: Mapping[str, str]) -> list[str]:
 
 
 def configured_providers_with_status(
-    blacklist: Mapping[str, Any] | None = None,
+    blacklist: Mapping[str, object] | None = None,
     environ: Mapping[str, str] | None = None,
-) -> tuple[list[dict[str, Any]], dict[str, str], list[str]]:
+) -> tuple[list[dict[str, object]], dict[str, str], list[str]]:
     """Discovery result plus per-family errors and attempted families.
 
     Families in ``errors`` must not be deactivated during reconciliation, so
@@ -579,9 +579,9 @@ def configured_providers_with_status(
     exclusions = blacklist["models"]
     credentials = _provider_credentials(environ)
     errors: dict[str, str] = {}
-    providers: list[dict[str, Any]] = []
+    providers: list[dict[str, object]] = []
 
-    def add(result: tuple[list[dict[str, Any]], str | None], family: str) -> None:
+    def add(result: tuple[list[dict[str, object]], str | None], family: str) -> None:
         built, error = result
         if error is not None:
             errors[family] = error
@@ -613,9 +613,9 @@ def configured_providers_with_status(
 
 
 def configured_providers(
-    blacklist: Mapping[str, Any] | None = None,
+    blacklist: Mapping[str, object] | None = None,
     environ: Mapping[str, str] | None = None,
-) -> list[dict[str, Any]]:
+) -> list[dict[str, object]]:
     providers, _errors, _attempted = configured_providers_with_status(
         blacklist, environ
     )

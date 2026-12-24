@@ -4,14 +4,13 @@ import json
 import re
 import uuid
 from collections.abc import Iterable, Mapping
-from typing import Any
 
 _TOOL_CALL_START_RE = re.compile(r"```[ \t]*tool_call\b", re.IGNORECASE)
 _TOOL_CALL_END_RE = re.compile(r"\s*```")
 _JSON_DECODER = json.JSONDecoder()
 
 
-def _normalize_tool_call(value: Any) -> dict[str, Any] | None:
+def _normalize_tool_call(value: object) -> dict[str, object] | None:
     if not isinstance(value, dict):
         return None
     # Accept both flat {"name": ..., "arguments": ...} and nested
@@ -41,7 +40,7 @@ def _normalize_tool_call(value: Any) -> dict[str, Any] | None:
     }
 
 
-def _decode_fence_value(text: str, start: int) -> tuple[Any, int | None]:
+def _decode_fence_value(text: str, start: int) -> tuple[object, int | None]:
     """Decode the JSON value after a ```tool_call marker.
 
     A regex match up to the next ``` truncates calls whose arguments contain
@@ -59,7 +58,7 @@ def _decode_fence_value(text: str, start: int) -> tuple[Any, int | None]:
 
 def _scan_text_tool_calls(
     text: str,
-) -> tuple[list[dict[str, Any]], list[tuple[int, int]]]:
+) -> tuple[list[dict[str, object]], list[tuple[int, int]]]:
     """Return (calls, spans) for ```tool_call fences in text."""
     calls = []
     spans = []
@@ -86,7 +85,7 @@ def _scan_text_tool_calls(
     return calls, spans
 
 
-def parse_text_tool_calls(text: Any) -> list[dict[str, Any]]:
+def parse_text_tool_calls(text: object) -> list[dict[str, object]]:
     """Parse textual tool calls emitted as ```tool_call fences."""
     if not isinstance(text, str) or "tool_call" not in text.lower():
         return []
@@ -94,7 +93,7 @@ def parse_text_tool_calls(text: Any) -> list[dict[str, Any]]:
     return calls
 
 
-def _strip_tool_call_text(text: Any) -> Any:
+def _strip_tool_call_text(text: object) -> object:
     if not isinstance(text, str):
         return text
     _, spans = _scan_text_tool_calls(text)
@@ -109,7 +108,7 @@ def _strip_tool_call_text(text: Any) -> Any:
     return "".join(pieces).strip()
 
 
-def repair_openai_message(message: Any) -> tuple[Any, bool]:
+def repair_openai_message(message: object) -> tuple[object, bool]:
     """Convert textual tool_call blocks in assistant content into tool_calls."""
     if not isinstance(message, dict):
         return message, False
@@ -165,7 +164,7 @@ def _extract_sse_payloads(body_text: str) -> list[str]:
     return events
 
 
-def _choice_content(choice: Mapping[str, Any]) -> str:
+def _choice_content(choice: Mapping[str, object]) -> str:
     for key in ("delta", "message"):
         part = choice.get(key)
         if isinstance(part, dict) and isinstance(part.get("content"), str):
@@ -175,11 +174,11 @@ def _choice_content(choice: Mapping[str, Any]) -> str:
 
 def _sse_chunk(
     completion_id: str,
-    created: Any,
-    model: Any,
-    delta: Mapping[str, Any],
+    created: object,
+    model: object,
+    delta: Mapping[str, object],
     finish_reason: str | None = None,
-) -> dict[str, Any]:
+) -> dict[str, object]:
     return {
         "id": completion_id,
         "object": "chat.completion.chunk",
@@ -202,7 +201,7 @@ def _sse_payloads_or_none(body: bytes) -> list[str] | None:
 
 def _collect_sse_content(
     payloads: Iterable[str],
-) -> tuple[dict[str, Any] | None, str] | None:
+) -> tuple[dict[str, object] | None, str] | None:
     """(template, content) from SSE payloads, or None on malformed JSON."""
     template = None
     content_parts = []
@@ -223,8 +222,8 @@ def _collect_sse_content(
 
 
 def _tool_call_chunks(
-    template: Mapping[str, Any] | None, calls: Iterable[Mapping[str, Any]]
-) -> list[dict[str, Any]]:
+    template: Mapping[str, object] | None, calls: Iterable[Mapping[str, object]]
+) -> list[dict[str, object]]:
     template = template or {}
     model = template.get("model")
     created = template.get("created", 0)
@@ -256,7 +255,7 @@ def _tool_call_chunks(
     return chunks
 
 
-def _render_sse_chunks(chunks: Iterable[Mapping[str, Any]]) -> bytes:
+def _render_sse_chunks(chunks: Iterable[Mapping[str, object]]) -> bytes:
     out = "".join(
         f"data: {json.dumps(chunk, ensure_ascii=False, separators=(',', ':'))}\n\n"
         for chunk in chunks

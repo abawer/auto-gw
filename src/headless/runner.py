@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
 
 from src.headless.messages import content_text
 
@@ -10,13 +9,13 @@ DEFAULT_HEADLESS_BUDGET_SECONDS = 25.0
 DEFAULT_HEADLESS_COOLDOWN_SECONDS = 300.0
 
 
-def _message_text(message: Mapping[str, Any]) -> str | None:
+def _message_text(message: Mapping[str, object]) -> str | None:
     role = str(message.get("role") or "user")
     text = content_text(message.get("content"))
     return f"{role.upper()}:\n{text}" if text else None
 
 
-def render_prompt_for_headless(payload: Mapping[str, Any]) -> str:
+def render_prompt_for_headless(payload: Mapping[str, object]) -> str:
     """Flatten OpenAI-style messages into a single prompt for a headless CLI."""
     messages = payload.get("messages")
     if not isinstance(messages, list):

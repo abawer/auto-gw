@@ -9,12 +9,14 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 from src.gateway.fallback_server import FallbackServer
 from tests.exerciser import (
     FAIL,
     FILE_NAME,
     FINAL_TEXT,
-    PASS,
+    PASSED,
     SKIP,
     START_TEXT,
     Case,
@@ -41,87 +43,88 @@ class SandboxTests(unittest.TestCase):
         written, error = run_tool(
             self.sandbox, "create_file", {"path": FILE_NAME, "content": START_TEXT}
         )
-        self.assertFalse(error)
-        self.assertIn("wrote", written)
+        assert not error
+        assert "wrote" in written
         edited, error = run_tool(
             self.sandbox,
             "edit_file",
             {"path": FILE_NAME, "old_text": START_TEXT, "new_text": FINAL_TEXT},
         )
-        self.assertFalse(error)
-        self.assertIn("replaced", edited)
-        self.assertEqual(self.sandbox.content(), FINAL_TEXT)
+        assert not error
+        assert "replaced" in edited
+        assert self.sandbox.content() == FINAL_TEXT
         read, _ = run_tool(self.sandbox, "read_file", {"path": FILE_NAME})
-        self.assertEqual(read, FINAL_TEXT)
+        assert read == FINAL_TEXT
 
     def test_absolute_path_is_confined_to_the_sandbox(self):
-        target = self.sandbox.resolve("/tmp/escape.txt")
-        self.assertEqual(target, (self.sandbox.root / "tmp/escape.txt").resolve())
+        target = self.sandbox.resolve("/fixture/escape.txt")
+        assert target == (self.sandbox.root / "fixture/escape.txt").resolve()
 
     def test_a_file_written_at_an_absolute_path_is_tracked_inside_the_sandbox(self):
         for tool, args in (
-            ("create_file", {"path": "/tmp/elsewhere/note.txt", "content": START_TEXT}),
+            (
+                "create_file",
+                {"path": "/fixture/elsewhere/note.txt", "content": START_TEXT},
+            ),
             (
                 "edit_file",
                 {
-                    "path": "/tmp/elsewhere/note.txt",
+                    "path": "/fixture/elsewhere/note.txt",
                     "old_text": START_TEXT,
                     "new_text": FINAL_TEXT,
                 },
             ),
         ):
             result, error = run_tool(self.sandbox, tool, args)
-            self.assertFalse(error, result)
-        self.assertEqual(self.sandbox.content(), FINAL_TEXT)
-        self.assertTrue(
-            str(self.sandbox.written[-1]).startswith(str(self.sandbox.root))
-        )
+            assert not error, result
+        assert self.sandbox.content() == FINAL_TEXT
+        assert str(self.sandbox.written[-1]).startswith(str(self.sandbox.root))
 
     def test_shell_runs_inside_the_sandbox(self):
         run_tool(
             self.sandbox, "create_file", {"path": FILE_NAME, "content": FINAL_TEXT}
         )
         output, error = run_tool(self.sandbox, "run_shell", {"command": "cat note.txt"})
-        self.assertFalse(error)
-        self.assertEqual(output, FINAL_TEXT)
+        assert not error
+        assert output == FINAL_TEXT
         home, _ = run_tool(self.sandbox, "run_shell", {"command": "echo $HOME"})
-        self.assertEqual(home, str(self.sandbox.root))
+        assert home == str(self.sandbox.root)
 
     def test_shell_cannot_write_outside_the_sandbox(self):
         marker = Path(tempfile.mkdtemp()) / "gw-escape-marker"
         output, error = run_tool(
             self.sandbox, "run_shell", {"command": f"touch {marker}"}
         )
-        self.assertTrue(error, output)
-        self.assertFalse(marker.exists())
+        assert error, output
+        assert not marker.exists()
 
     def test_shell_refuses_network_and_privilege_tools(self):
         output, error = run_tool(
             self.sandbox, "run_shell", {"command": "curl -s http://example.com"}
         )
-        self.assertTrue(error)
-        self.assertIn("refused by policy", output)
+        assert error
+        assert "refused by policy" in output
 
     def test_shell_maps_absolute_paths_into_the_sandbox(self):
         run_tool(
             self.sandbox,
             "create_file",
-            {"path": "/tmp/elsewhere/note.txt", "content": FINAL_TEXT},
+            {"path": "/fixture/elsewhere/note.txt", "content": FINAL_TEXT},
         )
         output, error = run_tool(
-            self.sandbox, "run_shell", {"command": "cat /tmp/elsewhere/note.txt"}
+            self.sandbox, "run_shell", {"command": "cat /fixture/elsewhere/note.txt"}
         )
-        self.assertFalse(error)
-        self.assertEqual(output, FINAL_TEXT)
+        assert not error
+        assert output == FINAL_TEXT
 
     def test_parent_traversal_is_refused(self):
-        with self.assertRaises(ToolError):
+        with pytest.raises(ToolError):
             self.sandbox.resolve("../../etc/passwd")
 
     def test_unknown_tool_reports_an_error(self):
         result, error = run_tool(self.sandbox, "bash", {"command": "rm -rf /"})
-        self.assertTrue(error)
-        self.assertIn("unknown tool", result)
+        assert error
+        assert "unknown tool" in result
 
     def test_edit_of_a_missing_file_reports_an_error(self):
         result, error = run_tool(
@@ -129,13 +132,13 @@ class SandboxTests(unittest.TestCase):
             "edit_file",
             {"path": "nope.txt", "old_text": "a", "new_text": "b"},
         )
-        self.assertTrue(error)
-        self.assertIn("no such file", result)
+        assert error
+        assert "no such file" in result
 
     def test_bad_arguments_report_an_error(self):
         result, error = run_tool(self.sandbox, "create_file", {"content": "x"})
-        self.assertTrue(error)
-        self.assertIn("error:", result)
+        assert error
+        assert "error:" in result
 
 
 def _stack(responder):
@@ -159,30 +162,32 @@ def _stack(responder):
 
 class BaseUrlResolutionTests(unittest.TestCase):
     def test_explicit_url_wins(self):
-        self.assertEqual(
-            resolve_base_url("http://explicit:9000"), "http://explicit:9000"
-        )
+        assert resolve_base_url("http://explicit:9000") == "http://explicit:9000"
 
     def test_docker_host_is_used_when_nothing_is_configured(self):
-        with mock.patch.dict("os.environ", {}, clear=True):
-            with mock.patch(
+        with (
+            mock.patch.dict("os.environ", {}, clear=True),
+            mock.patch(
                 "tests.exerciser.gateway_url_from_management",
                 return_value="http://gw:8790",
-            ):
-                self.assertEqual(resolve_base_url(None), "http://gw:8790")
+            ),
+        ):
+            assert resolve_base_url(None) == "http://gw:8790"
 
     def test_localhost_is_the_last_resort(self):
-        with mock.patch.dict("os.environ", {}, clear=True):
-            with mock.patch(
+        with (
+            mock.patch.dict("os.environ", {}, clear=True),
+            mock.patch(
                 "tests.exerciser.gateway_url_from_management", return_value=None
-            ):
-                self.assertEqual(resolve_base_url(None), "http://127.0.0.1:8790")
+            ),
+        ):
+            assert resolve_base_url(None) == "http://127.0.0.1:8790"
 
     def test_management_docker_host_drives_the_url(self):
         with mock.patch.dict("os.environ", {"DOCKER_TEST_HOST": "stack-host"}):
             from tests.exerciser import gateway_url_from_management
 
-            self.assertEqual(gateway_url_from_management(), "http://stack-host:8790")
+            assert gateway_url_from_management() == "http://stack-host:8790"
 
 
 class EarlyAbortTests(unittest.TestCase):
@@ -190,9 +195,9 @@ class EarlyAbortTests(unittest.TestCase):
         output = io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
             exit_code = main(["--base-url", "http://127.0.0.1:1", "--timeout", "5"])
-        self.assertEqual(exit_code, 2)
-        self.assertIn("aborting", output.getvalue())
-        self.assertNotIn("surface", output.getvalue())
+        assert exit_code == 2
+        assert "aborting" in output.getvalue()
+        assert "surface" not in output.getvalue()
 
 
 class CoverageSelfCheckTests(unittest.TestCase):
@@ -201,11 +206,11 @@ class CoverageSelfCheckTests(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             exit_code = main(["--self-check", "--timeout", "20"])
         text = output.getvalue()
-        self.assertEqual(exit_code, 0, text)
-        self.assertIn(PASS, text)
-        self.assertIn(SKIP, text)
-        self.assertIn("429 / no capacity", text)
-        self.assertIn("passed", text)
+        assert exit_code == 0, text
+        assert "PASS" in text
+        assert SKIP in text
+        assert "429 / no capacity" in text
+        assert "passed" in text
 
     def test_a_model_that_never_calls_tools_fails(self):
         def no_tools(_payload):
@@ -232,13 +237,13 @@ class CoverageSelfCheckTests(unittest.TestCase):
             cases = run_coverage(
                 HttpClient(url, 20), ["openai", "anthropic"], 20, rounds=2, settle=0.05
             )
-            self.assertTrue(cases)
-            self.assertTrue(all(case.status == FAIL for case in cases))
-            self.assertIn("no file created", cases[0].detail)
+            assert cases
+            assert all(case.status == FAIL for case in cases)
+            assert "no file created" in cases[0].detail
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
-                self.assertEqual(report(cases), 1)
-            self.assertIn(f"failed {len(cases)}", output.getvalue())
+                assert report(cases) == 1
+            assert f"failed {len(cases)}" in output.getvalue()
         finally:
             gateway.shutdown()
             gateway.server_close()
@@ -252,9 +257,9 @@ class CoverageSelfCheckTests(unittest.TestCase):
             with contextlib.redirect_stdout(output):
                 exit_code = main(["--base-url", url, "--timeout", "20"])
             text = output.getvalue()
-            self.assertEqual(exit_code, 0, text)
-            self.assertIn("passed", text)
-            self.assertIn(PASS, text)
+            assert exit_code == 0, text
+            assert "passed" in text
+            assert "PASS" in text
         finally:
             gateway.shutdown()
             gateway.server_close()
@@ -269,8 +274,8 @@ class CoverageSelfCheckTests(unittest.TestCase):
                 sandbox = Sandbox()
                 try:
                     case = drive(client, sandbox, 20)
-                    self.assertEqual(case.status, PASS)
-                    self.assertEqual(sandbox.content(), FINAL_TEXT)
+                    assert case.status == PASSED
+                    assert sandbox.content() == FINAL_TEXT
                 finally:
                     shutil.rmtree(sandbox.root, ignore_errors=True)
         finally:
@@ -288,9 +293,9 @@ class CoverageSelfCheckTests(unittest.TestCase):
                     ["--base-url", url, "--timeout", "20", "--model", "stub-model-b"]
                 )
             text = output.getvalue()
-            self.assertEqual(exit_code, 0, text)
-            self.assertIn("stub-b / stub-model-b", text)
-            self.assertNotIn("stub-a / stub-model-a", text)
+            assert exit_code == 0, text
+            assert "stub-b / stub-model-b" in text
+            assert "stub-a / stub-model-a" not in text
         finally:
             gateway.shutdown()
             gateway.server_close()
@@ -305,8 +310,8 @@ class CoverageSelfCheckTests(unittest.TestCase):
                 exit_code = main(
                     ["--base-url", url, "--timeout", "20", "--model", "nope"]
                 )
-            self.assertEqual(exit_code, 2)
-            self.assertIn("no configured provider/model matches", output.getvalue())
+            assert exit_code == 2
+            assert "no configured provider/model matches" in output.getvalue()
         finally:
             gateway.shutdown()
             gateway.server_close()
@@ -317,7 +322,7 @@ class CoverageSelfCheckTests(unittest.TestCase):
 class ReportedCaseTests(unittest.TestCase):
     def test_report_keeps_skip_out_of_the_pass_count(self):
         cases = [
-            Case(client="openai", intended="a", status=PASS),
+            Case(client="openai", intended="a", status=PASSED),
             Case(
                 client="openai",
                 intended="b",
@@ -328,8 +333,8 @@ class ReportedCaseTests(unittest.TestCase):
         ]
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            self.assertEqual(report(cases), 0)
-        self.assertIn("passed 1 · failed 0 · skipped 1", output.getvalue())
+            assert report(cases) == 0
+        assert "passed 1 · failed 0 · skipped 1" in output.getvalue()
 
 
 if __name__ == "__main__":

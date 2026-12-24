@@ -6,13 +6,14 @@ import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
-SERVER = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "src",
-    "headless",
-    "mcp_bridge",
-    "server.py",
+SERVER = str(
+    Path(__file__).resolve().parent.parent
+    / "src"
+    / "headless"
+    / "mcp_bridge"
+    / "server.py"
 )
 
 TOOLS = {
@@ -54,20 +55,18 @@ class McpServerTests(unittest.TestCase):
         self.addCleanup(self.gateway.server_close)
         self.addCleanup(self.gateway.shutdown)
         directory = tempfile.mkdtemp(prefix="gw-tools-")
-        self.tools_file = os.path.join(directory, "tools.json")
-        with open(self.tools_file, "w", encoding="utf-8") as handle:
+        self.tools_file = str(Path(directory) / "tools.json")
+        with Path(self.tools_file).open("w", encoding="utf-8") as handle:
             json.dump(TOOLS, handle)
         env = {
             **os.environ,
-            "GW_BRIDGE_ENDPOINT": "http://127.0.0.1:{}".format(
-                self.gateway.server_port
-            ),
+            "GW_BRIDGE_ENDPOINT": f"http://127.0.0.1:{self.gateway.server_port}",
             "GW_BRIDGE_SESSION": "s1",
             "GW_BRIDGE_TOKEN": "t1",
             "GW_BRIDGE_TOOLS_FILE": self.tools_file,
             "GW_BRIDGE_HTTP_TIMEOUT_SECONDS": "5",
         }
-        self.process = subprocess.Popen(
+        self.process = subprocess.Popen(  # noqa: S603 - fixed argv, test child
             [sys.executable, SERVER],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -91,7 +90,7 @@ class McpServerTests(unittest.TestCase):
         init = self.send(
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
         )
-        self.assertEqual(init["result"]["serverInfo"]["name"], "gwbridge")
+        assert init["result"]["serverInfo"]["name"] == "gwbridge"
         self.process.stdin.write(
             json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
         )
@@ -99,7 +98,7 @@ class McpServerTests(unittest.TestCase):
         listed = self.send(
             {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
         )
-        self.assertEqual([tool["name"] for tool in listed["result"]["tools"]], ["Bash"])
+        assert [tool["name"] for tool in listed["result"]["tools"]] == ["Bash"]
         call = self.send(
             {
                 "jsonrpc": "2.0",
@@ -108,17 +107,17 @@ class McpServerTests(unittest.TestCase):
                 "params": {"name": "Bash", "arguments": {"command": "pwd"}},
             }
         )
-        self.assertEqual(call["result"]["content"][0]["text"], "pwd=/work")
-        self.assertFalse(call["result"]["isError"])
-        self.assertEqual(self.gateway.calls[0]["session"], "s1")
-        self.assertEqual(self.gateway.calls[0]["token"], "t1")
-        self.assertEqual(self.gateway.calls[0]["name"], "Bash")
+        assert call["result"]["content"][0]["text"] == "pwd=/work"
+        assert not call["result"]["isError"]
+        assert self.gateway.calls[0]["session"] == "s1"
+        assert self.gateway.calls[0]["token"] == "t1"  # noqa: S105 - test fixture
+        assert self.gateway.calls[0]["name"] == "Bash"
 
     def test_unknown_method_gets_an_empty_result(self):
         reply = self.send(
             {"jsonrpc": "2.0", "id": 9, "method": "resources/list", "params": {}}
         )
-        self.assertEqual(reply, {"jsonrpc": "2.0", "id": 9, "result": {}})
+        assert reply == {"jsonrpc": "2.0", "id": 9, "result": {}}
 
 
 if __name__ == "__main__":

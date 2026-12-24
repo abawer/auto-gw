@@ -66,7 +66,7 @@ class GatewayTestCase(unittest.TestCase):
         thread.start()
         self.servers.append(server)
         self.threads.append(thread)
-        return "http://127.0.0.1:{}".format(server.server_port)
+        return f"http://127.0.0.1:{server.server_port}"
 
     def start_upstream(self, responder):
         server = ThreadingHTTPServer(("127.0.0.1", 0), UpstreamHandler)
@@ -86,9 +86,9 @@ class GatewayTestCase(unittest.TestCase):
         if payload is not None:
             data = json.dumps(payload).encode()
             headers["Content-Type"] = "application/json"
-        request = Request(base_url + path, data=data, headers=headers)
+        request = Request(base_url + path, data=data, headers=headers)  # noqa: S310 - test-only local HTTP
         try:
-            response = urlopen(request, timeout=10)
+            response = urlopen(request, timeout=10)  # noqa: S310 - test-only local HTTP
         except HTTPError as error:
             response = error
         return response.status, response.headers, response.read()

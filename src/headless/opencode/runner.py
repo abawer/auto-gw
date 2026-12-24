@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
-from typing import Any
 
 STDERR_ERROR_RE = re.compile(r'error\.error="((?:[^"\\]|\\.)*)"')
 FATAL_HEADLESS_ERROR_MARKERS = (
@@ -25,7 +24,7 @@ FATAL_HEADLESS_ERROR_MARKERS = (
 )
 
 
-def build_command(command: str, model: str, agent: Any = None) -> list[str]:
+def build_command(command: str, model: str, agent: object = None) -> list[str]:
     """Build the `opencode run` argv for one headless request.
 
     `--log-level` takes a lowercase level (2.4+); an upper-case `ERROR` is
@@ -49,7 +48,7 @@ def build_command(command: str, model: str, agent: Any = None) -> list[str]:
     return argv
 
 
-def _parse_event(line: str) -> dict[str, Any] | None:
+def _parse_event(line: str) -> dict[str, object] | None:
     try:
         event = json.loads(line)
     except json.JSONDecodeError:
@@ -57,14 +56,14 @@ def _parse_event(line: str) -> dict[str, Any] | None:
     return event if isinstance(event, dict) else None
 
 
-def _event_text(event: Mapping[str, Any]) -> str | None:
+def _event_text(event: Mapping[str, object]) -> str | None:
     part = event.get("part")
     if isinstance(part, dict) and isinstance(part.get("text"), str):
         return part["text"]
     return None
 
 
-def _event_error(event: Mapping[str, Any]) -> str | None:
+def _event_error(event: Mapping[str, object]) -> str | None:
     error = event.get("error")
     if isinstance(error, dict):
         return error.get("message") or error.get("name") or str(error)

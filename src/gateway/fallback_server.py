@@ -1,9 +1,10 @@
+# Server logs intentionally use print(..., flush=True) for container stdout.
+# ruff: noqa: T201
 from __future__ import annotations
 
 import os
 import threading
 from http.server import ThreadingHTTPServer
-from typing import Any
 
 from src.gateway.discovery import (
     DiscoveryScheduler,
@@ -24,7 +25,7 @@ class FallbackServer(ThreadingHTTPServer):
     def __init__(
         self,
         address: tuple[str, int],
-        providers: list[dict[str, Any]],
+        providers: list[dict[str, object]],
         models: list[str] | None = None,
         *,
         store: StateStore | None = None,
@@ -43,7 +44,7 @@ class FallbackServer(ThreadingHTTPServer):
         self.headless_budget_seconds = self._budget(None)
         self.adapters: dict[str, ProviderAdapter] = {}
         self.provider_by_family: dict[str, Provider] = {}
-        self.config_by_key: dict[str, dict[str, Any]] = {}
+        self.config_by_key: dict[str, dict[str, object]] = {}
         self._discovery_scheduler: DiscoveryScheduler | None = None
         self._discovery_environ = self.environ
         if reconcile:
@@ -61,7 +62,7 @@ class FallbackServer(ThreadingHTTPServer):
         super().__init__(address, GatewayHandler)
         self.tool_bridge = self._build_tool_bridge()
 
-    def _build_tool_bridge(self) -> Any:
+    def _build_tool_bridge(self) -> object:
         if not any(adapter.headless for adapter in self.adapters.values()):
             return None
         port = self.server_address[1]
@@ -74,7 +75,7 @@ class FallbackServer(ThreadingHTTPServer):
         print(f"[gateway] MCP tool bridge listening via {endpoint}", flush=True)
         return registry
 
-    def _family(self, config: dict[str, Any]) -> str:
+    def _family(self, config: dict[str, object]) -> str:
         return str(config.get("providerFamily") or provider_family(config.get("name")))
 
     def _api_key_for(self, family: str | None) -> str | None:
@@ -88,7 +89,9 @@ class FallbackServer(ThreadingHTTPServer):
         }.get(family or "")
         return (key or "").strip() or None
 
-    def _with_credentials(self, configs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _with_credentials(
+        self, configs: list[dict[str, object]]
+    ) -> list[dict[str, object]]:
         """Rebuild configs for saved models, restoring credentials from env."""
         configured = []
         for config in configs:
@@ -100,7 +103,7 @@ class FallbackServer(ThreadingHTTPServer):
             configured.append(item)
         return configured
 
-    def _build_adapters(self, configs: list[dict[str, Any]]) -> None:
+    def _build_adapters(self, configs: list[dict[str, object]]) -> None:
         with self.providers_lock:
             live = {
                 row["key"]: row
@@ -135,7 +138,7 @@ class FallbackServer(ThreadingHTTPServer):
                     del self.adapters[key]
 
     @staticmethod
-    def _validate(providers: list[dict[str, Any]], models: list[str] | None) -> None:
+    def _validate(providers: list[dict[str, object]], models: list[str] | None) -> None:
         if not isinstance(providers, list) or not providers:
             raise ValueError("Provider list is required")
         if models is None:
@@ -226,11 +229,11 @@ class FallbackServer(ThreadingHTTPServer):
 
     def refresh_adapters(
         self,
-        configs: list[dict[str, Any]],
+        configs: list[dict[str, object]],
         *,
         errors: dict[str, str] | None = None,
         attempted_families: list[str] | None = None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         """Reconcile discovery results and rebuild the adapter registry."""
         with self.providers_lock:
             summary = self.store.reconcile(

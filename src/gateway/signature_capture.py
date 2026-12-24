@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from typing import Any
 
 from src.gateway.thought_signatures import (
     extract_google_thought_signature,
@@ -12,7 +11,7 @@ from src.gateway.thought_signatures import (
 MAX_SIGNATURE_CAPTURE_BYTES = 4 * 1024 * 1024
 
 
-def _tool_calls_of(choice: Mapping[str, Any]) -> Any:
+def _tool_calls_of(choice: Mapping[str, object]) -> object:
     container = choice.get("delta")
     if not isinstance(container, dict):
         container = choice.get("message")
@@ -22,7 +21,7 @@ def _tool_calls_of(choice: Mapping[str, Any]) -> Any:
 class GoogleSignatureCapture:
     """Incrementally extract tool-call thought signatures from JSON or SSE payloads."""
 
-    def __init__(self, headers: Any) -> None:
+    def __init__(self, headers: object) -> None:
         content_type = (headers.get("Content-Type") or "").lower()
         encoding = (headers.get("Content-Encoding") or "").strip().lower()
         self.is_sse = "text/event-stream" in content_type
@@ -34,15 +33,16 @@ class GoogleSignatureCapture:
 
     def feed(self, chunk: bytes) -> None:
         if self.disabled or not chunk:
-            return
+            return None
         self._captured_bytes += len(chunk)
         if self._captured_bytes > MAX_SIGNATURE_CAPTURE_BYTES:
             return self._disable()
         if not self.is_sse:
             self._body_buffer.extend(chunk)
-            return
+            return None
         self._line_buffer.extend(chunk)
         self._drain_lines()
+        return None
 
     def _disable(self) -> None:
         self.disabled = True
@@ -73,7 +73,7 @@ class GoogleSignatureCapture:
         if isinstance(event, dict):
             self._capture_event(event)
 
-    def _capture_event(self, event: dict[str, Any]) -> None:
+    def _capture_event(self, event: dict[str, object]) -> None:
         choices = event.get("choices")
         if not isinstance(choices, list):
             return
@@ -81,7 +81,7 @@ class GoogleSignatureCapture:
             if isinstance(choice, dict):
                 self._capture_choice(choice, choice_pos)
 
-    def _capture_choice(self, choice: dict[str, Any], choice_pos: int) -> None:
+    def _capture_choice(self, choice: dict[str, object], choice_pos: int) -> None:
         tool_calls = _tool_calls_of(choice)
         if not isinstance(tool_calls, list):
             return
@@ -90,7 +90,9 @@ class GoogleSignatureCapture:
             if isinstance(call, dict):
                 self._capture_call(call, choice_idx, tc_pos)
 
-    def _capture_call(self, call: dict[str, Any], choice_idx: Any, tc_pos: int) -> None:
+    def _capture_call(
+        self, call: dict[str, object], choice_idx: object, tc_pos: int
+    ) -> None:
         slot = self._pending.setdefault((choice_idx, call.get("index", tc_pos)), {})
         call_id = call.get("id")
         if isinstance(call_id, str) and call_id:

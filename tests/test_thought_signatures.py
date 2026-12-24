@@ -24,20 +24,17 @@ class ThoughtSignatureCacheTests(unittest.TestCase):
                 ttl_seconds=10,
             )
             cache.put("s1", {"c1": "sig1", "c2": "sig2", "c3": "sig3"})
-            self.assertEqual(
-                cache.get_session_signatures("s1"),
-                {"c2": "sig2", "c3": "sig3"},
-            )
+            assert cache.get_session_signatures("s1") == {"c2": "sig2", "c3": "sig3"}
 
             cache.put("s2", {"c4": "sig4"})
             cache.put("s3", {"c5": "sig5"})
-            self.assertEqual(cache.get_session_signatures("s1"), {})
-            self.assertEqual(cache.get_session_signatures("s2"), {"c4": "sig4"})
-            self.assertEqual(cache.get_session_signatures("s3"), {"c5": "sig5"})
+            assert cache.get_session_signatures("s1") == {}
+            assert cache.get_session_signatures("s2") == {"c4": "sig4"}
+            assert cache.get_session_signatures("s3") == {"c5": "sig5"}
 
             clock["now"] += 11.0
-            self.assertEqual(cache.get_session_signatures("s2"), {})
-            self.assertEqual(cache.get_session_signatures("s3"), {})
+            assert cache.get_session_signatures("s2") == {}
+            assert cache.get_session_signatures("s3") == {}
 
     def test_flush_scopes_are_isolated(self):
         cache = ThoughtSignatureCache()
@@ -45,11 +42,11 @@ class ThoughtSignatureCacheTests(unittest.TestCase):
         cache.put("s2", {"c2": "sig2"})
 
         cache.flush_session("s1")
-        self.assertEqual(cache.get_session_signatures("s1"), {})
-        self.assertEqual(cache.get_session_signatures("s2"), {"c2": "sig2"})
+        assert cache.get_session_signatures("s1") == {}
+        assert cache.get_session_signatures("s2") == {"c2": "sig2"}
 
         cache.flush_all()
-        self.assertEqual(cache.get_session_signatures("s2"), {})
+        assert cache.get_session_signatures("s2") == {}
 
     def test_adds_validator_and_restores_cached_signatures(self):
         payload = {
@@ -68,23 +65,20 @@ class ThoughtSignatureCacheTests(unittest.TestCase):
         used_cached = cache.fill_missing(payload, "session-1")
 
         calls = payload["messages"][0]["tool_calls"]
-        self.assertTrue(used_cached)
-        self.assertEqual(
-            calls[0]["extra_content"]["google"]["thought_signature"],
-            "skip_thought_signature_validator",
+        assert used_cached
+        assert (
+            calls[0]["extra_content"]["google"]["thought_signature"]
+            == "skip_thought_signature_validator"
         )
-        self.assertEqual(
-            calls[1]["extra_content"]["google"]["thought_signature"],
-            "cached_signature",
+        assert (
+            calls[1]["extra_content"]["google"]["thought_signature"]
+            == "cached_signature"
         )
 
     def test_session_key_prefers_headers_and_falls_back_to_conversation(self):
-        self.assertEqual(
-            request_session_key(
-                {"X-OpenCode-Session": " abc "},
-                {"messages": []},
-            ),
-            "hdr:abc",
+        assert (
+            request_session_key({"X-OpenCode-Session": " abc "}, {"messages": []})
+            == "hdr:abc"
         )
         first = request_session_key(
             {}, {"messages": [{"role": "user", "content": "hi"}]}
@@ -98,8 +92,8 @@ class ThoughtSignatureCacheTests(unittest.TestCase):
                 ]
             },
         )
-        self.assertEqual(first, second)
-        self.assertEqual(request_session_key({}, {}), "conv:empty")
+        assert first == second
+        assert request_session_key({}, {}) == "conv:empty"
 
 
 class ThoughtSignatureGatewayTests(GatewayTestCase):
@@ -194,7 +188,7 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
             "/chat/completions",
             {"model": "auto", "messages": [{"role": "user", "content": "list files"}]},
         )
-        self.assertEqual(status, 200)
+        assert status == 200
 
         status, _, _ = self.request(
             gateway_url + "/v1",
@@ -218,11 +212,11 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
                 ],
             },
         )
-        self.assertEqual(status, 200)
+        assert status == 200
         restored_json_sig = native.calls[1][1]["messages"][1]["tool_calls"][0][
             "extra_content"
         ]["google"]["thought_signature"]
-        self.assertEqual(restored_json_sig, "sig_json_real")
+        assert restored_json_sig == "sig_json_real"
 
         status, _, _ = self.request(
             gateway_url + "/v1",
@@ -245,11 +239,11 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
                 ],
             },
         )
-        self.assertEqual(status, 200)
+        assert status == 200
         restored_sse_sig = native.calls[2][1]["messages"][1]["tool_calls"][0][
             "extra_content"
         ]["google"]["thought_signature"]
-        self.assertEqual(restored_sse_sig, "sig_sse_real")
+        assert restored_sse_sig == "sig_sse_real"
 
     def test_flushes_thought_signature_cache_on_new_session_and_mid_session_fallback(
         self,
@@ -329,7 +323,7 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
             {"model": "auto", "messages": [{"role": "user", "content": "start"}]},
             extra_headers=session_headers,
         )
-        self.assertEqual(status, 200)
+        assert status == 200
 
         status, _, _ = self.request(
             gateway_url + "/v1",
@@ -353,12 +347,12 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
             },
             extra_headers=other_session_headers,
         )
-        self.assertEqual(status, 200)
-        self.assertEqual(
+        assert status == 200
+        assert (
             native.calls[-1][1]["messages"][1]["tool_calls"][0]["extra_content"][
                 "google"
-            ]["thought_signature"],
-            "skip_thought_signature_validator",
+            ]["thought_signature"]
+            == "skip_thought_signature_validator"
         )
 
         native_mode["status"] = 429
@@ -384,22 +378,21 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
             },
             extra_headers=session_headers,
         )
-        self.assertEqual(status, 200)
-        self.assertEqual(headers.get("X-Fallback-Provider"), "freebuff")
-        self.assertEqual(len(backup.calls), 1)
-        self.assertEqual(
+        assert status == 200
+        assert headers.get("X-Fallback-Provider") == "freebuff"
+        assert len(backup.calls) == 1
+        assert (
             native.calls[-1][1]["messages"][1]["tool_calls"][0]["extra_content"][
                 "google"
-            ]["thought_signature"],
-            "sig_turn_1",
+            ]["thought_signature"]
+            == "sig_turn_1"
         )
 
         native_adapter = next(
             a for a in gateway_server.provider_snapshot() if a.name == "google-native"
         )
-        self.assertTrue(
-            self._front_provider(gateway_server, native_adapter),
-            "the native provider never became the front candidate",
+        assert self._front_provider(gateway_server, native_adapter), (
+            "the native provider never became the front candidate"
         )
         native_mode["status"] = 200
         status, _, _ = self.request(
@@ -424,12 +417,12 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
             },
             extra_headers=session_headers,
         )
-        self.assertEqual(status, 200)
-        self.assertEqual(
+        assert status == 200
+        assert (
             native.calls[-1][1]["messages"][1]["tool_calls"][0]["extra_content"][
                 "google"
-            ]["thought_signature"],
-            "sig_turn_1",
+            ]["thought_signature"]
+            == "sig_turn_1"
         )
 
         status, _, _ = self.request(
@@ -441,7 +434,7 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
             },
             extra_headers=session_headers,
         )
-        self.assertEqual(status, 200)
+        assert status == 200
         native_cache = next(
             a for a in gateway_server.provider_snapshot() if a.name == "google-native"
         ).signature_cache
@@ -455,10 +448,9 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
             },
             extra_headers=session_headers,
         )
-        self.assertEqual(status, 200)
-        self.assertNotIn(
-            "call_old",
-            native_cache.get_session_signatures("hdr:session-alpha"),
+        assert status == 200
+        assert "call_old" not in native_cache.get_session_signatures(
+            "hdr:session-alpha"
         )
 
     def test_adapter_invalidates_cached_signature_on_4xx_and_is_session_isolated(self):
@@ -481,7 +473,7 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
             }
         )
         cache = adapter.signature_cache
-        self.assertIsNotNone(cache)
+        assert cache is not None
         cache.put(session_a, {"call_1": "sig_a"})
         cache.put(session_b, {"call_1": "sig_b"})
 
@@ -509,15 +501,12 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
             session_id="session-a",
             session_key=session_a,
         )
-        self.assertEqual(result["kind"], "success")
-        self.assertEqual(result["status"], 400)
-        self.assertEqual(cache.get_session_signatures(session_a), {})
-        self.assertEqual(cache.get_session_signatures(session_b), {"call_1": "sig_b"})
+        assert result["kind"] == "success"
+        assert result["status"] == 400
+        assert cache.get_session_signatures(session_a) == {}
+        assert cache.get_session_signatures(session_b) == {"call_1": "sig_b"}
         sent_call = native_calls[0]["messages"][1]["tool_calls"][0]
-        self.assertEqual(
-            sent_call["extra_content"]["google"]["thought_signature"],
-            "sig_a",
-        )
+        assert sent_call["extra_content"]["google"]["thought_signature"] == "sig_a"
 
 
 if __name__ == "__main__":

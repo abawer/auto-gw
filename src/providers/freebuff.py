@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping
-from typing import Any
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
@@ -10,7 +9,7 @@ DEFAULT_FREEBUFF_BASE_URL = "http://127.0.0.1:8787/v1"
 DEFAULT_FREEBUFF_CATALOG_TIMEOUT_SECONDS = 8.0
 
 
-def _catalog_entries(value: Any) -> list[Any]:
+def _catalog_entries(value: object) -> list[object]:
     if isinstance(value, dict):
         value = value.get("data") or value.get("models")
     return value if isinstance(value, list) else []
@@ -34,7 +33,7 @@ def _is_valid_model_id(model_id: str) -> bool:
     )
 
 
-def _is_free_entry(entry: Mapping[str, Any]) -> bool:
+def _is_free_entry(entry: Mapping[str, object]) -> bool:
     if entry.get("available") is False:
         return False
     if entry.get("premium") is True or entry.get("isFree") is False:
@@ -44,7 +43,7 @@ def _is_free_entry(entry: Mapping[str, Any]) -> bool:
 
 
 def filter_freebuff_free_models(
-    entries: Any, exclusions: Iterable[Any] = ()
+    entries: object, exclusions: Iterable[object] = ()
 ) -> list[str]:
     """Return unique free Freebuff model IDs in catalog order."""
     lowered_exclusions = [
@@ -76,17 +75,17 @@ def fetch_freebuff_models(
     base_url: str,
     api_key: str | None,
     timeout: float = DEFAULT_FREEBUFF_CATALOG_TIMEOUT_SECONDS,
-) -> list[Any]:
+) -> list[object]:
     """Fetch the local Freebuff proxy model catalog."""
     headers = {"Accept": "application/json", "User-Agent": "auto-gw"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    request = Request(
+    request = Request(  # noqa: S310 - configured upstream URL
         base_url.rstrip("/") + "/models",
         headers=headers,
         method="GET",
     )
-    with urlopen(request, timeout=timeout) as response:
+    with urlopen(request, timeout=timeout) as response:  # noqa: S310 - configured upstream URL
         payload = json.loads(response.read().decode("utf-8"))
     entries = _catalog_entries(payload)
     if not entries:

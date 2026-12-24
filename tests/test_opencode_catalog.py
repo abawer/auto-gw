@@ -3,6 +3,8 @@ import unittest
 from unittest import mock
 from urllib.error import URLError
 
+import pytest
+
 from src.providers.opencode import (
     discover_opencode_free_models,
     fetch_opencode_models,
@@ -44,23 +46,23 @@ CATALOG = [
 
 class OpenCodeCatalogTests(unittest.TestCase):
     def test_keeps_free_chat_tool_capable_models_in_catalog_order(self):
-        self.assertEqual(
-            filter_opencode_free_models(CATALOG),
-            ["big-pickle", "nemotron-free", "flag-free"],
-        )
+        assert filter_opencode_free_models(CATALOG) == [
+            "big-pickle",
+            "nemotron-free",
+            "flag-free",
+        ]
 
     def test_filters_blacklisted_models(self):
-        self.assertEqual(
-            filter_opencode_free_models(CATALOG, ["nemotron"]),
-            ["big-pickle", "flag-free"],
-        )
+        assert filter_opencode_free_models(CATALOG, ["nemotron"]) == [
+            "big-pickle",
+            "flag-free",
+        ]
 
     def test_accepts_models_payload(self):
-        self.assertEqual(
-            filter_opencode_free_models({"data": [_model("free-one")]}),
-            ["free-one"],
-        )
-        self.assertEqual(filter_opencode_free_models(None), [])
+        assert filter_opencode_free_models({"data": [_model("free-one")]}) == [
+            "free-one"
+        ]
+        assert filter_opencode_free_models(None) == []
 
     def test_fetches_catalog_without_authorization_by_default(self):
         response = mock.MagicMock()
@@ -72,10 +74,10 @@ class OpenCodeCatalogTests(unittest.TestCase):
         ) as open_url:
             entries = fetch_opencode_models("https://opencode.test/v1")
 
-        self.assertEqual(len(entries), len(CATALOG))
+        assert len(entries) == len(CATALOG)
         request = open_url.call_args.args[0]
-        self.assertEqual(request.full_url, "https://opencode.test/v1/models")
-        self.assertIsNone(request.get_header("Authorization"))
+        assert request.full_url == "https://opencode.test/v1/models"
+        assert request.get_header("Authorization") is None
 
     def test_fetches_catalog_with_bearer_key_when_configured(self):
         response = mock.MagicMock()
@@ -88,7 +90,7 @@ class OpenCodeCatalogTests(unittest.TestCase):
             fetch_opencode_models("https://opencode.test/v1", api_key="sk-test")
 
         request = open_url.call_args.args[0]
-        self.assertEqual(request.get_header("Authorization"), "Bearer sk-test")
+        assert request.get_header("Authorization") == "Bearer sk-test"
 
     def test_discovery_fetches_and_filters_the_catalog(self):
         with mock.patch(
@@ -104,17 +106,17 @@ class OpenCodeCatalogTests(unittest.TestCase):
         fetch.assert_called_once_with(
             "https://opencode.test/v1", api_key="sk-test", timeout=3
         )
-        self.assertEqual(models, ["big-pickle", "flag-free"])
+        assert models == ["big-pickle", "flag-free"]
 
     def test_discovery_surfaces_fetch_failures(self):
-        with mock.patch(
-            "src.providers.opencode.urlopen",
-            side_effect=URLError("offline"),
+        with (
+            mock.patch(
+                "src.providers.opencode.urlopen",
+                side_effect=URLError("offline"),
+            ),
+            pytest.raises(RuntimeError, match="Unable to fetch OpenCode model catalog"),
         ):
-            with self.assertRaisesRegex(
-                RuntimeError, "Unable to fetch OpenCode model catalog"
-            ):
-                discover_opencode_free_models("https://opencode.test/v1")
+            discover_opencode_free_models("https://opencode.test/v1")
 
 
 if __name__ == "__main__":

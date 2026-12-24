@@ -19,7 +19,6 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any
 
 # Spelling variants seen for the same argument across harnesses. Names are
 # compared after lower-casing and dropping separators, so "file_path",
@@ -35,9 +34,9 @@ _ALIAS_GROUPS: tuple[frozenset[str], ...] = (
 _SEPARATORS = re.compile(r"[^a-z0-9]+")
 
 
-def tool_argument_schemas(tools: Any) -> dict[str, dict[str, Any]]:
+def tool_argument_schemas(tools: object) -> dict[str, dict[str, object]]:
     """Map tool name -> JSON schema of its arguments for OpenAI-style tools."""
-    schemas: dict[str, dict[str, Any]] = {}
+    schemas: dict[str, dict[str, object]] = {}
     for entry in tools if isinstance(tools, list) else []:
         if not isinstance(entry, dict):
             continue
@@ -51,13 +50,13 @@ def tool_argument_schemas(tools: Any) -> dict[str, dict[str, Any]]:
     return schemas
 
 
-def _normalize_name(name: Any) -> str:
+def _normalize_name(name: object) -> str:
     if not isinstance(name, str):
         return ""
     return _SEPARATORS.sub("", name.lower())
 
 
-def _alias_group(name: Any) -> frozenset[str] | None:
+def _alias_group(name: object) -> frozenset[str] | None:
     key = _normalize_name(name)
     for group in _ALIAS_GROUPS:
         if key in group:
@@ -65,12 +64,14 @@ def _alias_group(name: Any) -> frozenset[str] | None:
     return None
 
 
-def _properties(schema: Mapping[str, Any]) -> dict[str, Any]:
+def _properties(schema: Mapping[str, object]) -> dict[str, object]:
     properties = schema.get("properties")
     return properties if isinstance(properties, dict) else {}
 
 
-def _wanted_keys(schema: Mapping[str, Any], declared: Mapping[str, Any]) -> list[str]:
+def _wanted_keys(
+    schema: Mapping[str, object], declared: Mapping[str, object]
+) -> list[str]:
     """Declared properties the call is expected to carry."""
     required = schema.get("required")
     if isinstance(required, list):
@@ -80,14 +81,16 @@ def _wanted_keys(schema: Mapping[str, Any], declared: Mapping[str, Any]) -> list
     return list(declared)
 
 
-def _name_matches(incoming: Any, wanted: str) -> bool:
+def _name_matches(incoming: object, wanted: str) -> bool:
     if _normalize_name(incoming) == _normalize_name(wanted):
         return True
     group = _alias_group(wanted)
     return group is not None and _normalize_name(incoming) in group
 
 
-def _plan_renames(args: Mapping[str, Any], schema: Mapping[str, Any]) -> dict[str, str]:
+def _plan_renames(
+    args: Mapping[str, object], schema: Mapping[str, object]
+) -> dict[str, str]:
     """Map incoming argument keys to the schema keys that should hold them."""
     declared = _properties(schema)
     if not declared:
@@ -110,21 +113,21 @@ def _plan_renames(args: Mapping[str, Any], schema: Mapping[str, Any]) -> dict[st
 
 
 def repair_arguments(
-    arguments: Mapping[str, Any], schema: Mapping[str, Any]
-) -> tuple[dict[str, Any], bool]:
+    arguments: Mapping[str, object], schema: Mapping[str, object]
+) -> tuple[dict[str, object], bool]:
     """Rename mismatched argument keys of one call, preserving their order."""
     if not isinstance(arguments, Mapping) or not isinstance(schema, Mapping):
         return dict(arguments) if isinstance(arguments, Mapping) else {}, False
     renames = _plan_renames(arguments, schema)
     if not renames:
         return dict(arguments), False
-    repaired: dict[str, Any] = {}
+    repaired: dict[str, object] = {}
     for key, value in arguments.items():
         repaired[renames.get(key, key)] = value
     return repaired, True
 
 
-def repair_arguments_json(text: Any, schema: Any) -> tuple[Any, bool]:
+def repair_arguments_json(text: object, schema: object) -> tuple[object, bool]:
     """Repair the JSON-encoded arguments string of a single tool call."""
     if not isinstance(text, str) or not text.strip() or not isinstance(schema, dict):
         return text, False
@@ -141,7 +144,7 @@ def repair_arguments_json(text: Any, schema: Any) -> tuple[Any, bool]:
     return encoded, True
 
 
-def _repair_call(call: Any, schemas: Mapping[str, Mapping[str, Any]]) -> bool:
+def _repair_call(call: object, schemas: Mapping[str, Mapping[str, object]]) -> bool:
     if not isinstance(call, dict):
         return False
     function = call.get("function")
@@ -166,7 +169,7 @@ def _repair_call(call: Any, schemas: Mapping[str, Mapping[str, Any]]) -> bool:
 
 
 def repair_response_arguments(
-    body: bytes, schemas: Mapping[str, Mapping[str, Any]]
+    body: bytes, schemas: Mapping[str, Mapping[str, object]]
 ) -> tuple[bytes, bool]:
     """Repair tool-call arguments of a non-stream chat completion body."""
     if not schemas:
@@ -192,9 +195,9 @@ def repair_response_arguments(
     return encoded.encode("utf-8"), True
 
 
-def _sse_events(text: str) -> list[dict[str, Any] | str] | None:
+def _sse_events(text: str) -> list[dict[str, object] | str] | None:
     """Parsed SSE payloads, with "[DONE]" kept verbatim; None if unparseable."""
-    events: list[dict[str, Any] | str] = []
+    events: list[dict[str, object] | str] = []
     for block in text.replace("\r\n", "\n").split("\n\n"):
         data = "\n".join(
             line[5:].lstrip() for line in block.split("\n") if line.startswith("data:")
@@ -215,10 +218,10 @@ def _sse_events(text: str) -> list[dict[str, Any] | str] | None:
 
 
 def _accumulate_calls(
-    events: Sequence[Mapping[str, Any]],
-) -> dict[tuple[Any, Any], dict[str, Any]]:
+    events: Sequence[Mapping[str, object]],
+) -> dict[tuple[object, object], dict[str, object]]:
     """Group streamed tool-call fragments per (choice index, call index)."""
-    calls: dict[tuple[Any, Any], dict[str, Any]] = {}
+    calls: dict[tuple[object, object], dict[str, object]] = {}
     for event in events:
         for choice in event.get("choices") or []:
             if not isinstance(choice, dict):
@@ -244,7 +247,7 @@ def _accumulate_calls(
     return calls
 
 
-def _apply_record(record: Mapping[str, Any], schemas: Mapping[str, Any]) -> bool:
+def _apply_record(record: Mapping[str, object], schemas: Mapping[str, object]) -> bool:
     name = "".join(record["name"]).strip()
     schema = schemas.get(name)
     slots = record["slots"]
@@ -261,7 +264,7 @@ def _apply_record(record: Mapping[str, Any], schemas: Mapping[str, Any]) -> bool
     return True
 
 
-def _render_sse(events: Iterable[dict[str, Any] | str]) -> bytes:
+def _render_sse(events: Iterable[dict[str, object] | str]) -> bytes:
     chunks = []
     for event in events:
         if isinstance(event, str):
@@ -273,7 +276,7 @@ def _render_sse(events: Iterable[dict[str, Any] | str]) -> bytes:
 
 
 def repair_sse_arguments(
-    body: bytes, schemas: Mapping[str, Mapping[str, Any]]
+    body: bytes, schemas: Mapping[str, Mapping[str, object]]
 ) -> tuple[bytes, bool]:
     """Repair streamed tool-call argument fragments in a buffered SSE body."""
     if not schemas:

@@ -1,12 +1,12 @@
 #!/usr/bin/python3
-import os
+import importlib
 import sys
+from pathlib import Path
 
-PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
-if PROJECT_DIR not in sys.path:
-    sys.path.insert(0, PROJECT_DIR)
-
-from src.ops.management import main
+PROJECT_DIR = Path(__file__).resolve().parent
+if str(PROJECT_DIR) not in sys.path:
+    sys.path.insert(0, str(PROJECT_DIR))
 
 if __name__ == "__main__":
+    main = importlib.import_module("src.ops.management").main
     raise SystemExit(main())

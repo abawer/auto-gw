@@ -48,20 +48,17 @@ class ProviderAdapterTests(unittest.TestCase):
                 session_key="hdr:s1",
             )
 
-        self.assertEqual(result["kind"], "success")
-        self.assertEqual(result["status"], 200)
+        assert result["kind"] == "success"
+        assert result["status"] == 200
         body = json.loads(result["body"])
-        self.assertEqual(body["choices"][0]["message"]["content"], "pong")
-        self.assertEqual(body["model"], "big-pickle")
+        assert body["choices"][0]["message"]["content"] == "pong"
+        assert body["model"] == "big-pickle"
         command = popen.call_args.args[0]
-        self.assertEqual(
-            command[:5],
-            ["opencode", "run", "--format", "json", "--model"],
-        )
-        self.assertEqual(command[5], "opencode/big-pickle")
-        self.assertIn("--print-logs", command)
-        self.assertIn("USER:", prompts[0])
-        self.assertIn("pong", prompts[0])
+        assert command[:5] == ["opencode", "run", "--format", "json", "--model"]
+        assert command[5] == "opencode/big-pickle"
+        assert "--print-logs" in command
+        assert "USER:" in prompts[0]
+        assert "pong" in prompts[0]
 
     def test_headless_opencode_adapter_streams_sse_when_requested(self):
         payload = {
@@ -88,15 +85,12 @@ class ProviderAdapterTests(unittest.TestCase):
                 session_id="s1",
                 session_key="hdr:s1",
             )
-        self.assertEqual(result["status"], 200)
-        self.assertIn("text/event-stream", result["headers"]["Content-Type"])
+        assert result["status"] == 200
+        assert "text/event-stream" in result["headers"]["Content-Type"]
         body = result["body"].decode()
-        self.assertIn(
-            '"delta":{"role":"assistant","content":"pong"}',
-            body,
-        )
-        self.assertIn('"finish_reason":"stop"', body)
-        self.assertTrue(body.rstrip().endswith("data: [DONE]"))
+        assert '"delta":{"role":"assistant","content":"pong"}' in body
+        assert '"finish_reason":"stop"' in body
+        assert body.rstrip().endswith("data: [DONE]")
 
     def test_headless_opencode_adapter_retries_on_cli_failure(self):
         payload = {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}
@@ -122,8 +116,8 @@ class ProviderAdapterTests(unittest.TestCase):
                 session_id="s1",
                 session_key="hdr:s1",
             )
-        self.assertEqual(result["kind"], "retry")
-        self.assertEqual(result["status"], 429)
+        assert result["kind"] == "retry"
+        assert result["status"] == 429
 
     def test_headless_codex_adapter_uses_cli_and_returns_openai_response(self):
         payload = {
@@ -169,20 +163,23 @@ class ProviderAdapterTests(unittest.TestCase):
                 session_key="hdr:s1",
             )
 
-        self.assertEqual(result["kind"], "success")
-        self.assertEqual(result["status"], 200)
+        assert result["kind"] == "success"
+        assert result["status"] == 200
         body = json.loads(result["body"])
-        self.assertEqual(body["choices"][0]["message"]["content"], "pong")
-        self.assertEqual(body["model"], "gpt-6-luna")
+        assert body["choices"][0]["message"]["content"] == "pong"
+        assert body["model"] == "gpt-6-luna"
         command = popen.call_args.args[0]
-        self.assertEqual(
-            command[:5],
-            ["codex", "exec", "--json", "--skip-git-repo-check", "--model"],
-        )
-        self.assertEqual(command[5], "gpt-6-luna")
-        self.assertIn("USER:", prompts[0])
-        self.assertIn("pong", prompts[0])
-        self.assertTrue(adapter.headless)
+        assert command[:5] == [
+            "codex",
+            "exec",
+            "--json",
+            "--skip-git-repo-check",
+            "--model",
+        ]
+        assert command[5] == "gpt-6-luna"
+        assert "USER:" in prompts[0]
+        assert "pong" in prompts[0]
+        assert adapter.headless
 
     def test_headless_freepi_adapter_passes_extension_and_agent_dir(self):
         payload = {
@@ -195,7 +192,7 @@ class ProviderAdapterTests(unittest.TestCase):
                 "model": "particle",
                 "freepiHeadless": True,
                 "freepiCommand": "pi",
-                "freepiAgentDir": "/tmp/freepi-agent",
+                "freepiAgentDir": "/fixture/freepi-agent",
                 "freepiProvider": "free-pi",
                 "retryStatuses": [429, 502, 503],
                 "retryOnNetworkError": True,
@@ -221,33 +218,27 @@ class ProviderAdapterTests(unittest.TestCase):
                 session_key="hdr:s1",
             )
 
-        self.assertEqual(result["kind"], "success")
-        self.assertEqual(result["status"], 200)
+        assert result["kind"] == "success"
+        assert result["status"] == 200
         body = json.loads(result["body"])
-        self.assertEqual(body["choices"][0]["message"]["content"], "pong")
-        self.assertEqual(body["model"], "particle")
+        assert body["choices"][0]["message"]["content"] == "pong"
+        assert body["model"] == "particle"
         command = popen.call_args.args[0]
-        self.assertEqual(
-            command[:8],
-            [
-                "pi",
-                "--print",
-                "--mode",
-                "json",
-                "--no-session",
-                "--agent-dir",
-                "/tmp/freepi-agent",
-                "--provider",
-            ],
-        )
-        self.assertEqual(command[command.index("--provider") + 1], "free-pi")
-        self.assertEqual(command[command.index("--model") + 1], "particle")
-        self.assertEqual(
-            command[command.index("--extension") + 1],
-            str(DEFAULT_EXTENSION),
-        )
+        assert command[:8] == [
+            "pi",
+            "--print",
+            "--mode",
+            "json",
+            "--no-session",
+            "--agent-dir",
+            "/fixture/freepi-agent",
+            "--provider",
+        ]
+        assert command[command.index("--provider") + 1] == "free-pi"
+        assert command[command.index("--model") + 1] == "particle"
+        assert command[command.index("--extension") + 1] == str(DEFAULT_EXTENSION)
         env = popen.call_args.kwargs["env"]
-        self.assertEqual(env["PI_CODING_AGENT_DIR"], "/tmp/freepi-agent")
+        assert env["PI_CODING_AGENT_DIR"] == "/fixture/freepi-agent"
 
     def test_headless_freepi_adapter_retries_on_cli_failure(self):
         payload = {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}
@@ -257,7 +248,7 @@ class ProviderAdapterTests(unittest.TestCase):
                 "model": "particle",
                 "freepiHeadless": True,
                 "freepiCommand": "pi",
-                "freepiAgentDir": "/tmp/freepi-agent",
+                "freepiAgentDir": "/fixture/freepi-agent",
                 "freepiProvider": "free-pi",
                 "retryStatuses": [429, 502, 503],
                 "retryOnNetworkError": True,
@@ -275,7 +266,7 @@ class ProviderAdapterTests(unittest.TestCase):
                 session_id="s1",
                 session_key="hdr:s1",
             )
-        self.assertEqual(result["kind"], "retry")
+        assert result["kind"] == "retry"
 
     def test_headless_codex_adapter_retries_on_turn_failure(self):
         payload = {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}
@@ -301,8 +292,8 @@ class ProviderAdapterTests(unittest.TestCase):
                 session_id="s1",
                 session_key="hdr:s1",
             )
-        self.assertEqual(result["kind"], "retry")
-        self.assertEqual(result["status"], 429)
+        assert result["kind"] == "retry"
+        assert result["status"] == 429
 
     def _bridge_adapter(self):
         adapter = ProviderAdapter(
@@ -349,15 +340,15 @@ class ProviderAdapterTests(unittest.TestCase):
             session_id="s1",
             session_key="hdr:s1",
         )
-        self.assertEqual(result["kind"], "success")
+        assert result["kind"] == "success"
         body = json.loads(result["body"])
         choice = body["choices"][0]
-        self.assertEqual(choice["finish_reason"], "tool_calls")
-        self.assertEqual(choice["message"]["tool_calls"][0]["id"], "call_1")
+        assert choice["finish_reason"] == "tool_calls"
+        assert choice["message"]["tool_calls"][0]["id"] == "call_1"
         turn = adapter.tool_bridge.turn.call_args
-        self.assertEqual(turn.kwargs["cli"], "codex")
-        self.assertEqual(turn.kwargs["model"], "gpt-6-luna")
-        self.assertEqual(turn.kwargs["max_corrective_retries"], 3)
+        assert turn.kwargs["cli"] == "codex"
+        assert turn.kwargs["model"] == "gpt-6-luna"
+        assert turn.kwargs["max_corrective_retries"] == 3
 
     def test_mcp_bridge_shapes_final_answer(self):
         adapter = self._bridge_adapter()
@@ -371,8 +362,8 @@ class ProviderAdapterTests(unittest.TestCase):
         )
         body = json.loads(result["body"])
         choice = body["choices"][0]
-        self.assertEqual(choice["finish_reason"], "stop")
-        self.assertEqual(choice["message"]["content"], "host is nuc")
+        assert choice["finish_reason"] == "stop"
+        assert choice["message"]["content"] == "host is nuc"
 
     def test_mcp_bridge_failure_is_retryable(self):
         adapter = self._bridge_adapter()
@@ -384,8 +375,8 @@ class ProviderAdapterTests(unittest.TestCase):
             session_id="s1",
             session_key="hdr:s1",
         )
-        self.assertEqual(result["kind"], "retry")
-        self.assertEqual(result["status"], 429)
+        assert result["kind"] == "retry"
+        assert result["status"] == 429
 
     def test_mcp_bridge_not_used_without_tools(self):
         payload = {
@@ -405,13 +396,13 @@ class ProviderAdapterTests(unittest.TestCase):
                 session_key="hdr:s1",
             )
         adapter.tool_bridge.turn.assert_not_called()
-        self.assertEqual(result["kind"], "success")
+        assert result["kind"] == "success"
 
     def test_http_adapter_is_not_headless(self):
         adapter = ProviderAdapter(
             {"name": "http", "baseUrl": "http://127.0.0.1:1/v1", "model": "m1"}
         )
-        self.assertFalse(adapter.headless)
+        assert not adapter.headless
 
     def test_headless_adapter_marks_and_clears_cooldown(self):
         adapter = ProviderAdapter(
@@ -423,11 +414,11 @@ class ProviderAdapterTests(unittest.TestCase):
             }
         )
 
-        self.assertFalse(adapter.in_cooldown())
+        assert not adapter.in_cooldown()
         adapter.mark_cooldown()
-        self.assertTrue(adapter.in_cooldown())
+        assert adapter.in_cooldown()
         adapter.clear_cooldown()
-        self.assertFalse(adapter.in_cooldown())
+        assert not adapter.in_cooldown()
 
     def test_http_providers_also_honor_cooldown(self):
         adapter = ProviderAdapter(
@@ -441,27 +432,27 @@ class ProviderAdapterTests(unittest.TestCase):
 
         adapter.mark_cooldown()
 
-        self.assertTrue(adapter.in_cooldown())
+        assert adapter.in_cooldown()
         adapter.clear_cooldown()
-        self.assertFalse(adapter.in_cooldown())
+        assert not adapter.in_cooldown()
 
     def test_cooldown_scope_classification(self):
-        self.assertEqual(cooldown_scope(429), "provider")
-        self.assertEqual(cooldown_scope(403, b'{"error":"quota exceeded"}'), "provider")
-        self.assertEqual(cooldown_scope(400, b"usage limit reached"), "provider")
-        self.assertEqual(cooldown_scope(401), "provider")
-        self.assertEqual(cooldown_scope(402), "provider")
-        self.assertEqual(cooldown_scope(404), "model")
-        self.assertEqual(cooldown_scope(400, b"bad model id"), "model")
-        self.assertEqual(cooldown_scope(409), "model")
-        self.assertEqual(cooldown_scope(428), "model")
-        self.assertEqual(cooldown_scope(422), "model")
-        self.assertEqual(cooldown_scope(422, b"unprocessable entity"), "model")
-        self.assertIsNone(cooldown_scope(502))
-        self.assertEqual(cooldown_scope(503), "model")
-        self.assertEqual(cooldown_scope(503, headless=True), "model")
-        self.assertEqual(cooldown_scope(503, b'{"error":"quota exceeded"}'), "provider")
-        self.assertEqual(cooldown_scope(502, headless=True), "provider")
+        assert cooldown_scope(429) == "provider"
+        assert cooldown_scope(403, b'{"error":"quota exceeded"}') == "provider"
+        assert cooldown_scope(400, b"usage limit reached") == "provider"
+        assert cooldown_scope(401) == "provider"
+        assert cooldown_scope(402) == "provider"
+        assert cooldown_scope(404) == "model"
+        assert cooldown_scope(400, b"bad model id") == "model"
+        assert cooldown_scope(409) == "model"
+        assert cooldown_scope(428) == "model"
+        assert cooldown_scope(422) == "model"
+        assert cooldown_scope(422, b"unprocessable entity") == "model"
+        assert cooldown_scope(502) is None
+        assert cooldown_scope(503) == "model"
+        assert cooldown_scope(503, headless=True) == "model"
+        assert cooldown_scope(503, b'{"error":"quota exceeded"}') == "provider"
+        assert cooldown_scope(502, headless=True) == "provider"
 
     def test_sibling_models_share_provider_cooldown_but_not_model_cooldown(self):
         provider = Provider.from_config(
@@ -479,17 +470,17 @@ class ProviderAdapterTests(unittest.TestCase):
             {"name": "kilo-b", "model": "m2", "baseUrl": "http://127.0.0.1:1/v1"},
             provider=provider,
         )
-        self.assertIs(first.provider, sibling.provider)
-        self.assertEqual(first.family, "kilo")
+        assert first.provider is sibling.provider
+        assert first.family == "kilo"
 
         first.mark_cooldown("model")
-        self.assertTrue(first.in_cooldown())
-        self.assertFalse(sibling.in_cooldown())
+        assert first.in_cooldown()
+        assert not sibling.in_cooldown()
 
         first.clear_cooldown()
         first.mark_cooldown("provider")
-        self.assertTrue(first.in_cooldown())
-        self.assertTrue(sibling.in_cooldown())
+        assert first.in_cooldown()
+        assert sibling.in_cooldown()
 
 
 if __name__ == "__main__":

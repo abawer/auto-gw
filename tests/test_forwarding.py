@@ -48,7 +48,7 @@ class ForwardingTests(GatewayTestCase):
                 {"name": "sse", "baseUrl": upstream_url + "/v1", "model": "m1"},
             ]
         )
-        request = Request(
+        request = Request(  # noqa: S310 - test-only local HTTP
             gateway_url + "/v1/chat/completions",
             data=json.dumps(
                 {
@@ -59,11 +59,11 @@ class ForwardingTests(GatewayTestCase):
             ).encode(),
             headers={"Content-Type": "application/json"},
         )
-        response = urlopen(request, timeout=5)
+        response = urlopen(request, timeout=5)  # noqa: S310 - test-only local HTTP
         try:
-            self.assertTrue(first_chunk_sent.wait(timeout=2))
+            assert first_chunk_sent.wait(timeout=2)
             first_bytes = response.read1(4096)
-            self.assertIn(b'"content":"hi"', first_bytes)
+            assert b'"content":"hi"' in first_bytes
         finally:
             release_stream.set()
             response.read()
@@ -144,31 +144,19 @@ class ForwardingTests(GatewayTestCase):
                 "X-OpenCode-Session": "client-session-123",
             },
         )
-        self.assertEqual(status, 200)
-        self.assertEqual(headers.get("Content-Type"), "text/event-stream")
-        self.assertEqual(body, b'data: {"choices":[]}\n\n')
-        self.assertEqual(
-            calls,
-            ["opencode", "google-native", "middle-proxy", "freebuff"],
-        )
-        self.assertEqual(opencode.calls[0][1]["model"], "big-pickle")
-        self.assertEqual(
-            opencode.calls[0][2]["Authorization"],
-            "Bearer client-oc-token",
-        )
+        assert status == 200
+        assert headers.get("Content-Type") == "text/event-stream"
+        assert body == b'data: {"choices":[]}\n\n'
+        assert calls == ["opencode", "google-native", "middle-proxy", "freebuff"]
+        assert opencode.calls[0][1]["model"] == "big-pickle"
+        assert opencode.calls[0][2]["Authorization"] == "Bearer client-oc-token"
         open_code_headers = {
             key.lower(): value for key, value in opencode.calls[0][2].items()
         }
-        self.assertEqual(
-            open_code_headers.get("x-opencode-session"),
-            "client-session-123",
-        )
-        self.assertEqual(native.calls[0][1]["model"], "gemini-3.5-flash-lite")
-        self.assertNotIn("store", native.calls[0][1])
-        self.assertEqual(
-            native.calls[0][2]["Authorization"],
-            "Bearer native-test-key",
-        )
+        assert open_code_headers.get("x-opencode-session") == "client-session-123"
+        assert native.calls[0][1]["model"] == "gemini-3.5-flash-lite"
+        assert "store" not in native.calls[0][1]
+        assert native.calls[0][2]["Authorization"] == "Bearer native-test-key"
 
     def test_forwards_client_authorization_only_to_opencode_providers(self):
         def opencode(payload):
@@ -208,24 +196,18 @@ class ForwardingTests(GatewayTestCase):
                 "X-OpenCode-Session": "ses-1",
             },
         )
-        self.assertEqual(status, 200)
-        self.assertEqual(body, b"ok")
+        assert status == 200
+        assert body == b"ok"
         oc_headers = {k.lower(): v for k, v in opencode_up.calls[0][2].items()}
         native_headers = {k.lower(): v for k, v in native_up.calls[0][2].items()}
-        self.assertEqual(oc_headers.get("authorization"), "Bearer client-secret")
-        self.assertEqual(oc_headers.get("x-opencode-session"), "ses-1")
-        self.assertEqual(
-            native_headers.get("authorization"),
-            "Bearer server-gemini-key",
-        )
-        self.assertNotEqual(
-            native_headers.get("authorization"),
-            "Bearer client-secret",
-        )
+        assert oc_headers.get("authorization") == "Bearer client-secret"
+        assert oc_headers.get("x-opencode-session") == "ses-1"
+        assert native_headers.get("authorization") == "Bearer server-gemini-key"
+        assert native_headers.get("authorization") != "Bearer client-secret"
 
     def test_falls_through_when_provider_is_unreachable(self):
         unavailable = ThreadingHTTPServer(("127.0.0.1", 0), UpstreamHandler)
-        unavailable_url = "http://127.0.0.1:{}".format(unavailable.server_port)
+        unavailable_url = f"http://127.0.0.1:{unavailable.server_port}"
         unavailable.server_close()
         backup_url, backup = self.start_upstream(
             lambda payload: {"status": 200, "body": b"ok"}
@@ -246,9 +228,9 @@ class ForwardingTests(GatewayTestCase):
             "/chat/completions",
             {"model": "auto", "messages": []},
         )
-        self.assertEqual(status, 200)
-        self.assertEqual(body, b"ok")
-        self.assertEqual(len(backup.calls), 1)
+        assert status == 200
+        assert body == b"ok"
+        assert len(backup.calls) == 1
 
     def test_unexpected_exception_is_logged_and_rotates_to_next_provider(self):
         backup_url, backup = self.start_upstream(
@@ -267,13 +249,13 @@ class ForwardingTests(GatewayTestCase):
                 "/chat/completions",
                 {"model": "auto", "messages": []},
             )
-        self.assertEqual(status, 200)
-        self.assertEqual(body, b"ok")
-        self.assertEqual(len(backup.calls), 1)
-        self.assertIn("bad (bad-model) failed with ValueError", output.getvalue())
-        self.assertIn("Traceback", output.getvalue())
+        assert status == 200
+        assert body == b"ok"
+        assert len(backup.calls) == 1
+        assert "bad (bad-model) failed with ValueError" in output.getvalue()
+        assert "Traceback" in output.getvalue()
         snapshot = [provider.name for provider in server.provider_snapshot()]
-        self.assertEqual(snapshot, ["backup", "bad"])
+        assert snapshot == ["backup", "bad"]
 
     def test_unexpected_exception_returns_502_when_no_provider_succeeds(self):
         _, gateway_url = self.start_gateway(
@@ -286,11 +268,11 @@ class ForwardingTests(GatewayTestCase):
                 "/chat/completions",
                 {"model": "auto", "messages": []},
             )
-        self.assertEqual(status, 502)
-        self.assertEqual(
-            json.loads(body), {"error": {"message": "Fallback upstream request failed"}}
-        )
-        self.assertIn("bad (bad-model) failed with ValueError", output.getvalue())
+        assert status == 502
+        assert json.loads(body) == {
+            "error": {"message": "Fallback upstream request failed"}
+        }
+        assert "bad (bad-model) failed with ValueError" in output.getvalue()
 
     def test_adds_google_validator_signature_for_tool_call_history(self):
         first_url, first = self.start_upstream(
@@ -337,14 +319,14 @@ class ForwardingTests(GatewayTestCase):
             },
         )
 
-        self.assertEqual(status, 200)
-        self.assertEqual(body, b"native")
+        assert status == 200
+        assert body == b"native"
         first_tool_call = first.calls[0][1]["messages"][0]["tool_calls"][0]
-        self.assertNotIn("extra_content", first_tool_call)
+        assert "extra_content" not in first_tool_call
         google_tool_call = native.calls[0][1]["messages"][0]["tool_calls"][0]
-        self.assertEqual(
-            google_tool_call["extra_content"]["google"]["thought_signature"],
-            "skip_thought_signature_validator",
+        assert (
+            google_tool_call["extra_content"]["google"]["thought_signature"]
+            == "skip_thought_signature_validator"
         )
 
     def test_preserves_existing_google_thought_signature(self):
@@ -385,14 +367,14 @@ class ForwardingTests(GatewayTestCase):
             },
         )
 
-        self.assertEqual(status, 200)
-        self.assertEqual(body, b"native")
-        self.assertEqual(len(native.calls), 1)
-        self.assertEqual(
+        assert status == 200
+        assert body == b"native"
+        assert len(native.calls) == 1
+        assert (
             native.calls[0][1]["messages"][0]["tool_calls"][0]["extra_content"][
                 "google"
-            ]["thought_signature"],
-            "signature",
+            ]["thought_signature"]
+            == "signature"
         )
 
     def test_does_not_retry_non_retryable_status(self):
@@ -413,9 +395,9 @@ class ForwardingTests(GatewayTestCase):
             "/chat/completions",
             {"model": "auto", "messages": []},
         )
-        self.assertEqual(status, 503)
-        self.assertEqual(body, b'{"error":"unavailable"}')
-        self.assertEqual(backup.calls, [])
+        assert status == 503
+        assert body == b'{"error":"unavailable"}'
+        assert backup.calls == []
 
     def test_falls_through_when_provider_returns_retryable_422(self):
         first_url, first = self.start_upstream(
@@ -444,10 +426,10 @@ class ForwardingTests(GatewayTestCase):
             "/chat/completions",
             {"model": "auto", "messages": []},
         )
-        self.assertEqual(status, 200)
-        self.assertEqual(body, b"ok")
-        self.assertEqual(len(first.calls), 1)
-        self.assertEqual(len(backup.calls), 1)
+        assert status == 200
+        assert body == b"ok"
+        assert len(first.calls) == 1
+        assert len(backup.calls) == 1
 
     def test_non_stream_request_with_sse_upstream_returns_json_completion(self):
         sse = (
@@ -478,13 +460,13 @@ class ForwardingTests(GatewayTestCase):
             "/chat/completions",
             {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
         )
-        self.assertEqual(status, 200)
-        self.assertIn("application/json", headers.get("Content-Type", ""))
+        assert status == 200
+        assert "application/json" in headers.get("Content-Type", "")
         payload = json.loads(body)
-        self.assertEqual(payload["object"], "chat.completion")
-        self.assertEqual(payload["choices"][0]["message"]["content"], "Hello world")
-        self.assertEqual(payload["choices"][0]["finish_reason"], "stop")
-        self.assertEqual(len(upstream.calls), 1)
+        assert payload["object"] == "chat.completion"
+        assert payload["choices"][0]["message"]["content"] == "Hello world"
+        assert payload["choices"][0]["finish_reason"] == "stop"
+        assert len(upstream.calls) == 1
 
     def test_non_stream_request_with_buffered_json_upstream_returns_full_body(self):
         # Regression: reading the upstream body to test for SSE must not leave
@@ -503,11 +485,12 @@ class ForwardingTests(GatewayTestCase):
             "/chat/completions",
             {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
         )
-        self.assertEqual(status, 200)
-        self.assertEqual(
-            json.loads(body),
-            {"id": "x", "object": "chat.completion", "choices": []},
-        )
+        assert status == 200
+        assert json.loads(body) == {
+            "id": "x",
+            "object": "chat.completion",
+            "choices": [],
+        }
 
     def test_keyless_kilo_provider_does_not_forward_client_authorization(self):
         upstream_url, upstream = self.start_upstream(
@@ -530,14 +513,11 @@ class ForwardingTests(GatewayTestCase):
             extra_headers={"Authorization": "Bearer unused"},
         )
 
-        self.assertEqual(status, 200)
-        self.assertEqual(body, b"ok")
-        self.assertEqual(
-            upstream.calls[0][1]["model"],
-            "particle-ai/particle-1:free",
-        )
+        assert status == 200
+        assert body == b"ok"
+        assert upstream.calls[0][1]["model"] == "particle-ai/particle-1:free"
         headers = {key.lower(): value for key, value in upstream.calls[0][2].items()}
-        self.assertNotIn("authorization", headers)
+        assert "authorization" not in headers
 
     def test_kilo_provider_with_api_key_uses_the_server_key(self):
         upstream_url, upstream = self.start_upstream(
@@ -561,10 +541,10 @@ class ForwardingTests(GatewayTestCase):
             extra_headers={"Authorization": "Bearer unused"},
         )
 
-        self.assertEqual(status, 200)
-        self.assertEqual(body, b"ok")
+        assert status == 200
+        assert body == b"ok"
         headers = {key.lower(): value for key, value in upstream.calls[0][2].items()}
-        self.assertEqual(headers.get("authorization"), "Bearer kilo-server-key")
+        assert headers.get("authorization") == "Bearer kilo-server-key"
 
     def test_logs_the_provider_and_model_that_served_the_request(self):
         upstream_url, _ = self.start_upstream(
@@ -593,16 +573,13 @@ class ForwardingTests(GatewayTestCase):
                 {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
             )
 
-        self.assertEqual(status, 200)
-        self.assertEqual(body, b"ok")
-        self.assertTrue(
-            any(
-                "served by kilo-test-model (vendor/test-model:free) "
-                "status=200 mode=buffered" in line
-                for line in printed
-            ),
-            printed,
-        )
+        assert status == 200
+        assert body == b"ok"
+        assert any(
+            "served by kilo-test-model (vendor/test-model:free) "
+            "status=200 mode=buffered" in line
+            for line in printed
+        ), printed
 
     def test_falls_back_when_upstream_times_out_before_response(self):
         calls = []
@@ -644,11 +621,11 @@ class ForwardingTests(GatewayTestCase):
                 {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
             )
 
-        self.assertEqual(status, 200)
-        self.assertEqual(body, b"fast")
-        self.assertEqual(headers.get("X-Fallback-Provider"), "fast")
-        self.assertEqual(calls, ["slow", "fast"])
-        self.assertEqual(len(fast.calls), 1)
+        assert status == 200
+        assert body == b"fast"
+        assert headers.get("X-Fallback-Provider") == "fast"
+        assert calls == ["slow", "fast"]
+        assert len(fast.calls) == 1
 
     def test_midstream_timeout_fails_request_without_fallback_after_commit(self):
         release = threading.Event()
@@ -698,7 +675,7 @@ class ForwardingTests(GatewayTestCase):
         try:
             # Timeout covers the stalled read after response was already committed.
             with mock.patch("src.providers.adapter.STREAM_READ_TIMEOUT_SECONDS", 0.5):
-                request = Request(
+                request = Request(  # noqa: S310 - test-only local HTTP
                     gateway_url + "/v1/chat/completions",
                     data=json.dumps(
                         {
@@ -709,7 +686,7 @@ class ForwardingTests(GatewayTestCase):
                     ).encode(),
                     headers={"Content-Type": "application/json"},
                 )
-                response = urlopen(request, timeout=5)
+                response = urlopen(request, timeout=5)  # noqa: S310 - test-only local HTTP
                 saw_error = False
                 body = b""
                 try:
@@ -718,21 +695,19 @@ class ForwardingTests(GatewayTestCase):
                     saw_error = True
                     body = getattr(err, "partial", b"") or body
                 finally:
-                    try:
+                    with contextlib.suppress(Exception):
                         response.close()
-                    except Exception:
-                        pass
         finally:
             release.set()
 
         # Case #2: response already committed to client -> no fallback to backup.
-        self.assertNotIn(b"backup", body)
-        self.assertEqual(backup.calls, [])
+        assert b"backup" not in body
+        assert backup.calls == []
         # Client sees a broken/incomplete response (connection aborted/EOF) and never
         # a clean replay from backup.
-        self.assertTrue(saw_error or b"data: hello" in body)
+        assert saw_error or b"data: hello" in body
         # The stalled provider must not be promoted as a successful front provider.
-        self.assertEqual(server.provider_snapshot()[0].name, "slow-stream")
+        assert server.provider_snapshot()[0].name == "slow-stream"
 
     def test_repairs_textual_tool_call_stream_into_openai_tool_calls(self):
         upstream_url, _ = self.start_upstream(
@@ -740,7 +715,7 @@ class ForwardingTests(GatewayTestCase):
                 "status": 200,
                 "headers": {"Content-Type": "text/event-stream"},
                 "body": (
-                    b'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"```tool_call\\n{\\"name\\":\\"write\\",\\"arguments\\":{\\"path\\":\\"/tmp/a.txt\\",\\"content\\":\\"hi\\"}}\\n```"},"finish_reason":null}]}\n\n'
+                    b'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"```tool_call\\n{\\"name\\":\\"write\\",\\"arguments\\":{\\"path\\":\\"/fixture/a.txt\\",\\"content\\":\\"hi\\"}}\\n```"},"finish_reason":null}]}\n\n'
                     b'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
                     b"data: [DONE]\n\n"
                 ),
@@ -756,7 +731,7 @@ class ForwardingTests(GatewayTestCase):
             ]
         )
 
-        status, headers, body = self.request(
+        status, _headers, body = self.request(
             gateway_url + "/v1",
             "/chat/completions",
             {
@@ -772,12 +747,12 @@ class ForwardingTests(GatewayTestCase):
             },
         )
 
-        self.assertEqual(status, 200)
+        assert status == 200
         text = body.decode()
-        self.assertIn('"tool_calls"', text)
-        self.assertIn('"name":"write"', text)
-        self.assertIn('"finish_reason":"tool_calls"', text)
-        self.assertNotIn("```tool_call", text)
+        assert '"tool_calls"' in text
+        assert '"name":"write"' in text
+        assert '"finish_reason":"tool_calls"' in text
+        assert "```tool_call" not in text
 
     def _tool_request(self, stream):
         return {
@@ -823,7 +798,7 @@ class ForwardingTests(GatewayTestCase):
                                             "type": "function",
                                             "function": {
                                                 "name": "read",
-                                                "arguments": '{"file_path":"/tmp/a.html"}',
+                                                "arguments": '{"file_path":"/fixture/a.html"}',
                                             },
                                         }
                                     ],
@@ -848,13 +823,13 @@ class ForwardingTests(GatewayTestCase):
             gateway_url + "/v1", "/chat/completions", self._tool_request(False)
         )
 
-        self.assertEqual(status, 200)
+        assert status == 200
         arguments = json.loads(
             json.loads(body)["choices"][0]["message"]["tool_calls"][0]["function"][
                 "arguments"
             ]
         )
-        self.assertEqual(arguments, {"path": "/tmp/a.html"})
+        assert arguments == {"path": "/fixture/a.html"}
 
     def test_repairs_claude_code_style_argument_keys_in_streamed_tool_calls(self):
         upstream_url, _ = self.start_upstream(
@@ -864,7 +839,7 @@ class ForwardingTests(GatewayTestCase):
                 "body": (
                     b'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read","arguments":""}}]},"finish_reason":null}]}\n\n'
                     b'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\\"file_"}}]},"finish_reason":null}]}\n\n'
-                    b'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"path\\":\\"/tmp/a.txt\\"}"}}]},"finish_reason":null}]}\n\n'
+                    b'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"path\\":\\"/fixture/a.txt\\"}"}}]},"finish_reason":null}]}\n\n'
                     b'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\n'
                     b"data: [DONE]\n\n"
                 ),
@@ -884,7 +859,7 @@ class ForwardingTests(GatewayTestCase):
             gateway_url + "/v1", "/chat/completions", self._tool_request(True)
         )
 
-        self.assertEqual(status, 200)
+        assert status == 200
         fragments = []
         for block in body.decode().replace("\r\n", "\n").split("\n\n"):
             data = "".join(
@@ -897,7 +872,7 @@ class ForwardingTests(GatewayTestCase):
             for choice in json.loads(data).get("choices") or []:
                 for call in choice.get("delta", {}).get("tool_calls") or []:
                     fragments.append(call.get("function", {}).get("arguments") or "")
-        self.assertEqual(json.loads("".join(fragments)), {"path": "/tmp/a.txt"})
+        assert json.loads("".join(fragments)) == {"path": "/fixture/a.txt"}
 
     def _forward_context(self, record):
         handler = mock.Mock()
@@ -917,12 +892,12 @@ class ForwardingTests(GatewayTestCase):
         ):
             completed = context._relay_attempt(0, adapter, result)
 
-        self.assertIsNone(completed)
+        assert completed is None
         server.record_outcome.assert_called_once_with(
             adapter, "failure", latency_ms=None
         )
-        self.assertEqual(context.last_retryable["status"], 502)
-        self.assertTrue(context.last_retryable["network_error"])
+        assert context.last_retryable["status"] == 502
+        assert context.last_retryable["network_error"]
 
     def test_record_without_store_is_noop(self):
         context, _server = self._forward_context(record=None)

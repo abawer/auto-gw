@@ -6,7 +6,6 @@ import json
 import re
 import uuid
 from collections.abc import Mapping
-from typing import Any
 
 from src.gateway.forwarding import write_chunk
 
@@ -44,7 +43,9 @@ ERROR_TYPES = {
 }
 
 
-def message_from_response(response: Mapping[str, Any], model: str) -> dict[str, Any]:
+def message_from_response(
+    response: Mapping[str, object], model: str
+) -> dict[str, object]:
     """Collapse one buffered OpenAI completion into an Anthropic message."""
     choices = response.get("choices")
     choice = choices[0] if isinstance(choices, list) and choices else None
@@ -65,7 +66,7 @@ def message_from_response(response: Mapping[str, Any], model: str) -> dict[str, 
     return translator.message()
 
 
-def events_from_stream(body: bytes, model: str) -> list[tuple[str, dict[str, Any]]]:
+def events_from_stream(body: bytes, model: str) -> list[tuple[str, dict[str, object]]]:
     """Replay a buffered OpenAI SSE body as Anthropic stream events."""
     translator = _Translator(model)
     for chunk in _stream_payloads(body):
@@ -75,7 +76,7 @@ def events_from_stream(body: bytes, model: str) -> list[tuple[str, dict[str, Any
     return translator.events()
 
 
-def message_from_stream(body: bytes, model: str) -> dict[str, Any]:
+def message_from_stream(body: bytes, model: str) -> dict[str, object]:
     """Collapse a buffered OpenAI SSE body into an Anthropic message."""
     translator = _Translator(model)
     for chunk in _stream_payloads(body):
@@ -85,7 +86,9 @@ def message_from_stream(body: bytes, model: str) -> dict[str, Any]:
     return translator.message()
 
 
-def events_from_message(message: Mapping[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+def events_from_message(
+    message: Mapping[str, object],
+) -> list[tuple[str, dict[str, object]]]:
     """Synthesize Anthropic stream events for an already-built message."""
     content = message.get("content")
     blocks = content if isinstance(content, list) else []
@@ -93,7 +96,7 @@ def events_from_message(message: Mapping[str, Any]) -> list[tuple[str, dict[str,
     input_tokens = (
         _as_int(usage.get("input_tokens")) if isinstance(usage, Mapping) else 0
     )
-    events: list[tuple[str, dict[str, Any]]] = [
+    events: list[tuple[str, dict[str, object]]] = [
         (
             "message_start",
             {
@@ -134,7 +137,7 @@ def events_from_message(message: Mapping[str, Any]) -> list[tuple[str, dict[str,
 
 
 def send_error(
-    handler: Any, status: int, message: str, retry_after: str | None = None
+    handler: object, status: int, message: str, retry_after: str | None = None
 ) -> None:
     """Write an Anthropic-shaped error response."""
     payload = {
@@ -176,7 +179,9 @@ def upstream_error_message(body: bytes) -> str:
 
 
 def write_events(
-    events: list[tuple[str, dict[str, Any]]], handler: Any, provider: str | None = None
+    events: list[tuple[str, dict[str, object]]],
+    handler: object,
+    provider: str | None = None,
 ) -> None:
     """Stream translated events to the client as Anthropic SSE."""
     handler.send_response(200)
@@ -190,12 +195,12 @@ def write_events(
     handler.close_connection = True
     for name, data in events:
         payload = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
-        write_chunk(handler, f"event: {name}\ndata: {payload}\n\n".encode("utf-8"))
+        write_chunk(handler, f"event: {name}\ndata: {payload}\n\n".encode())
     handler.wfile.write(b"0\r\n\r\n")
     handler.wfile.flush()
 
 
-def _block_events(index: int, block: Any) -> list[tuple[str, dict[str, Any]]]:
+def _block_events(index: int, block: object) -> list[tuple[str, dict[str, object]]]:
     if not isinstance(block, Mapping):
         return []
     if block.get("type") == "tool_use":
@@ -232,7 +237,7 @@ def _block_events(index: int, block: Any) -> list[tuple[str, dict[str, Any]]]:
     if block.get("type") == "thinking":
         return _thinking_events(index, block)
     text = str(block.get("text") or "")
-    events: list[tuple[str, dict[str, Any]]] = [
+    events: list[tuple[str, dict[str, object]]] = [
         (
             "content_block_start",
             {
@@ -260,11 +265,11 @@ def _block_events(index: int, block: Any) -> list[tuple[str, dict[str, Any]]]:
 
 
 def _thinking_events(
-    index: int, block: Mapping[str, Any]
-) -> list[tuple[str, dict[str, Any]]]:
+    index: int, block: Mapping[str, object]
+) -> list[tuple[str, dict[str, object]]]:
     text = str(block.get("thinking") or "")
     signature = str(block.get("signature") or THINKING_SIGNATURE)
-    events: list[tuple[str, dict[str, Any]]] = [
+    events: list[tuple[str, dict[str, object]]] = [
         (
             "content_block_start",
             {
@@ -301,7 +306,7 @@ def _thinking_events(
     return events
 
 
-def _error_events(error: Any) -> list[tuple[str, dict[str, Any]]]:
+def _error_events(error: object) -> list[tuple[str, dict[str, object]]]:
     message = "Upstream stream error"
     if isinstance(error, str) and error:
         message = error
@@ -312,7 +317,7 @@ def _error_events(error: Any) -> list[tuple[str, dict[str, Any]]]:
     ]
 
 
-def _stream_payloads(body: bytes) -> list[dict[str, Any]]:
+def _stream_payloads(body: bytes) -> list[dict[str, object]]:
     payloads = []
     for line in body.decode("utf-8", "replace").splitlines():
         line = line.strip()
@@ -330,7 +335,7 @@ def _stream_payloads(body: bytes) -> list[dict[str, Any]]:
     return payloads
 
 
-def _tool_input(raw: str) -> dict[str, Any]:
+def _tool_input(raw: str) -> dict[str, object]:
     if not raw:
         return {}
     try:
@@ -340,25 +345,25 @@ def _tool_input(raw: str) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _as_int(value: Any) -> int:
+def _as_int(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return 0
     return int(value)
 
 
-def _thinking_block(text: str) -> dict[str, Any]:
+def _thinking_block(text: str) -> dict[str, object]:
     return {"type": "thinking", "thinking": text, "signature": THINKING_SIGNATURE}
 
 
-def _text_block(text: str) -> dict[str, Any]:
+def _text_block(text: str) -> dict[str, object]:
     return {"type": "text", "text": text}
 
 
-def _is_empty_text(block: Mapping[str, Any]) -> bool:
+def _is_empty_text(block: Mapping[str, object]) -> bool:
     return block.get("type") == "text" and not block.get("text")
 
 
-def _reasoning_text(source: Mapping[str, Any]) -> str:
+def _reasoning_text(source: Mapping[str, object]) -> str:
     """Plaintext reasoning from an OpenAI delta/message, deduplicated.
 
     Providers such as Kilo send the same summary twice: once in
@@ -388,7 +393,7 @@ def _strip_summary(inner: str) -> str:
     return _SUMMARY_RE.sub("", inner).strip()
 
 
-def _split_details(text: str) -> list[dict[str, Any]]:
+def _split_details(text: str) -> list[dict[str, object]]:
     """Split text on collapsible ``<details>`` spans into text/thinking blocks.
 
     Terminal clients (Claude Code) cannot render collapsible HTML, so hidden
@@ -396,7 +401,7 @@ def _split_details(text: str) -> list[dict[str, Any]]:
     spoiled. Anthropic thinking blocks are the native hidden channel there.
     An unclosed ``<details>`` (truncated reply) hides the remainder too.
     """
-    blocks: list[dict[str, Any]] = []
+    blocks: list[dict[str, object]] = []
     position = 0
     for match in _DETAILS_RE.finditer(text):
         if match.start() > position:
@@ -419,8 +424,8 @@ def _split_details(text: str) -> list[dict[str, Any]]:
     return blocks
 
 
-def _merge_adjacent(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    merged: list[dict[str, Any]] = []
+def _merge_adjacent(blocks: list[dict[str, object]]) -> list[dict[str, object]]:
+    merged: list[dict[str, object]] = []
     for block in blocks:
         if (
             merged
@@ -448,14 +453,14 @@ class _Translator:
     def __init__(self, model: str) -> None:
         self.model = model
         self.identifier = f"msg_{uuid.uuid4().hex}"
-        self.blocks: list[dict[str, Any]] = []
+        self.blocks: list[dict[str, object]] = []
         self.arguments: dict[int, str] = {}
         self.tool_blocks: dict[int, int] = {}
         self.stop_reason: str | None = None
         self.usage = {"input_tokens": 0, "output_tokens": 0}
         self.open_index: int | None = None
 
-    def feed(self, chunk: Mapping[str, Any]) -> None:
+    def feed(self, chunk: Mapping[str, object]) -> None:
         usage = chunk.get("usage")
         if isinstance(usage, Mapping):
             self._set_usage(usage)
@@ -478,8 +483,8 @@ class _Translator:
         if isinstance(finish, str) and finish:
             self.stop_reason = finish
 
-    def message(self) -> dict[str, Any]:
-        final: list[dict[str, Any]] = []
+    def message(self) -> dict[str, object]:
+        final: list[dict[str, object]] = []
         for index, block in enumerate(self.blocks):
             final.extend(self._final_blocks(index, block))
         content = _merge_adjacent(
@@ -498,10 +503,10 @@ class _Translator:
             "usage": dict(self.usage),
         }
 
-    def events(self) -> list[tuple[str, dict[str, Any]]]:
+    def events(self) -> list[tuple[str, dict[str, object]]]:
         return events_from_message(self.message())
 
-    def _content(self, content: Any) -> None:
+    def _content(self, content: object) -> None:
         if isinstance(content, str):
             self._text(content)
             return
@@ -516,7 +521,7 @@ class _Translator:
                     part.get("thinking") or part.get("text") or part.get("reasoning")
                 )
 
-    def _text(self, text: Any) -> None:
+    def _text(self, text: object) -> None:
         if not isinstance(text, str) or not text:
             return
         if self.open_index is None or self.blocks[self.open_index]["type"] != "text":
@@ -524,7 +529,7 @@ class _Translator:
             self._open({"type": "text", "text": ""})
         self.blocks[self.open_index]["text"] += text
 
-    def _thinking(self, text: Any) -> None:
+    def _thinking(self, text: object) -> None:
         if not isinstance(text, str) or not text:
             return
         if (
@@ -535,7 +540,7 @@ class _Translator:
             self._open(_thinking_block(""))
         self.blocks[self.open_index]["thinking"] += text
 
-    def _tool(self, call: Mapping[str, Any]) -> None:
+    def _tool(self, call: Mapping[str, object]) -> None:
         function = call.get("function")
         function = function if isinstance(function, Mapping) else {}
         raw_index = call.get("index")
@@ -559,14 +564,16 @@ class _Translator:
         if isinstance(arguments, str) and arguments:
             self.arguments[index] = self.arguments.get(index, "") + arguments
 
-    def _open(self, block: dict[str, Any]) -> None:
+    def _open(self, block: dict[str, object]) -> None:
         self.open_index = len(self.blocks)
         self.blocks.append(block)
 
     def _close(self) -> None:
         self.open_index = None
 
-    def _final_blocks(self, index: int, block: dict[str, Any]) -> list[dict[str, Any]]:
+    def _final_blocks(
+        self, index: int, block: dict[str, object]
+    ) -> list[dict[str, object]]:
         if block.get("type") == "text":
             return _split_details(str(block.get("text") or ""))
         final = dict(block)
@@ -583,6 +590,6 @@ class _Translator:
             return "tool_use"
         return "end_turn"
 
-    def _set_usage(self, usage: Mapping[str, Any]) -> None:
+    def _set_usage(self, usage: Mapping[str, object]) -> None:
         self.usage["input_tokens"] = _as_int(usage.get("prompt_tokens"))
         self.usage["output_tokens"] = _as_int(usage.get("completion_tokens"))

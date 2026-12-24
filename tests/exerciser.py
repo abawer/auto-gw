@@ -53,7 +53,7 @@ if __package__ in (None, ""):
 
 DEFAULT_PORT = 8790
 RUNNING = "RUNNING"
-PASS = "PASS"
+PASSED = "PASS"
 FAIL = "FAIL"
 SKIP = "SKIP"
 MAX_TOOL_STEPS = 6
@@ -353,13 +353,13 @@ class HttpClient:
         self.timeout = timeout
 
     def post(self, path: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-        request = urllib.request.Request(
+        request = urllib.request.Request(  # noqa: S310 - test-only local HTTP
             self.base_url + path,
             data=json.dumps(payload).encode(),
             headers={"Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:  # noqa: S310 - test-only local HTTP
                 return response.status, _json_or_empty(response.read())
         except urllib.error.HTTPError as error:
             return error.code, _json_or_empty(error.read())
@@ -369,7 +369,7 @@ class HttpClient:
     def status(self, path: str) -> int:
         """HTTP status of a GET, or 0 when the gateway cannot be reached."""
         try:
-            with urllib.request.urlopen(
+            with urllib.request.urlopen(  # noqa: S310 - test-only local HTTP
                 self.base_url + path, timeout=min(self.timeout, 10)
             ) as response:
                 return response.status
@@ -380,7 +380,7 @@ class HttpClient:
 
     def get(self, path: str) -> dict[str, Any]:
         try:
-            with urllib.request.urlopen(
+            with urllib.request.urlopen(  # noqa: S310 - test-only local HTTP
                 self.base_url + path, timeout=self.timeout
             ) as response:
                 return _json_or_empty(response.read())
@@ -411,7 +411,7 @@ def drive_openai(client: HttpClient, sandbox: Sandbox, timeout: float) -> Case:
         {"role": "user", "content": user_prompt()},
     ]
     deadline = time.monotonic() + timeout
-    for step in range(MAX_TOOL_STEPS):
+    for _step in range(MAX_TOOL_STEPS):
         if time.monotonic() > deadline:
             return _timed_out(case, timeout)
         status, body = _openai_call(client, messages)
@@ -471,7 +471,7 @@ def drive_anthropic(client: HttpClient, sandbox: Sandbox, timeout: float) -> Cas
         {"role": "user", "content": user_prompt()},
     ]
     deadline = time.monotonic() + timeout
-    for step in range(MAX_TOOL_STEPS):
+    for _step in range(MAX_TOOL_STEPS):
         if time.monotonic() > deadline:
             return _timed_out(case, timeout)
         status, body = client.post(
@@ -545,7 +545,7 @@ def _judge(case: Case, sandbox: Sandbox) -> Case:
         return _fail(
             case, f"shell output lacks {FINAL_TEXT!r}: {case.shell_output[:80]}"
         )
-    case.status = PASS
+    case.status = PASSED
     return case
 
 
@@ -556,14 +556,14 @@ def _fail(case: Case, detail: str) -> Case:
 
 
 def _tool_sequence(names: list[str]) -> str:
-    """Compress consecutive repeats: [a, a, b] -> 'a×2, b'."""
+    """Compress consecutive repeats: [a, a, b] -> 'a x2, b'."""
     runs: list[tuple[str, int]] = []
     for name in names:
         if runs and runs[-1][0] == name:
             runs[-1] = (name, runs[-1][1] + 1)
         else:
             runs.append((name, 1))
-    return ", ".join(name if count == 1 else f"{name}×{count}" for name, count in runs)
+    return ", ".join(name if count == 1 else f"{name} x{count}" for name, count in runs)
 
 
 def _case_note(case: Case) -> str:
@@ -848,9 +848,7 @@ def _front_matches(
         name.lower(),
     ):
         return False
-    if model_filter and model_filter.lower() != front_model(front).lower():
-        return False
-    return True
+    return not (model_filter and model_filter.lower() != front_model(front).lower())
 
 
 def _target_matches(
@@ -859,9 +857,7 @@ def _target_matches(
     provider, model = target
     if provider_filter and provider_filter.lower() != provider.lower():
         return False
-    if model_filter and model_filter.lower() != model.lower():
-        return False
-    return True
+    return not (model_filter and model_filter.lower() != model.lower())
 
 
 def _next_available(
@@ -927,7 +923,7 @@ def report(cases: list[Case]) -> int:
             f"{case.client:<12} {label[:44]:<44} {case.status:<7} "
             f"{tool_counts:<21} {chat_counts:<21} {note}"
         )
-    passed = [c for c in cases if c.status == PASS]
+    passed = [c for c in cases if c.status == PASSED]
     failed = [c for c in cases if c.status == FAIL]
     skipped = [c for c in cases if c.status == SKIP]
     print("-" * 132)

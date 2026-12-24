@@ -18,24 +18,26 @@ class ServeTests(unittest.TestCase):
             "added": 1,
             "removed": 0,
         }
-        with mock.patch.dict(
-            os.environ,
-            {
-                "PORT": "0",
-                "GATEWAY_HOST": "127.0.0.1",
-                "GATEWAY_MODELS": "auto,extra",
-                "GATEWAY_STATE_DB": ":memory:",
-            },
-        ):
-            with mock.patch(
+        with (
+            mock.patch.dict(
+                os.environ,
+                {
+                    "PORT": "0",
+                    "GATEWAY_HOST": "127.0.0.1",
+                    "GATEWAY_MODELS": "auto,extra",
+                    "GATEWAY_STATE_DB": ":memory:",
+                },
+            ),
+            mock.patch(
                 "src.gateway.fallback_server.run_discovery",
                 return_value=summary,
-            ):
-                server = serve.create_server()
+            ),
+        ):
+            server = serve.create_server()
         try:
-            self.assertEqual(server.server_address[0], "127.0.0.1")
-            self.assertEqual(server.models, ["auto", "extra"])
-            self.assertIsNotNone(server._discovery_scheduler)
+            assert server.server_address[0] == "127.0.0.1"
+            assert server.models == ["auto", "extra"]
+            assert server._discovery_scheduler is not None
         finally:
             server.server_close()
 
@@ -43,7 +45,7 @@ class ServeTests(unittest.TestCase):
         fake_server = mock.Mock(server_address=("127.0.0.1", 8790))
 
         with mock.patch("src.gateway.serve.create_server", return_value=fake_server):
-            self.assertEqual(serve.main(), 0)
+            assert serve.main() == 0
 
         fake_server.serve_forever.assert_called_once_with()
 

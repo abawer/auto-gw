@@ -1,9 +1,10 @@
+# Server logs intentionally use print(..., flush=True) for container stdout.
+# ruff: noqa: T201
 from __future__ import annotations
 
 import json
 import traceback
 from http.server import BaseHTTPRequestHandler
-from typing import Any
 from urllib.parse import urlsplit
 
 from src.gateway.anthropic_messages import serve_count_tokens, serve_messages
@@ -13,7 +14,7 @@ from src.gateway.gateway_errors import GatewayRequestError
 from src.gateway.tool_bridge_handler import handle_bridge_call
 
 
-def _openai_error(handler: Any, status: int, message: str) -> None:
+def _openai_error(handler: object, status: int, message: str) -> None:
     send_json(handler, status, {"error": {"message": message}})
 
 
@@ -140,7 +141,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         status, result = handle_bridge_call(self.server, payload, self.client_address)
         send_json(self, status, result)
 
-    def _anthropic(self, serve: Any) -> None:
+    def _anthropic(self, serve: object) -> None:
         payload = self._read_payload(anthropic=True)
         if payload is None:
             return
@@ -149,7 +150,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return
 
-    def _read_payload(self, anthropic: bool = False) -> dict[str, Any] | None:
+    def _read_payload(self, anthropic: bool = False) -> dict[str, object] | None:
         error = anthropic_error if anthropic else _openai_error
         try:
             payload = json.loads(read_request_body(self).decode("utf-8"))
@@ -164,7 +165,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return None
         return payload
 
-    def _model_enabled(self, payload: dict[str, Any]) -> bool:
+    def _model_enabled(self, payload: dict[str, object]) -> bool:
         if payload.get("model") in self.server.models:
             return True
         send_json(
@@ -172,7 +173,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         )
         return False
 
-    def _forward(self, payload: dict[str, Any]) -> None:
+    def _forward(self, payload: dict[str, object]) -> None:
         try:
             forward(self, self.server, payload)
         except (BrokenPipeError, ConnectionResetError):
@@ -194,5 +195,5 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def _not_found(self) -> None:
         send_json(self, 404, {"error": {"message": "Not found"}})
 
-    def log_message(self, fmt: str, *args: Any) -> None:
+    def log_message(self, fmt: str, *args: object) -> None:
         print("[gateway] " + (fmt % args), flush=True)

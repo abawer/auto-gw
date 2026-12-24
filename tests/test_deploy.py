@@ -10,6 +10,8 @@ from types import SimpleNamespace
 from unittest import mock
 from urllib.error import HTTPError
 
+import pytest
+
 import src
 from src.ops.deploy import (
     InvalidProviderAPIKey,
@@ -55,12 +57,7 @@ class DeployTests(unittest.TestCase):
         with mock.patch("src.ops.deploy.subprocess.run", side_effect=run):
             ensure_docker_volumes()
 
-        self.assertEqual(
-            calls,
-            [
-                ["docker", "volume", "inspect", "freebuff-proxy-data"],
-            ],
-        )
+        assert calls == [["docker", "volume", "inspect", "freebuff-proxy-data"]]
 
     def test_bootstraps_missing_compose_files_without_overwriting_existing_ones(self):
         project_dir = Path(__file__).resolve().parent.parent
@@ -77,22 +74,19 @@ class DeployTests(unittest.TestCase):
                 "blacklist.json",
             ):
                 path = config_dir / name
-                self.assertTrue(path.is_file())
-                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                assert path.is_file()
+                assert path.stat().st_mode & 511 == 384
 
             freebuff_env = (config_dir / "freebuff.env").read_text()
-            self.assertIn("ADMIN_USERNAME=admin", freebuff_env)
-            self.assertIn("ADMIN_PASSWORD=", freebuff_env)
+            assert "ADMIN_USERNAME=admin" in freebuff_env
+            assert "ADMIN_PASSWORD=" in freebuff_env
             # The Gemini web proxy was sunset: deploy no longer creates its
             # per-user config/data directories.
-            self.assertFalse((home_dir / "gemini-web-to-openai-proxy").exists())
+            assert not (home_dir / "gemini-web-to-openai-proxy").exists()
 
             (config_dir / "freebuff.env").write_text("CUSTOM=value\n")
             ensure_local_files(project_dir, config_dir, home_dir)
-            self.assertEqual(
-                (config_dir / "freebuff.env").read_text(),
-                "CUSTOM=value\n",
-            )
+            assert (config_dir / "freebuff.env").read_text() == "CUSTOM=value\n"
 
     def test_copies_codex_credentials_copy_if_missing(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -108,17 +102,15 @@ class DeployTests(unittest.TestCase):
             ensure_codex_credentials(config_dir, home_dir)
 
             target = config_dir / "codex-home"
-            self.assertTrue((target / "auth.json").is_file())
-            self.assertEqual((target / "auth.json").read_text(), '{"token":"secret"}')
-            self.assertEqual((target / "auth.json").stat().st_mode & 0o777, 0o600)
-            self.assertEqual(target.stat().st_mode & 0o777, 0o700)
+            assert (target / "auth.json").is_file()
+            assert (target / "auth.json").read_text() == '{"token":"secret"}'
+            assert (target / "auth.json").stat().st_mode & 511 == 384
+            assert target.stat().st_mode & 511 == 448
             # Re-running does not clobber a container-refreshed auth.json.
             (target / "auth.json").write_text('{"token":"refreshed"}')
             (source / "auth.json").write_text('{"token":"stale"}')
             ensure_codex_credentials(config_dir, home_dir)
-            self.assertEqual(
-                (target / "auth.json").read_text(), '{"token":"refreshed"}'
-            )
+            assert (target / "auth.json").read_text() == '{"token":"refreshed"}'
 
             # models_cache.json is refreshed when the source is newer.
             (source / "models_cache.json").write_text('{"models":["new"]}')
@@ -127,9 +119,7 @@ class DeployTests(unittest.TestCase):
 
             os.utime(source / "models_cache.json", None)
             ensure_codex_credentials(config_dir, home_dir)
-            self.assertEqual(
-                (target / "models_cache.json").read_text(), '{"models":["new"]}'
-            )
+            assert (target / "models_cache.json").read_text() == '{"models":["new"]}'
 
     def test_codex_config_pins_the_version_and_drops_mcp_servers(self):
         source = (
@@ -144,24 +134,22 @@ class DeployTests(unittest.TestCase):
         lines = managed.splitlines()
         # The opt-out must be the first top-level assignment: Codex ignores a
         # nested copy, so a pre-existing top-level one is replaced.
-        self.assertEqual(lines[0], "check_for_update_on_startup = false")
-        self.assertNotIn("mcp_servers", managed)
+        assert lines[0] == "check_for_update_on_startup = false"
+        assert "mcp_servers" not in managed
         # A nested assignment is inert and left untouched.
-        self.assertIn("check_for_update_on_startup = true", managed)
-        self.assertEqual(managed.count("check_for_update_on_startup = false"), 1)
+        assert "check_for_update_on_startup = true" in managed
+        assert managed.count("check_for_update_on_startup = false") == 1
 
     def test_codex_config_replaces_a_top_level_update_check(self):
         managed = _managed_codex_config(
             'check_for_update_on_startup = true\nmodel = "gpt-5.6-luna"\n'
         )
-        self.assertEqual(managed.count("check_for_update_on_startup = false"), 1)
-        self.assertNotIn("= true", managed)
-        self.assertIn('model = "gpt-5.6-luna"', managed)
+        assert managed.count("check_for_update_on_startup = false") == 1
+        assert "= true" not in managed
+        assert 'model = "gpt-5.6-luna"' in managed
 
     def test_codex_config_survives_empty_input(self):
-        self.assertEqual(
-            _managed_codex_config(""), "check_for_update_on_startup = false\n"
-        )
+        assert _managed_codex_config("") == "check_for_update_on_startup = false\n"
 
     def test_persists_freebuff_admin_credentials_and_reuses_them(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -171,14 +159,11 @@ class DeployTests(unittest.TestCase):
 
             username, password = ensure_freebuff_admin_credentials(config_dir)
 
-            self.assertEqual(username, "admin")
-            self.assertTrue(password)
-            self.assertIn(f"ADMIN_PASSWORD={password}", env_path.read_text())
-            self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
-            self.assertEqual(
-                ensure_freebuff_admin_credentials(config_dir),
-                (username, password),
-            )
+            assert username == "admin"
+            assert password
+            assert f"ADMIN_PASSWORD={password}" in env_path.read_text()
+            assert env_path.stat().st_mode & 511 == 384
+            assert ensure_freebuff_admin_credentials(config_dir) == (username, password)
 
     def test_creates_dedicated_freebuff_user_and_stores_its_api_key(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -205,38 +190,30 @@ class DeployTests(unittest.TestCase):
 
             def open_url(request, timeout):
                 requests.append(request)
-                self.assertEqual(timeout, 10)
+                assert timeout == 10
                 return responses.pop(0)
 
-            with mock.patch.dict("src.ops.deploy.os.environ", {"DOCKER_HOST": ""}):
-                with mock.patch("src.ops.deploy.urlopen", side_effect=open_url):
-                    ensure_freebuff_gateway_api_key(config_dir, "admin", "admin-secret")
+            with (
+                mock.patch.dict("src.ops.deploy.os.environ", {"DOCKER_HOST": ""}),
+                mock.patch("src.ops.deploy.urlopen", side_effect=open_url),
+            ):
+                ensure_freebuff_gateway_api_key(config_dir, "admin", "admin-secret")
 
-            self.assertEqual(
-                [request.full_url for request in requests],
-                [
-                    "http://127.0.0.1:8787/api/auth/login",
-                    "http://127.0.0.1:8787/api/users",
-                    "http://127.0.0.1:8787/api/users",
-                ],
-            )
+            assert [request.full_url for request in requests] == [
+                "http://127.0.0.1:8787/api/auth/login",
+                "http://127.0.0.1:8787/api/users",
+                "http://127.0.0.1:8787/api/users",
+            ]
             login_body = json.loads(requests[0].data)
-            self.assertEqual(
-                login_body,
-                {"username": "admin", "password": "admin-secret"},
-            )
-            self.assertEqual(
-                requests[1].get_header("Cookie"), "fb_session=session-token"
-            )
-            self.assertEqual(
-                requests[2].get_header("Cookie"), "fb_session=session-token"
-            )
+            assert login_body == {"username": "admin", "password": "admin-secret"}
+            assert requests[1].get_header("Cookie") == "fb_session=session-token"
+            assert requests[2].get_header("Cookie") == "fb_session=session-token"
             created_user = json.loads(requests[2].data)
-            self.assertEqual(created_user["username"], "fallback-gateway")
-            self.assertEqual(created_user["role"], "user")
+            assert created_user["username"] == "fallback-gateway"
+            assert created_user["role"] == "user"
             env_path = config_dir / "gateway.env"
-            self.assertIn("FREEBUFF_API_KEY=sk-fb-test-key", env_path.read_text())
-            self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
+            assert "FREEBUFF_API_KEY=sk-fb-test-key" in env_path.read_text()
+            assert env_path.stat().st_mode & 511 == 384
 
     def test_refreshes_freebuff_catalog(self):
         responses = [
@@ -252,22 +229,19 @@ class DeployTests(unittest.TestCase):
             requests.append(request)
             return responses.pop(0)
 
-        with mock.patch.dict("src.ops.deploy.os.environ", {"DOCKER_HOST": ""}):
-            with mock.patch("src.ops.deploy.urlopen", side_effect=open_url):
-                self.assertTrue(
-                    src.ops.deploy.refresh_freebuff_catalog("admin", "admin-secret")
-                )
+        with (
+            mock.patch.dict("src.ops.deploy.os.environ", {"DOCKER_HOST": ""}),
+            mock.patch("src.ops.deploy.urlopen", side_effect=open_url),
+        ):
+            assert src.ops.deploy.refresh_freebuff_catalog("admin", "admin-secret")
 
-        self.assertEqual(
-            [request.full_url for request in requests],
-            [
-                "http://127.0.0.1:8787/api/auth/login",
-                "http://127.0.0.1:8787/api/accounts/refresh",
-            ],
-        )
-        self.assertEqual(requests[1].get_method(), "POST")
-        self.assertEqual(requests[1].get_header("Cookie"), "fb_session=session-token")
-        self.assertEqual(requests[1].data, b"{}")
+        assert [request.full_url for request in requests] == [
+            "http://127.0.0.1:8787/api/auth/login",
+            "http://127.0.0.1:8787/api/accounts/refresh",
+        ]
+        assert requests[1].get_method() == "POST"
+        assert requests[1].get_header("Cookie") == "fb_session=session-token"
+        assert requests[1].data == b"{}"
 
     def test_reuses_existing_freebuff_gateway_user_key(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -295,14 +269,16 @@ class DeployTests(unittest.TestCase):
                 requests.append(request)
                 return responses.pop(0)
 
-            with mock.patch.dict("src.ops.deploy.os.environ", {"DOCKER_HOST": ""}):
-                with mock.patch("src.ops.deploy.urlopen", side_effect=open_url):
-                    ensure_freebuff_gateway_api_key(config_dir, "admin", "admin-secret")
+            with (
+                mock.patch.dict("src.ops.deploy.os.environ", {"DOCKER_HOST": ""}),
+                mock.patch("src.ops.deploy.urlopen", side_effect=open_url),
+            ):
+                ensure_freebuff_gateway_api_key(config_dir, "admin", "admin-secret")
 
-            self.assertEqual(len(requests), 2)
-            self.assertIn(
-                "FREEBUFF_API_KEY=sk-fb-existing-key",
-                (config_dir / "gateway.env").read_text(),
+            assert len(requests) == 2
+            assert (
+                "FREEBUFF_API_KEY=sk-fb-existing-key"
+                in (config_dir / "gateway.env").read_text()
             )
 
     def test_prompts_for_opencode_and_gemini_but_not_freebuff(self):
@@ -320,24 +296,23 @@ class DeployTests(unittest.TestCase):
                 prompted.append(message)
                 return "new-opencode-key"
 
-            with mock.patch("src.ops.deploy.getpass.getpass", side_effect=prompt):
-                with mock.patch(
+            with (
+                mock.patch("src.ops.deploy.getpass.getpass", side_effect=prompt),
+                mock.patch(
                     "src.ops.deploy.validate_provider_api_key",
                     side_effect=lambda *_args: None,
-                ):
-                    ensure_provider_api_keys(config_dir)
+                ),
+            ):
+                ensure_provider_api_keys(config_dir)
 
-            self.assertEqual(
-                prompted,
-                [
-                    "OpenCode API key (optional; press Enter for free-tier headless mode) (OPENCODE_API_KEY): ",
-                    "Z.AI API key (optional; press Enter to skip) (ZAI_API_KEY): ",
-                ],
-            )
+            assert prompted == [
+                "OpenCode API key (optional; press Enter for free-tier headless mode) (OPENCODE_API_KEY): ",
+                "Z.AI API key (optional; press Enter to skip) (ZAI_API_KEY): ",
+            ]
             env_text = env_path.read_text()
-            self.assertIn("GEMINI_API_KEY=existing-gemini-key", env_text)
-            self.assertIn("FREEBUFF_API_KEY=replace-with-freebuff-key", env_text)
-            self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
+            assert "GEMINI_API_KEY=existing-gemini-key" in env_text
+            assert "FREEBUFF_API_KEY=replace-with-freebuff-key" in env_text
+            assert env_path.stat().st_mode & 511 == 384
 
     def test_reprompts_when_a_provider_rejects_the_api_key(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -363,31 +338,30 @@ class DeployTests(unittest.TestCase):
                 }:
                     raise InvalidProviderAPIKey
 
-            with mock.patch(
-                "src.ops.deploy.getpass.getpass",
-                side_effect=lambda _message: next(values),
-            ):
-                with mock.patch(
+            with (
+                mock.patch(
+                    "src.ops.deploy.getpass.getpass",
+                    side_effect=lambda _message: next(values),
+                ),
+                mock.patch(
                     "src.ops.deploy.validate_provider_api_key", side_effect=validate
-                ):
-                    ensure_provider_api_keys(config_dir)
+                ),
+            ):
+                ensure_provider_api_keys(config_dir)
 
             env_text = (config_dir / "gateway.env").read_text()
-            self.assertIn("OPENCODE_API_KEY=valid-opencode-key", env_text)
-            self.assertIn("GEMINI_API_KEY=valid-gemini-key", env_text)
-            self.assertIn("ZAI_API_KEY=valid-zai-key", env_text)
-            self.assertNotIn("FREEBUFF_API_KEY", env_text)
-            self.assertEqual(
-                validations,
-                [
-                    ("OPENCODE_API_KEY", "bad-opencode-key"),
-                    ("OPENCODE_API_KEY", "valid-opencode-key"),
-                    ("GEMINI_API_KEY", "bad-gemini-key"),
-                    ("GEMINI_API_KEY", "valid-gemini-key"),
-                    ("ZAI_API_KEY", "bad-zai-key"),
-                    ("ZAI_API_KEY", "valid-zai-key"),
-                ],
-            )
+            assert "OPENCODE_API_KEY=valid-opencode-key" in env_text
+            assert "GEMINI_API_KEY=valid-gemini-key" in env_text
+            assert "ZAI_API_KEY=valid-zai-key" in env_text
+            assert "FREEBUFF_API_KEY" not in env_text
+            assert validations == [
+                ("OPENCODE_API_KEY", "bad-opencode-key"),
+                ("OPENCODE_API_KEY", "valid-opencode-key"),
+                ("GEMINI_API_KEY", "bad-gemini-key"),
+                ("GEMINI_API_KEY", "valid-gemini-key"),
+                ("ZAI_API_KEY", "bad-zai-key"),
+                ("ZAI_API_KEY", "valid-zai-key"),
+            ]
 
     def test_validates_provider_keys_without_putting_them_in_request_urls(self):
         response = contextlib.nullcontext(SimpleNamespace(status=200))
@@ -417,63 +391,68 @@ class DeployTests(unittest.TestCase):
                         src.ops.deploy.validate_provider_api_key(name, "test-secret")
 
                     request = open_url.call_args.args[0]
-                    self.assertEqual(request.full_url, endpoint)
-                    self.assertNotIn("test-secret", request.full_url)
+                    assert request.full_url == endpoint
+                    assert "test-secret" not in request.full_url
                     request_headers = {
                         key.lower(): value for key, value in request.header_items()
                     }
-                    self.assertEqual(
-                        request_headers[header.lower()],
+                    assert request_headers[header.lower()] == (
                         "Bearer test-secret"
                         if header == "Authorization"
-                        else "test-secret",
+                        else "test-secret"
                     )
 
     def test_classifies_provider_authorization_failure_as_invalid_key(self):
         error = HTTPError("https://provider.test/models", 403, "forbidden", None, None)
-        with mock.patch("src.ops.deploy.urlopen", side_effect=error):
-            with self.assertRaises(InvalidProviderAPIKey):
-                src.ops.deploy.validate_provider_api_key("GEMINI_API_KEY", "bad-key")
+        with (
+            mock.patch("src.ops.deploy.urlopen", side_effect=error),
+            pytest.raises(InvalidProviderAPIKey),
+        ):
+            src.ops.deploy.validate_provider_api_key("GEMINI_API_KEY", "bad-key")
 
     def test_opencode_and_gemini_keys_are_optional(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             config_dir = Path(temporary_directory)
             prompts = []
-            with mock.patch(
-                "src.ops.deploy.getpass.getpass",
-                side_effect=lambda message: prompts.append(message) or "",
-            ):
-                with mock.patch(
+            with (
+                mock.patch(
+                    "src.ops.deploy.getpass.getpass",
+                    side_effect=lambda message: prompts.append(message) or "",
+                ),
+                mock.patch(
                     "src.ops.deploy.validate_provider_api_key",
                     side_effect=lambda *_args: None,
-                ):
-                    ensure_provider_api_keys(config_dir)
+                ),
+            ):
+                ensure_provider_api_keys(config_dir)
             env_text = (config_dir / "gateway.env").read_text()
-            self.assertIn("OPENCODE_API_KEY=", env_text)
-            self.assertIn("GEMINI_API_KEY=", env_text)
-            self.assertIn("ZAI_API_KEY=", env_text)
-            self.assertNotIn("FREEBUFF_API_KEY", env_text)
-            self.assertEqual(len(prompts), 3)
-            self.assertIn("Z.AI API key", prompts[2])
+            assert "OPENCODE_API_KEY=" in env_text
+            assert "GEMINI_API_KEY=" in env_text
+            assert "ZAI_API_KEY=" in env_text
+            assert "FREEBUFF_API_KEY" not in env_text
+            assert len(prompts) == 3
+            assert "Z.AI API key" in prompts[2]
 
     def test_blank_opencode_key_selects_headless_mode(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             config_dir = Path(temporary_directory)
             values = iter(["", "gemini-key", "zai-key"])
-            with mock.patch(
-                "src.ops.deploy.getpass.getpass",
-                side_effect=lambda _message: next(values),
-            ):
-                with mock.patch(
+            with (
+                mock.patch(
+                    "src.ops.deploy.getpass.getpass",
+                    side_effect=lambda _message: next(values),
+                ),
+                mock.patch(
                     "src.ops.deploy.validate_provider_api_key",
                     side_effect=lambda *_args: None,
-                ):
-                    ensure_provider_api_keys(config_dir)
+                ),
+            ):
+                ensure_provider_api_keys(config_dir)
             env_text = (config_dir / "gateway.env").read_text()
-            self.assertIn("OPENCODE_API_KEY=", env_text)
-            self.assertIn("GEMINI_API_KEY=gemini-key", env_text)
-            self.assertIn("ZAI_API_KEY=zai-key", env_text)
-            self.assertNotIn("FREEBUFF_API_KEY", env_text)
+            assert "OPENCODE_API_KEY=" in env_text
+            assert "GEMINI_API_KEY=gemini-key" in env_text
+            assert "ZAI_API_KEY=zai-key" in env_text
+            assert "FREEBUFF_API_KEY" not in env_text
 
     def test_removes_existing_gateway_client_key(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -489,10 +468,8 @@ class DeployTests(unittest.TestCase):
             remove_client_key(config_dir)
 
             lines = env_path.read_text().splitlines()
-            self.assertEqual(
-                lines, ["OTHER_SETTING=value", "GEMINI_API_KEY=provider-key"]
-            )
-            self.assertFalse((config_dir / ".client-key-print-pending").exists())
+            assert lines == ["OTHER_SETTING=value", "GEMINI_API_KEY=provider-key"]
+            assert not (config_dir / ".client-key-print-pending").exists()
 
     def test_main_keeps_existing_freebuff_key_and_prompts_for_others(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -513,74 +490,64 @@ class DeployTests(unittest.TestCase):
                 mock.patch("src.ops.deploy.Path.home", return_value=home),
                 mock.patch("src.ops.deploy._wait_for_freebuff"),
                 mock.patch("src.ops.deploy.refresh_freebuff_catalog", refresh),
+                mock.patch("src.ops.deploy.ensure_docker_volumes"),
+                mock.patch("src.ops.deploy.prepare_freebuff_for_key_setup"),
+                mock.patch(
+                    "src.ops.deploy.ensure_freebuff_gateway_api_key",
+                    provision,
+                ),
+                mock.patch("src.ops.deploy.validate_provider_api_key"),
             ):
-                with mock.patch("src.ops.deploy.ensure_docker_volumes"):
-                    with mock.patch("src.ops.deploy.prepare_freebuff_for_key_setup"):
-                        with mock.patch(
-                            "src.ops.deploy.ensure_freebuff_gateway_api_key",
-                            provision,
-                        ):
-                            with mock.patch("src.ops.deploy.validate_provider_api_key"):
 
-                                def fake_prompt(message):
-                                    if "OpenCode" in message:
-                                        return "test-opencode-key"
-                                    if "Gemini" in message:
-                                        return "test-gemini-key"
-                                    if "Z.AI" in message:
-                                        return "test-zai-key"
-                                    raise AssertionError(
-                                        f"unexpected prompt: {message}"
-                                    )
+                def fake_prompt(message):
+                    if "OpenCode" in message:
+                        return "test-opencode-key"
+                    if "Gemini" in message:
+                        return "test-gemini-key"
+                    if "Z.AI" in message:
+                        return "test-zai-key"
+                    raise AssertionError(f"unexpected prompt: {message}")
 
-                                with mock.patch(
-                                    "src.ops.deploy.getpass.getpass",
-                                    side_effect=fake_prompt,
-                                ) as prompt:
-                                    with mock.patch(
-                                        "src.ops.deploy.subprocess.run",
-                                        return_value=subprocess.CompletedProcess([], 1),
-                                    ):
-                                        with contextlib.redirect_stdout(output):
-                                            self.assertEqual(src.ops.deploy.main(), 1)
+                with mock.patch(
+                    "src.ops.deploy.getpass.getpass",
+                    side_effect=fake_prompt,
+                ) as prompt:
+                    with (
+                        mock.patch(
+                            "src.ops.deploy.subprocess.run",
+                            return_value=subprocess.CompletedProcess([], 1),
+                        ),
+                        contextlib.redirect_stdout(output),
+                    ):
+                        assert src.ops.deploy.main() == 1
 
-                                    self.assertEqual(output.getvalue(), "")
-                                    self.assertNotIn(
-                                        "FALLBACK_API_KEY=",
-                                        (config_dir / "gateway.env").read_text(),
-                                    )
+                    assert output.getvalue() == ""
+                    assert (
+                        "FALLBACK_API_KEY="
+                        not in (config_dir / "gateway.env").read_text()
+                    )
 
-                                    with mock.patch(
-                                        "src.ops.deploy.subprocess.run",
-                                        return_value=subprocess.CompletedProcess([], 0),
-                                    ):
-                                        with contextlib.redirect_stdout(output):
-                                            self.assertEqual(src.ops.deploy.main(), 0)
+                    with (
+                        mock.patch(
+                            "src.ops.deploy.subprocess.run",
+                            return_value=subprocess.CompletedProcess([], 0),
+                        ),
+                        contextlib.redirect_stdout(output),
+                    ):
+                        assert src.ops.deploy.main() == 0
 
-                                    # OpenCode/Gemini/Z.AI are prompted for;
-                                    # the existing Freebuff key is reused.
-                                    self.assertEqual(prompt.call_count, 3)
-                                    self.assertEqual(refresh.call_count, 1)
-                                    provision.assert_not_called()
+                    # OpenCode/Gemini/Z.AI are prompted for;
+                    # the existing Freebuff key is reused.
+                    assert prompt.call_count == 3
+                    assert refresh.call_count == 1
+                    provision.assert_not_called()
 
-            self.assertEqual(output.getvalue(), "")
+            assert output.getvalue() == ""
             gateway_env = (config_dir / "gateway.env").read_text()
-            self.assertIn(
-                "OPENCODE_API_KEY=test-opencode-key",
-                gateway_env,
-            )
-            self.assertIn(
-                "GEMINI_API_KEY=test-gemini-key",
-                gateway_env,
-            )
-            self.assertNotIn(
-                "FALLBACK_API_KEY=",
-                gateway_env,
-            )
-            self.assertIn(
-                "FREEBUFF_API_KEY=test-freebuff-key",
-                gateway_env,
-            )
+            assert "OPENCODE_API_KEY=test-opencode-key" in gateway_env
+            assert "GEMINI_API_KEY=test-gemini-key" in gateway_env
+            assert "FALLBACK_API_KEY=" not in gateway_env
+            assert "FREEBUFF_API_KEY=test-freebuff-key" in gateway_env
 
     def test_regenerates_rejected_freebuff_key_on_deploy(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -609,46 +576,42 @@ class DeployTests(unittest.TestCase):
                     ),
                 )
 
-            with mock.patch.dict(
-                "src.ops.deploy.os.environ", {"DOCKER_HOST": ""}, clear=False
+            with (
+                mock.patch.dict(
+                    "src.ops.deploy.os.environ", {"DOCKER_HOST": ""}, clear=False
+                ),
+                mock.patch("src.ops.deploy.Path.home", return_value=home),
+                mock.patch("src.ops.deploy.ensure_docker_volumes"),
+                mock.patch("src.ops.deploy.prepare_freebuff_for_key_setup"),
+                mock.patch("src.ops.deploy._wait_for_freebuff"),
+                mock.patch("src.ops.deploy.refresh_freebuff_catalog") as refresh,
+                mock.patch(
+                    "src.ops.deploy.validate_provider_api_key",
+                    side_effect=validate,
+                ),
+                mock.patch(
+                    "src.ops.deploy.ensure_freebuff_gateway_api_key",
+                    side_effect=reprovision,
+                ),
+                mock.patch(
+                    "src.ops.deploy.getpass.getpass",
+                    side_effect=[
+                        "test-opencode-key",
+                        "test-zai-key",
+                    ],
+                ),
+                mock.patch(
+                    "src.ops.deploy.subprocess.run",
+                    return_value=subprocess.CompletedProcess([], 0),
+                ),
             ):
-                with mock.patch("src.ops.deploy.Path.home", return_value=home):
-                    with mock.patch("src.ops.deploy.ensure_docker_volumes"):
-                        with (
-                            mock.patch("src.ops.deploy.prepare_freebuff_for_key_setup"),
-                            mock.patch("src.ops.deploy._wait_for_freebuff"),
-                            mock.patch(
-                                "src.ops.deploy.refresh_freebuff_catalog"
-                            ) as refresh,
-                        ):
-                            with mock.patch(
-                                "src.ops.deploy.validate_provider_api_key",
-                                side_effect=validate,
-                            ):
-                                with mock.patch(
-                                    "src.ops.deploy.ensure_freebuff_gateway_api_key",
-                                    side_effect=reprovision,
-                                ):
-                                    with mock.patch(
-                                        "src.ops.deploy.getpass.getpass",
-                                        side_effect=[
-                                            "test-opencode-key",
-                                            "test-zai-key",
-                                        ],
-                                    ):
-                                        with mock.patch(
-                                            "src.ops.deploy.subprocess.run",
-                                            return_value=subprocess.CompletedProcess(
-                                                [], 0
-                                            ),
-                                        ):
-                                            self.assertEqual(src.ops.deploy.main(), 0)
+                assert src.ops.deploy.main() == 0
 
-            self.assertEqual(refresh.call_count, 1)
-            self.assertEqual(reprovisioned, [config_dir])
-            self.assertIn(
-                "FREEBUFF_API_KEY=fresh-freebuff-key",
-                (config_dir / "gateway.env").read_text(),
+            assert refresh.call_count == 1
+            assert reprovisioned == [config_dir]
+            assert (
+                "FREEBUFF_API_KEY=fresh-freebuff-key"
+                in (config_dir / "gateway.env").read_text()
             )
 
     def test_ensure_freebuff_access_provisions_missing_key(self):
@@ -668,7 +631,7 @@ class DeployTests(unittest.TestCase):
                 result = src.ops.deploy._ensure_freebuff_access(
                     Path("/project"), config_dir
                 )
-            self.assertEqual(result, ("admin", "pass"))
+            assert result == ("admin", "pass")
             admin_creds.assert_called_once_with(config_dir)
             prepare.assert_called_once_with(Path("/project"))
             provision.assert_called_once_with(config_dir, "admin", "pass")
@@ -689,19 +652,17 @@ class DeployTests(unittest.TestCase):
             mock.patch("src.ops.deploy._wait_for_freebuff"),
             mock.patch("src.ops.deploy.refresh_freebuff_catalog", side_effect=refresh),
         ):
-            self.assertEqual(
-                src.ops.deploy._compose_up("/project", ("admin", "admin-secret")), 0
+            assert (
+                src.ops.deploy._compose_up("/project", ("admin", "admin-secret")) == 0
             )
 
-        self.assertEqual(
-            [event[0] for event in events], ["compose", "refresh", "compose"]
-        )
-        self.assertIn("freebuff-proxy", events[0][1])
-        self.assertIn("--build", events[0][1])
-        self.assertEqual(events[1], ("refresh", "admin", "admin-secret"))
-        self.assertIn("gateway", events[2][1])
-        self.assertIn("--no-build", events[2][1])
-        self.assertNotIn("freebuff-proxy", events[2][1])
+        assert [event[0] for event in events] == ["compose", "refresh", "compose"]
+        assert "freebuff-proxy" in events[0][1]
+        assert "--build" in events[0][1]
+        assert events[1] == ("refresh", "admin", "admin-secret")
+        assert "gateway" in events[2][1]
+        assert "--no-build" in events[2][1]
+        assert "freebuff-proxy" not in events[2][1]
 
     def test_engine_host_and_locality_follow_docker_host(self):
         cases = (
@@ -712,12 +673,12 @@ class DeployTests(unittest.TestCase):
             ("tcp://192.168.1.241:2375", "192.168.1.241", False),
         )
         for docker_host, host, local in cases:
-            with self.subTest(docker_host=docker_host):
-                with mock.patch.dict(
-                    os.environ, {"DOCKER_HOST": docker_host}, clear=False
-                ):
-                    self.assertEqual(src.ops.deploy.engine_host(), host)
-                    self.assertEqual(src.ops.deploy.engine_is_local(), local)
+            with (
+                self.subTest(docker_host=docker_host),
+                mock.patch.dict(os.environ, {"DOCKER_HOST": docker_host}, clear=False),
+            ):
+                assert src.ops.deploy.engine_host() == host
+                assert src.ops.deploy.engine_is_local() == local
 
     def test_engine_service_urls_use_the_docker_host(self):
         with mock.patch.dict(
@@ -731,15 +692,17 @@ class DeployTests(unittest.TestCase):
                     "FREEBUFF_API_KEY", "test-secret"
                 )
             request = open_url.call_args.args[0]
-            self.assertEqual(request.full_url, "http://192.168.1.241:8787/v1/models")
+            assert request.full_url == "http://192.168.1.241:8787/v1/models"
 
     def test_sync_engine_config_skips_local_engine(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             config_dir = Path(temporary_directory)
             (config_dir / "blacklist.json").write_text('{"models":[]}')
-            with mock.patch.dict("src.ops.deploy.os.environ", {"DOCKER_HOST": ""}):
-                with mock.patch("src.ops.deploy.subprocess.run") as run:
-                    src.ops.deploy.sync_engine_config(config_dir)
+            with (
+                mock.patch.dict("src.ops.deploy.os.environ", {"DOCKER_HOST": ""}),
+                mock.patch("src.ops.deploy.subprocess.run") as run,
+            ):
+                src.ops.deploy.sync_engine_config(config_dir)
             run.assert_not_called()
 
     def test_sync_engine_config_installs_bind_mounts_on_remote_engine(self):
@@ -752,35 +715,37 @@ class DeployTests(unittest.TestCase):
             (codex_home / "auth.json").write_text('{"token":"secret"}')
             (config_dir / "freepi-agent").mkdir()
 
-            with mock.patch.dict(
-                "src.ops.deploy.os.environ",
-                {"DOCKER_HOST": "ssh://amit@192.168.1.241"},
-            ):
-                with mock.patch(
+            with (
+                mock.patch.dict(
+                    "src.ops.deploy.os.environ",
+                    {"DOCKER_HOST": "ssh://amit@192.168.1.241"},
+                ),
+                mock.patch(
                     "src.ops.deploy.subprocess.run",
                     return_value=subprocess.CompletedProcess([], 0, stdout=b"tar"),
-                ) as run:
-                    src.ops.deploy.sync_engine_config(config_dir)
+                ) as run,
+            ):
+                src.ops.deploy.sync_engine_config(config_dir)
 
             commands = [call.args[0] for call in run.call_args_list]
             # Directories copy if missing so container-refreshed tokens win;
             # blacklist.json is refreshed. gateway.env stays client-side.
-            self.assertEqual(len(commands), 4)
-            self.assertIn("--skip-old-files", commands[1][-1])
-            self.assertNotIn("--skip-old-files", commands[3][-1])
-            self.assertIn("codex-home", commands[0])
-            self.assertNotIn("gateway.env", commands[0])
-            self.assertNotIn("freepi-agent", commands[0])
+            assert len(commands) == 4
+            assert "--skip-old-files" in commands[1][-1]
+            assert "--skip-old-files" not in commands[3][-1]
+            assert "codex-home" in commands[0]
+            assert "gateway.env" not in commands[0]
+            assert "freepi-agent" not in commands[0]
             for command in (commands[1], commands[3]):
-                self.assertEqual(command[:2], ["docker", "run"])
-                self.assertIn("model-fallback-gateway:local", command)
-            self.assertNotIn("ssh", " ".join(commands[1] + commands[3]))
-            self.assertEqual(commands[2][-1], "blacklist.json")
+                assert command[:2] == ["docker", "run"]
+                assert "model-fallback-gateway:local" in command
+            assert "ssh" not in " ".join(commands[1] + commands[3])
+            assert commands[2][-1] == "blacklist.json"
 
     def test_dockerfile_cmd_runs_the_current_serve_module(self):
         dockerfile = (Path(__file__).resolve().parent.parent / "Dockerfile").read_text()
-        self.assertIn('"src.gateway.serve"', dockerfile)
-        self.assertNotIn('"src.serve"', dockerfile)
+        assert '"src.gateway.serve"' in dockerfile
+        assert '"src.serve"' not in dockerfile
 
 
 def _read_named_key(env_path, name):

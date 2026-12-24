@@ -14,7 +14,7 @@ import sys
 import threading
 import urllib.error
 import urllib.request
-from typing import Any
+from pathlib import Path
 
 PROTOCOL_VERSION = "2025-06-18"
 DEFAULT_ENDPOINT = "http://127.0.0.1:8790"
@@ -27,7 +27,7 @@ def _log(text: str) -> None:
     sys.stderr.flush()
 
 
-def _send(message: dict[str, Any]) -> None:
+def _send(message: dict[str, object]) -> None:
     with WRITE_LOCK:
         sys.stdout.write(json.dumps(message, ensure_ascii=False) + "\n")
         sys.stdout.flush()
@@ -48,9 +48,9 @@ def _settings() -> dict[str, str]:
     }
 
 
-def _load_tools(path: str) -> list[dict[str, Any]]:
+def _load_tools(path: str) -> list[dict[str, object]]:
     try:
-        with open(path, encoding="utf-8") as handle:
+        with Path(path).open(encoding="utf-8") as handle:
             payload = json.load(handle)
     except (OSError, ValueError) as error:
         _log(f"cannot read tools file {path}: {error}")
@@ -59,13 +59,13 @@ def _load_tools(path: str) -> list[dict[str, Any]]:
     return tools if isinstance(tools, list) else []
 
 
-def _error_result(text: str) -> dict[str, Any]:
+def _error_result(text: str) -> dict[str, object]:
     return {"content": [{"type": "text", "text": text}], "isError": True}
 
 
 def _call_gateway(
-    settings: dict[str, str], name: str, arguments: Any
-) -> dict[str, Any]:
+    settings: dict[str, str], name: str, arguments: object
+) -> dict[str, object]:
     body = json.dumps(
         {
             "session": settings["session"],
@@ -74,14 +74,14 @@ def _call_gateway(
             "arguments": arguments if isinstance(arguments, dict) else {},
         }
     ).encode("utf-8")
-    request = urllib.request.Request(
+    request = urllib.request.Request(  # noqa: S310 - configured upstream URL
         settings["endpoint"] + "/internal/bridge/call",
         data=body,
         headers={"Content-Type": "application/json"},
         method="POST",
     )
     try:
-        with urllib.request.urlopen(
+        with urllib.request.urlopen(  # noqa: S310 - configured upstream URL
             request, timeout=float(settings["timeout"])
         ) as response:
             payload = json.loads(response.read().decode("utf-8"))
@@ -97,7 +97,7 @@ def _call_gateway(
     }
 
 
-def _initialize(params: Any) -> dict[str, Any]:
+def _initialize(params: object) -> dict[str, object]:
     requested = params.get("protocolVersion") if isinstance(params, dict) else None
     return {
         "protocolVersion": (
@@ -108,12 +108,12 @@ def _initialize(params: Any) -> dict[str, Any]:
     }
 
 
-def _handle(message: dict[str, Any], settings: dict[str, str]) -> None:
+def _handle(message: dict[str, object], settings: dict[str, str]) -> None:
     method = message.get("method")
     msg_id = message.get("id")
     params = message.get("params")
     if method == "initialize":
-        result: dict[str, Any] = _initialize(params)
+        result: dict[str, object] = _initialize(params)
     elif method == "tools/list":
         result = {"tools": _load_tools(settings["tools_file"])}
     elif method == "tools/call":

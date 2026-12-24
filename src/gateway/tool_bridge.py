@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import hmac
 import json
 import os
@@ -11,7 +12,6 @@ import time
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any
 
 from src.headless.codex.runner import parse_json_output as codex_parse_json_output
 from src.headless.freepi.runner import DEFAULT_EXTENSION
@@ -65,7 +65,7 @@ class BridgeDecision:
     """Outcome of one bridged turn: final text or parked client tool calls."""
 
     text: str | None
-    tool_calls: tuple[dict[str, Any], ...] = ()
+    tool_calls: tuple[dict[str, object], ...] = ()
 
 
 @dataclass
@@ -74,7 +74,7 @@ class ParkedCall:
 
     call_id: str
     name: str
-    arguments: dict[str, Any]
+    arguments: dict[str, object]
     event: threading.Event = field(default_factory=threading.Event)
     result: str | None = None
     is_error: bool = False
@@ -94,7 +94,7 @@ class _Session:
         self.model = ""
         self.provider: str | None = None
         self.agent_dir: str | None = None
-        self.base_messages: list[Any] = []
+        self.base_messages: list[object] = []
         self.process: subprocess.Popen[str] | None = None
         self.stdout_lines: list[str] = []
         self.stderr_lines: list[str] = []
@@ -143,7 +143,7 @@ class ToolBridgeRegistry:
         cli: str,
         command: str,
         model: str,
-        body: Mapping[str, Any],
+        body: Mapping[str, object],
         session_key: str,
         deadline: float,
         max_corrective_retries: int = DEFAULT_MAX_CORRECTIVE_RETRIES,
@@ -183,12 +183,12 @@ class ToolBridgeRegistry:
 
     def answer(
         self,
-        session_id: Any,
-        token: Any,
-        name: Any,
-        arguments: Any,
+        session_id: object,
+        token: object,
+        name: object,
+        arguments: object,
         peer: str = "",
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         """Block an MCP tools/call until the client's tool result arrives."""
         if not peer.startswith(("127.", "::1")):
             return _error_content("bridge calls are loopback-only")
@@ -223,7 +223,7 @@ class ToolBridgeRegistry:
     def _continue_existing(
         self,
         session: _Session | None,
-        body: Mapping[str, Any],
+        body: Mapping[str, object],
         deadline: float,
     ) -> BridgeDecision | None:
         if session is None:
@@ -261,7 +261,7 @@ class ToolBridgeRegistry:
     def _new_session(
         self,
         session_key: str,
-        body: Mapping[str, Any],
+        body: Mapping[str, object],
         cli: str,
         command: str,
         model: str,
@@ -293,7 +293,7 @@ class ToolBridgeRegistry:
     def _spawn(
         self,
         session: _Session,
-        body: Mapping[str, Any],
+        body: Mapping[str, object],
         cli: str,
         command: str,
         model: str,
@@ -308,7 +308,7 @@ class ToolBridgeRegistry:
         )
         stdin = prompt_stdin(prompt)
         try:
-            process = subprocess.Popen(
+            process = subprocess.Popen(  # noqa: S603 - fixed argv, no shell
                 argv,
                 cwd=session.run.directory,
                 env=env,
@@ -337,7 +337,7 @@ class ToolBridgeRegistry:
 
     def _prompt(
         self,
-        body: Mapping[str, Any],
+        body: Mapping[str, object],
         cli: str,
         session: _Session,
         corrective: bool,
@@ -374,7 +374,7 @@ class ToolBridgeRegistry:
     # -- waiting and decisions ---------------------------------------------
 
     def _await_decision(
-        self, session: _Session, body: Mapping[str, Any], deadline: float
+        self, session: _Session, body: Mapping[str, object], deadline: float
     ) -> BridgeDecision:
         while True:
             process = session.process
@@ -412,7 +412,7 @@ class ToolBridgeRegistry:
                 return error
         return None
 
-    def _take_pending(self, session: _Session) -> list[dict[str, Any]]:
+    def _take_pending(self, session: _Session) -> list[dict[str, object]]:
         calls = []
         with session.lock:
             for call in session.parked.values():
@@ -432,7 +432,7 @@ class ToolBridgeRegistry:
         return calls
 
     def _finalize(
-        self, session: _Session, body: Mapping[str, Any], deadline: float
+        self, session: _Session, body: Mapping[str, object], deadline: float
     ) -> BridgeDecision:
         self._join_readers(session)
         stdout = "".join(session.stdout_lines)
@@ -470,7 +470,7 @@ class ToolBridgeRegistry:
         return builtin
 
     def _corrective_retry(
-        self, session: _Session, body: Mapping[str, Any], deadline: float
+        self, session: _Session, body: Mapping[str, object], deadline: float
     ) -> BridgeDecision:
         session.corrective_used = max(0, session.corrective_used - 1)
         self._spawn(
@@ -490,7 +490,7 @@ class ToolBridgeRegistry:
         session.park_event.set()
         return True
 
-    def _await_answer(self, session: _Session, call: ParkedCall) -> dict[str, Any]:
+    def _await_answer(self, _session: _Session, call: ParkedCall) -> dict[str, object]:
         wait = max(0.0, self.call_ttl - (time.monotonic() - call.created_at))
         if not call.event.wait(timeout=wait):
             call.is_error = True
@@ -504,9 +504,11 @@ class ToolBridgeRegistry:
         with session.lock:
             if not session.parked:
                 return False
-            pending = {key: call for key, call in session.parked.items()}
+            pending = dict(session.parked.items())
         answered = set()
+        last_text = ""
         for call_id, text in results:
+            last_text = text
             call = pending.get(call_id)
             if call is None or call_id in answered:
                 return False
@@ -518,7 +520,7 @@ class ToolBridgeRegistry:
         with session.lock:
             for call_id in answered:
                 call = pending[call_id]
-                call.result = text
+                call.result = last_text
                 session.parked.pop(call_id, None)
                 call.event.set()
         return True
@@ -550,10 +552,8 @@ class ToolBridgeRegistry:
             try:
                 os.killpg(os.getpgid(process.pid), signal.SIGKILL)
             except (OSError, ProcessLookupError):
-                try:
+                with contextlib.suppress(OSError):
                     process.kill()
-                except OSError:
-                    pass
         session.closed = True
         with session.lock:
             for call in session.parked.values():
@@ -622,7 +622,7 @@ class ToolBridgeRegistry:
             call.event.set()
 
 
-def _pump(pipe: Any, lines: list[str]) -> None:
+def _pump(pipe: object, lines: list[str]) -> None:
     if pipe is None:
         return
     try:
@@ -632,7 +632,7 @@ def _pump(pipe: Any, lines: list[str]) -> None:
         pass
 
 
-def _error_content(text: str) -> dict[str, Any]:
+def _error_content(text: str) -> dict[str, object]:
     return {"content": [{"type": "text", "text": text}], "isError": True}
 
 

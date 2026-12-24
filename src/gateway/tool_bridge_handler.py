@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from typing import Any
-
 LOOPBACK_PREFIXES = ("127.", "::1")
 MAX_VISIBLE_TEXT = 2000
 
@@ -14,8 +12,8 @@ def is_loopback(address: str) -> bool:
 
 
 def handle_bridge_call(
-    server: Any, payload: dict[str, Any], client_address: Any
-) -> tuple[int, dict[str, Any]]:
+    server: object, payload: dict[str, object], client_address: object
+) -> tuple[int, dict[str, object]]:
     """Serve one blocking MCP tools/call painted as a loopback JSON request."""
     peer = client_address[0] if client_address else ""
     registry = getattr(server, "tool_bridge", None)
@@ -31,7 +29,7 @@ def handle_bridge_call(
     return 200, result
 
 
-def _error(text: str) -> dict[str, Any]:
+def _error(text: str) -> dict[str, object]:
     return {
         "content": [{"type": "text", "text": text[:MAX_VISIBLE_TEXT]}],
         "isError": True,

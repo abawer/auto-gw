@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from typing import Any
 
 
 def build_command(command: str, model: str) -> list[str]:
@@ -26,7 +25,7 @@ def build_command(command: str, model: str) -> list[str]:
     ]
 
 
-def _parse_event(line: str) -> dict[str, Any] | None:
+def _parse_event(line: str) -> dict[str, object] | None:
     try:
         event = json.loads(line)
     except json.JSONDecodeError:
@@ -34,14 +33,14 @@ def _parse_event(line: str) -> dict[str, Any] | None:
     return event if isinstance(event, dict) else None
 
 
-def _event_error(event: Mapping[str, Any]) -> str | None:
+def _event_error(event: Mapping[str, object]) -> str | None:
     error = event.get("error")
     if isinstance(error, dict):
         return error.get("message") or error.get("name") or str(error)
     return str(error) if error else None
 
 
-def _agent_message_text(event: Mapping[str, Any]) -> str | None:
+def _agent_message_text(event: Mapping[str, object]) -> str | None:
     item = event.get("item")
     if (
         isinstance(item, dict)

@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
 
 FATAL_EVENT_TYPES = {"error", "response_error", "turn_error"}
 
@@ -38,7 +37,7 @@ def build_command(
     return argv
 
 
-def _parse_event(line: str) -> dict[str, Any] | None:
+def _parse_event(line: str) -> dict[str, object] | None:
     try:
         event = json.loads(line)
     except json.JSONDecodeError:
@@ -46,7 +45,7 @@ def _parse_event(line: str) -> dict[str, Any] | None:
     return event if isinstance(event, dict) else None
 
 
-def _content_text(content: Any) -> str | None:
+def _content_text(content: object) -> str | None:
     if isinstance(content, str):
         return content or None
     if not isinstance(content, list):
@@ -61,13 +60,13 @@ def _content_text(content: Any) -> str | None:
     return text or None
 
 
-def _message_text(message: Any) -> str | None:
+def _message_text(message: object) -> str | None:
     if not isinstance(message, dict):
         return None
     return _content_text(message.get("content"))
 
 
-def _error_message(value: Any) -> str | None:
+def _error_message(value: object) -> str | None:
     if isinstance(value, str) and value.strip():
         return value
     if not isinstance(value, dict):
@@ -83,7 +82,7 @@ def _error_message(value: Any) -> str | None:
     return None
 
 
-def _assistant_error(event: Mapping[str, Any]) -> str | None:
+def _assistant_error(event: Mapping[str, object]) -> str | None:
     message = event.get("message")
     if not isinstance(message, dict) or message.get("role") != "assistant":
         return None

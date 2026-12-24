@@ -1,15 +1,56 @@
 [tool.ruff]
-line-length = 88
+# Set your minimum supported Python version
 target-version = "py312"
+line-length = 88
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "ANN"]
-# The formatter wraps code to line-length; long string literals (mostly in
-# tests) may still exceed it and are not safely splittable.
-ignore = ["E501", "ANN401"]
+select = [
+    "E",       # pycodestyle errors
+    "W",       # pycodestyle warnings
+    "F",       # Pyflakes (unused imports/variables, undefined names)
+    "I",       # isort (import sorting)
+    "UP",      # pyupgrade (modernize syntax for target-version)
+    "B",       # flake8-bugbear (likely bugs and design flaws)
+    "SIM",     # flake8-simplify (cleaner, simpler constructs)
+    "C4",      # flake8-comprehensions (better list/dict/set comprehensions)
+    "N",       # pep8-naming (consistent class, function, and variable naming)
+    "RUF",     # Ruff-specific rules (unused noqa, ambiguous unicode, etc.)
+    "S",       # flake8-bandit (basic security checks like hardcoded passwords)
+    "PTH",     # flake8-use-pathlib (prefer pathlib.Path over os.path)
+    "PT",      # flake8-pytest-style (consistent pytest fixtures and assertions)
+    "RET",     # flake8-return (cleaner return statements)
+    "ARG",     # flake8-unused-arguments (catch dead function parameters)
+    "ERA",     # eradicate (catch commented-out code)
+    "T20",     # flake8-print (prevent accidental print() statements in prod)
+    "ANN",     # flake8-annotations (enforce type hints on args & returns)
+    "PLR0915", # pylint: too-many-statements (cap function length)
+]
+
+ignore = [
+    "E501",    # Line length (let `ruff format` handle wrapping)
+    "S101",    # Use of `assert` (handled strictly in tests below; useful for type narrowing)
+]
+
+[tool.ruff.lint.pylint]
+max-statements = 30 # Default is 50
+
+[tool.ruff.lint.flake8-annotations]
+# Allow untyped `def __init__(self):` without requiring `-> None`
+mypy-init-return = true
 
 [tool.ruff.lint.per-file-ignores]
-# cli bootstraps sys.path before importing src.management.
-"cli" = ["E402"]
-# Tests use unittest/mock fixtures; annotations are enforced on src only.
-"tests/**" = ["ANN"]
+# Relax strict rules in test suites where they create friction
+"tests/**/*.py" = [
+    "S101",    # Allow assert statements
+    "ARG",    # Allow unused pytest fixtures in function signatures
+    "PT011",   # Allow broad pytest.raises() without match=
+    "T20",    # Allow print statements for test debugging
+    "ANN",    # Skip type annotations on test functions and fixtures
+    "PLR0915", # Allow longer arrange/act/assert blocks in tests
+]
+
+[tool.ruff.format]
+# Use double quotes and spaces (standard Black-compatible defaults)
+quote-style = "double"
+indent-style = "space"
+docstring-code-format = true

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import secrets
 import shutil
@@ -9,7 +8,6 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 SERVER_NAME = "gwbridge"
 DEFAULT_ENDPOINT = "http://127.0.0.1:8790"
@@ -53,7 +51,7 @@ class BridgeRun:
     tool_names: dict[str, str]
 
 
-def _input_schema(parameters: Any) -> dict[str, Any]:
+def _input_schema(parameters: object) -> dict[str, object]:
     if not isinstance(parameters, dict):
         return {"type": "object", "properties": {}}
     schema = dict(parameters)
@@ -73,10 +71,10 @@ def _unique_name(original: str, used: set[str]) -> str:
     return candidate
 
 
-def build_tools(tools: Any) -> tuple[list[dict[str, Any]], dict[str, str]]:
+def build_tools(tools: object) -> tuple[list[dict[str, object]], dict[str, str]]:
     """Convert OpenAI tool declarations into MCP tools plus a name mapping."""
     declared = tools if isinstance(tools, list) else []
-    mcp_tools: list[dict[str, Any]] = []
+    mcp_tools: list[dict[str, object]] = []
     names: dict[str, str] = {}
     used: set[str] = set()
     for entry in declared:
@@ -116,12 +114,12 @@ def bridge_environment(
     }
 
 
-def prepare_run(tools: Any, root: str | None = None) -> BridgeRun:
+def prepare_run(tools: object, root: str | None = None) -> BridgeRun:
     """Create the per-session directory holding the MCP tool declarations."""
     directory = tempfile.mkdtemp(prefix="gw-bridge-", dir=root or None)
-    tools_file = os.path.join(directory, "gw-tools.json")
+    tools_file = str(Path(directory) / "gw-tools.json")
     mcp_tools, names = build_tools(tools)
-    with open(tools_file, "w", encoding="utf-8") as handle:
+    with Path(tools_file).open("w", encoding="utf-8") as handle:
         json.dump({"tools": mcp_tools}, handle, ensure_ascii=False)
     return BridgeRun(
         directory=directory,
@@ -132,7 +130,9 @@ def prepare_run(tools: Any, root: str | None = None) -> BridgeRun:
     )
 
 
-def opencode_config(run: BridgeRun, endpoint: str, call_ttl: float) -> dict[str, Any]:
+def opencode_config(
+    run: BridgeRun, endpoint: str, call_ttl: float
+) -> dict[str, object]:
     """Project config: MCP server plus a default agent restricted to the bridge.
 
     OpenCode headless does not reliably load a custom ``--agent`` in this
@@ -141,7 +141,7 @@ def opencode_config(run: BridgeRun, endpoint: str, call_ttl: float) -> dict[str,
     top-level permissions keeps the same behavior without passing an agent.
     """
     return {
-        "permission": {name: "deny" for name in DENIED_OPENCODE_TOOLS},
+        "permission": dict.fromkeys(DENIED_OPENCODE_TOOLS, "deny"),
         "mcp": {
             SERVER_NAME: {
                 "type": "local",
@@ -156,8 +156,8 @@ def opencode_config(run: BridgeRun, endpoint: str, call_ttl: float) -> dict[str,
 
 
 def write_opencode_config(run: BridgeRun, endpoint: str, call_ttl: float) -> None:
-    path = os.path.join(run.directory, "opencode.json")
-    with open(path, "w", encoding="utf-8") as handle:
+    path = Path(run.directory) / "opencode.json"
+    with path.open("w", encoding="utf-8") as handle:
         json.dump(opencode_config(run, endpoint, call_ttl), handle, ensure_ascii=False)
 
 
@@ -188,7 +188,7 @@ def _link_or_copy(source: Path, target: Path) -> None:
 
 
 def prepare_freepi_run(
-    tools: Any, agent_dir: str | None, root: str | None = None
+    tools: object, agent_dir: str | None, root: str | None = None
 ) -> BridgeRun:
     """Create a per-run pi agent dir that reuses auth but owns MCP config."""
     run = prepare_run(tools, root=root)
@@ -201,7 +201,7 @@ def prepare_freepi_run(
     return run
 
 
-def pi_mcp_config(run: BridgeRun, endpoint: str, call_ttl: float) -> dict[str, Any]:
+def pi_mcp_config(run: BridgeRun, endpoint: str, call_ttl: float) -> dict[str, object]:
     """Pi MCP config exposing only the gateway bridge as a direct tool server."""
     return {
         "mcpServers": {
@@ -218,10 +218,10 @@ def pi_mcp_config(run: BridgeRun, endpoint: str, call_ttl: float) -> dict[str, A
 
 
 def write_pi_mcp_config(run: BridgeRun, endpoint: str, call_ttl: float) -> None:
-    path = os.path.join(run.directory, "mcp.json")
-    if os.path.lexists(path):
-        os.unlink(path)
-    with open(path, "w", encoding="utf-8") as handle:
+    path = Path(run.directory) / "mcp.json"
+    if path.is_symlink() or path.exists():
+        path.unlink()
+    with path.open("w", encoding="utf-8") as handle:
         json.dump(pi_mcp_config(run, endpoint, call_ttl), handle, ensure_ascii=False)
 
 

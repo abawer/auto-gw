@@ -4,6 +4,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
+import pytest
+
 from src.ops.config import (
     configured_blacklist,
     configured_models,
@@ -75,9 +77,9 @@ class FreePiDiscoveryTests(unittest.TestCase):
 
             with mock.patch("src.ops.config._fetch_json", side_effect=fake_fetch):
                 models = fetch_freepi_catalog(root, base_url="https://api.example.com")
-            self.assertEqual(captured["url"], "https://api.example.com/client-version")
-            self.assertEqual(captured["headers"]["authorization"], "Bearer test-token")
-            self.assertEqual(models, [{"id": "model-one", "free": True}])
+            assert captured["url"] == "https://api.example.com/client-version"
+            assert captured["headers"]["authorization"] == "Bearer test-token"
+            assert models == [{"id": "model-one", "free": True}]
 
     def test_discover_freepi_free_models_filters_to_free(self) -> None:
         catalog = [
@@ -95,15 +97,12 @@ class FreePiDiscoveryTests(unittest.TestCase):
             with mock.patch(
                 "src.ops.config.fetch_freepi_catalog", return_value=catalog
             ):
-                self.assertEqual(
-                    discover_freepi_free_models(root),
-                    [
-                        ("free-pi", "free-one"),
-                        ("free-pi", "free-allowance"),
-                        ("free-pi", "free-unlimited"),
-                        ("free-pi-defense", "defense-free"),
-                    ],
-                )
+                assert discover_freepi_free_models(root) == [
+                    ("free-pi", "free-one"),
+                    ("free-pi", "free-allowance"),
+                    ("free-pi", "free-unlimited"),
+                    ("free-pi-defense", "defense-free"),
+                ]
 
     def test_discover_freepi_free_models_respects_blacklist(self) -> None:
         catalog = [
@@ -115,15 +114,13 @@ class FreePiDiscoveryTests(unittest.TestCase):
             with mock.patch(
                 "src.ops.config.fetch_freepi_catalog", return_value=catalog
             ):
-                self.assertEqual(
-                    discover_freepi_free_models(root, ["26b"]),
-                    [("free-pi", "gemma-4-31b-it")],
-                )
+                assert discover_freepi_free_models(root, ["26b"]) == [
+                    ("free-pi", "gemma-4-31b-it")
+                ]
 
     def test_discover_freepi_free_models_requires_credentials(self) -> None:
-        with TemporaryDirectory() as directory:
-            with self.assertRaises(RuntimeError):
-                discover_freepi_free_models(Path(directory))
+        with TemporaryDirectory() as directory, pytest.raises(RuntimeError):
+            discover_freepi_free_models(Path(directory))
 
 
 class ConfigTests(unittest.TestCase):
@@ -150,7 +147,7 @@ class ConfigTests(unittest.TestCase):
             path = Path(directory) / "blacklist.json"
             path.write_text(json.dumps({"models": ["Nemotron"]}))
             blacklist = read_blacklist(path)
-        self.assertEqual(blacklist, {"models": ["nemotron"]})
+        assert blacklist == {"models": ["nemotron"]}
         catalog = [
             {
                 "id": model_id,
@@ -164,33 +161,32 @@ class ConfigTests(unittest.TestCase):
                 "Big-Pickle",
             )
         ]
-        self.assertEqual(
-            filter_opencode_free_models(catalog, blacklist["models"]),
-            ["deepseek-v4.1-flash-free", "Big-Pickle"],
-        )
+        assert filter_opencode_free_models(catalog, blacklist["models"]) == [
+            "deepseek-v4.1-flash-free",
+            "Big-Pickle",
+        ]
 
     def test_blacklist_accepts_provider_scoped_entries(self):
-        self.assertEqual(
-            configured_blacklist({"models": ["NVIDIA/Nemotron", "lfm-3-1.7b"]}),
-            {"models": ["nvidia/nemotron", "lfm-3-1.7b"]},
-        )
+        assert configured_blacklist({"models": ["NVIDIA/Nemotron", "lfm-3-1.7b"]}) == {
+            "models": ["nvidia/nemotron", "lfm-3-1.7b"]
+        }
 
     def test_freepi_is_enabled_by_default(self):
-        with TemporaryDirectory() as directory:
-            with (
-                mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
-                mock.patch("src.ops.config.codex_signed_in", return_value=False),
-                mock.patch(
-                    "src.ops.config.discover_freepi_free_models",
-                    return_value=[("free-pi", "particle")],
-                ),
-            ):
-                providers = configured_providers(
-                    {"models": []},
-                    _environ(FREEPI_AGENT_DIR=directory),
-                )
+        with (
+            TemporaryDirectory() as directory,
+            mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
+            mock.patch("src.ops.config.codex_signed_in", return_value=False),
+            mock.patch(
+                "src.ops.config.discover_freepi_free_models",
+                return_value=[("free-pi", "particle")],
+            ),
+        ):
+            providers = configured_providers(
+                {"models": []},
+                _environ(FREEPI_AGENT_DIR=directory),
+            )
         names = [provider["name"] for provider in providers]
-        self.assertIn("freepi-free-pi-particle", names)
+        assert "freepi-free-pi-particle" in names
 
     def test_orders_open_code_and_kilo_candidates_before_native_and_proxy_providers(
         self,
@@ -220,66 +216,55 @@ class ConfigTests(unittest.TestCase):
                 {"models": ["nemotron"]},
                 _environ(FREEPI_ENABLED="false"),
             )
-        self.assertEqual(
-            [provider["name"] for provider in providers],
-            [
-                "opencode-big-pickle",
-                "codex-gpt-6-luna",
-                "codex-gpt-5-6-luna",
-                "kilo-particle-ai-particle-1-free",
-                "kilo-google-gemma-4-31b-it-free",
-                "google-native",
-                "freebuff-solar-mini-4-5",
-            ],
-        )
-        self.assertEqual(
-            providers[0]["baseUrl"],
-            "https://opencode.ai/inference/openai/v1",
-        )
-        self.assertEqual(providers[0]["apiKey"], "test-opencode-key")
-        self.assertTrue(providers[0]["forwardOpenCodeSession"])
-        self.assertFalse(providers[0]["opencodeHeadless"])
+        assert [provider["name"] for provider in providers] == [
+            "opencode-big-pickle",
+            "codex-gpt-6-luna",
+            "codex-gpt-5-6-luna",
+            "kilo-particle-ai-particle-1-free",
+            "kilo-google-gemma-4-31b-it-free",
+            "google-native",
+            "freebuff-solar-mini-4-5",
+        ]
+        assert providers[0]["baseUrl"] == "https://opencode.ai/inference/openai/v1"
+        assert providers[0]["apiKey"] == "test-opencode-key"
+        assert providers[0]["forwardOpenCodeSession"]
+        assert not providers[0]["opencodeHeadless"]
         codex = next(p for p in providers if p["name"] == "codex-gpt-6-luna")
-        self.assertEqual(codex["providerFamily"], "codex")
-        self.assertTrue(codex["codexHeadless"])
-        self.assertEqual(codex["codexCommand"], "codex")
-        self.assertNotIn("apiKey", codex)
-        self.assertNotIn("baseUrl", codex)
+        assert codex["providerFamily"] == "codex"
+        assert codex["codexHeadless"]
+        assert codex["codexCommand"] == "codex"
+        assert "apiKey" not in codex
+        assert "baseUrl" not in codex
         google = next(p for p in providers if p["name"] == "google-native")
-        self.assertTrue(google["addMissingGoogleThoughtSignatures"])
-        self.assertIn(400, providers[0]["retryStatuses"])
-        self.assertIn(402, providers[0]["retryStatuses"])
+        assert google["addMissingGoogleThoughtSignatures"]
+        assert 400 in providers[0]["retryStatuses"]
+        assert 402 in providers[0]["retryStatuses"]
         kilo = next(p for p in providers if p["name"].startswith("kilo-"))
-        self.assertEqual(kilo["providerFamily"], "kilo")
-        self.assertEqual(kilo["providerCooldownSeconds"], 60)
-        self.assertEqual(kilo["baseUrl"], "https://ai-gateway.kilo.ai/api/v1")
-        self.assertNotIn("apiKey", kilo)
-        self.assertIn(422, kilo["retryStatuses"])
-        self.assertIn(429, kilo["retryStatuses"])
-        self.assertIn(502, kilo["retryStatuses"])
-        self.assertNotIn("forwardClientAuthorization", kilo)
+        assert kilo["providerFamily"] == "kilo"
+        assert kilo["providerCooldownSeconds"] == 60
+        assert kilo["baseUrl"] == "https://ai-gateway.kilo.ai/api/v1"
+        assert "apiKey" not in kilo
+        assert 422 in kilo["retryStatuses"]
+        assert 429 in kilo["retryStatuses"]
+        assert 502 in kilo["retryStatuses"]
+        assert "forwardClientAuthorization" not in kilo
         provider_urls = {
             provider["name"]: provider["baseUrl"]
             for provider in providers
             if provider["name"].startswith("freebuff")
         }
-        self.assertEqual(
-            provider_urls,
-            {
-                "freebuff-solar-mini-4-5": "http://127.0.0.1:8787/v1",
-            },
-        )
+        assert provider_urls == {"freebuff-solar-mini-4-5": "http://127.0.0.1:8787/v1"}
         for provider in providers:
-            self.assertTrue(provider.get("retryOnNetworkError"))
-            self.assertIn(502, provider.get("retryStatuses", []))
-            self.assertIn(503, provider.get("retryStatuses", []))
+            assert provider.get("retryOnNetworkError")
+            assert 502 in provider.get("retryStatuses", [])
+            assert 503 in provider.get("retryStatuses", [])
         freebuff = next(p for p in providers if p["name"].startswith("freebuff"))
         # The free web-backed provider answers 403/409 when its upstream channel
         # is blocked or busy; both must fall through to the next candidate.
-        self.assertIn(403, freebuff["retryStatuses"])
-        self.assertIn(409, freebuff["retryStatuses"])
-        self.assertIn(428, freebuff["retryStatuses"])
-        self.assertEqual(configured_models("auto"), ["auto"])
+        assert 403 in freebuff["retryStatuses"]
+        assert 409 in freebuff["retryStatuses"]
+        assert 428 in freebuff["retryStatuses"]
+        assert configured_models("auto") == ["auto"]
 
     def test_discovers_opencode_free_models(self):
         with (
@@ -294,21 +279,19 @@ class ConfigTests(unittest.TestCase):
                 {"models": ["nemotron"]},
                 _environ(OPENCODE_API_KEY="", FREEPI_ENABLED="false"),
             )
-        self.assertEqual(
-            [p["name"] for p in providers if p["name"].startswith("opencode-")],
-            ["opencode-big-pickle", "opencode-iceman-free"],
-        )
+        assert [p["name"] for p in providers if p["name"].startswith("opencode-")] == [
+            "opencode-big-pickle",
+            "opencode-iceman-free",
+        ]
         discover.assert_called_once_with(
             "https://opencode.ai/inference/openai/v1",
             ["nemotron"],
             api_key=None,
         )
-        self.assertTrue(
-            all(
-                p["opencodeHeadless"]
-                for p in providers
-                if p["name"].startswith("opencode-")
-            )
+        assert all(
+            p["opencodeHeadless"]
+            for p in providers
+            if p["name"].startswith("opencode-")
         )
 
     def test_opencode_discovery_failure_does_not_break_other_providers(self):
@@ -324,8 +307,8 @@ class ConfigTests(unittest.TestCase):
                 {"models": []},
                 _environ(OPENCODE_API_KEY="", FREEPI_ENABLED="false"),
             )
-        self.assertFalse(any(p["name"].startswith("opencode-") for p in providers))
-        self.assertIn("google-native", [p["name"] for p in providers])
+        assert not any(p["name"].startswith("opencode-") for p in providers)
+        assert "google-native" in [p["name"] for p in providers]
 
     def test_discovers_freebuff_free_models(self):
         with (
@@ -341,17 +324,14 @@ class ConfigTests(unittest.TestCase):
                 _environ(FREEPI_ENABLED="false"),
             )
         freebuff = [p for p in providers if p["name"].startswith("freebuff-")]
-        self.assertEqual(
-            [p["name"] for p in freebuff],
-            ["freebuff-deepseek-deepseek-v4-flash"],
-        )
+        assert [p["name"] for p in freebuff] == ["freebuff-deepseek-deepseek-v4-flash"]
         discover.assert_called_once_with(
             "http://127.0.0.1:8787/v1",
             "test-freebuff-key",
             ["mimo"],
         )
-        self.assertEqual(freebuff[0]["providerFamily"], "freebuff")
-        self.assertEqual(freebuff[0]["model"], "deepseek/deepseek-v4-flash")
+        assert freebuff[0]["providerFamily"] == "freebuff"
+        assert freebuff[0]["model"] == "deepseek/deepseek-v4-flash"
 
     def test_freebuff_discovery_retries_then_gives_up_without_breaking_chain(self):
         with (
@@ -367,10 +347,10 @@ class ConfigTests(unittest.TestCase):
                 {"models": []},
                 _environ(FREEPI_ENABLED="false"),
             )
-        self.assertEqual(discover.call_count, 5)
-        self.assertEqual(sleep.call_count, 4)
-        self.assertFalse(any(p["name"].startswith("freebuff-") for p in providers))
-        self.assertIn("google-native", [p["name"] for p in providers])
+        assert discover.call_count == 5
+        assert sleep.call_count == 4
+        assert not any(p["name"].startswith("freebuff-") for p in providers)
+        assert "google-native" in [p["name"] for p in providers]
 
     def test_freebuff_discovery_recovers_after_transient_failure(self):
         with (
@@ -386,9 +366,9 @@ class ConfigTests(unittest.TestCase):
                 {"models": []},
                 _environ(FREEPI_ENABLED="false"),
             )
-        self.assertEqual(discover.call_count, 2)
+        assert discover.call_count == 2
         sleep.assert_called_once()
-        self.assertIn("freebuff-mimo-mimo-v2-5", [p["name"] for p in providers])
+        assert "freebuff-mimo-mimo-v2-5" in [p["name"] for p in providers]
 
     def test_zai_candidates_follow_kilo_and_precede_gemini(self):
         with (
@@ -400,18 +380,13 @@ class ConfigTests(unittest.TestCase):
                 {"models": []}, _environ(ZAI_API_KEY="test-zai-key")
             )
         zai = [p for p in providers if p["providerFamily"] == "zai"]
-        self.assertEqual([p["model"] for p in zai], list(ZAI_FREE_MODELS))
-        self.assertIsNotNone(
-            next(
-                (p for p in providers if p["providerFamily"] == "google-native"),
-                None,
-            )
+        assert [p["model"] for p in zai] == list(ZAI_FREE_MODELS)
+        assert (
+            next((p for p in providers if p["providerFamily"] == "google-native"), None)
+            is not None
         )
-        self.assertLess(
-            providers.index(zai[0]),
-            providers.index(
-                next(p for p in providers if p["providerFamily"] == "google-native")
-            ),
+        assert providers.index(zai[0]) < providers.index(
+            next(p for p in providers if p["providerFamily"] == "google-native")
         )
 
     def test_zai_provider_fields_and_credentials(self):
@@ -424,15 +399,24 @@ class ConfigTests(unittest.TestCase):
                 {"models": []}, _environ(ZAI_API_KEY="test-zai-key")
             )
         zai = next(p for p in providers if p["providerFamily"] == "zai")
-        self.assertEqual(zai["name"], "zai-glm-4-7-flash")
-        self.assertEqual(zai["baseUrl"], "https://api.z.ai/api/paas/v4")
-        self.assertEqual(zai["apiKey"], "test-zai-key")
-        self.assertEqual(zai["providerCooldownSeconds"], 60)
-        self.assertEqual(
-            zai["retryStatuses"],
-            [400, 401, 402, 403, 404, 422, 429, 500, 502, 503, 504],
-        )
-        self.assertTrue(zai["retryOnNetworkError"])
+        assert zai["name"] == "zai-glm-4-7-flash"
+        assert zai["baseUrl"] == "https://api.z.ai/api/paas/v4"
+        assert zai["apiKey"] == "test-zai-key"
+        assert zai["providerCooldownSeconds"] == 60
+        assert zai["retryStatuses"] == [
+            400,
+            401,
+            402,
+            403,
+            404,
+            422,
+            429,
+            500,
+            502,
+            503,
+            504,
+        ]
+        assert zai["retryOnNetworkError"]
 
     def test_zai_uses_a_custom_base_url(self):
         with (
@@ -448,18 +432,18 @@ class ConfigTests(unittest.TestCase):
                 ),
             )
         zai = next(p for p in providers if p["providerFamily"] == "zai")
-        self.assertEqual(zai["baseUrl"], "https://zai.example.test/api/paas/v4")
+        assert zai["baseUrl"] == "https://zai.example.test/api/paas/v4"
 
     def test_zai_is_skipped_without_an_api_key(self):
         providers = configured_providers({"models": []}, _environ(ZAI_ENABLED="true"))
-        self.assertFalse(any(p["providerFamily"] == "zai" for p in providers))
+        assert not any(p["providerFamily"] == "zai" for p in providers)
 
     def test_zai_can_be_disabled(self):
         providers = configured_providers(
             {"models": []},
             _environ(ZAI_API_KEY="test-zai-key", ZAI_ENABLED="false"),
         )
-        self.assertFalse(any(p["providerFamily"] == "zai" for p in providers))
+        assert not any(p["providerFamily"] == "zai" for p in providers)
 
     def test_zai_models_respect_the_blacklist(self):
         with (
@@ -472,7 +456,7 @@ class ConfigTests(unittest.TestCase):
                 _environ(ZAI_API_KEY="test-zai-key"),
             )
         models = [p["model"] for p in providers if p["providerFamily"] == "zai"]
-        self.assertEqual(models, ["glm-4.5-flash", "glm-4.6v-flash"])
+        assert models == ["glm-4.5-flash", "glm-4.6v-flash"]
 
     def test_zai_discovery_failure_reports_the_family(self):
         with (
@@ -487,9 +471,9 @@ class ConfigTests(unittest.TestCase):
             providers, errors, attempted = configured_providers_with_status(
                 {"models": []}, _environ(ZAI_API_KEY="test-zai-key")
             )
-        self.assertFalse(any(p["providerFamily"] == "zai" for p in providers))
-        self.assertIn("Z.AI API key is not configured", errors["zai"])
-        self.assertIn("zai", attempted)
+        assert not any(p["providerFamily"] == "zai" for p in providers)
+        assert "Z.AI API key is not configured" in errors["zai"]
+        assert "zai" in attempted
 
     def test_uses_headless_opencode_mode_when_api_key_is_missing(self):
         environ = {
@@ -507,8 +491,8 @@ class ConfigTests(unittest.TestCase):
             mock.patch("src.ops.config.discover_freebuff_free_models", return_value=[]),
         ):
             providers = configured_providers({"models": []}, environ)
-        self.assertTrue(providers[0]["opencodeHeadless"])
-        self.assertNotIn("apiKey", providers[0])
+        assert providers[0]["opencodeHeadless"]
+        assert "apiKey" not in providers[0]
 
     def test_codex_skipped_when_not_signed_in(self):
         with (
@@ -516,7 +500,7 @@ class ConfigTests(unittest.TestCase):
             mock.patch("src.ops.config.codex_signed_in", return_value=False),
         ):
             providers = configured_providers({"models": []}, _environ())
-        self.assertFalse(any(p["name"].startswith("codex-") for p in providers))
+        assert not any(p["name"].startswith("codex-") for p in providers)
 
     def test_codex_can_be_disabled(self):
         with (
@@ -531,7 +515,7 @@ class ConfigTests(unittest.TestCase):
                 {"models": []},
                 _environ(CODEX_ENABLED="false"),
             )
-        self.assertFalse(any(p["name"].startswith("codex-") for p in providers))
+        assert not any(p["name"].startswith("codex-") for p in providers)
 
     def test_codex_candidates_carry_corrective_retry_setting(self):
         with (
@@ -544,7 +528,7 @@ class ConfigTests(unittest.TestCase):
         ):
             providers = configured_providers({"models": []}, _environ())
         codex = next(p for p in providers if p["name"] == "codex-gpt-6-luna")
-        self.assertEqual(codex["mcpBridgeMaxRetries"], 3)
+        assert codex["mcpBridgeMaxRetries"] == 3
 
     def test_mcp_bridge_max_retries_env_override(self):
         with (
@@ -559,7 +543,7 @@ class ConfigTests(unittest.TestCase):
                 {"models": []}, _environ(MCP_BRIDGE_MAX_RETRIES="5")
             )
         codex = next(p for p in providers if p["name"] == "codex-gpt-6-luna")
-        self.assertEqual(codex["mcpBridgeMaxRetries"], 5)
+        assert codex["mcpBridgeMaxRetries"] == 5
 
     def test_mcp_bridge_max_retries_invalid_env_rejected(self):
         with (
@@ -569,11 +553,11 @@ class ConfigTests(unittest.TestCase):
                 "src.ops.config.discover_codex_models",
                 return_value=["gpt-6-luna"],
             ),
+            pytest.raises(ValueError),
         ):
-            with self.assertRaises(ValueError):
-                configured_providers(
-                    {"models": []}, _environ(MCP_BRIDGE_MAX_RETRIES="many")
-                )
+            configured_providers(
+                {"models": []}, _environ(MCP_BRIDGE_MAX_RETRIES="many")
+            )
 
     def test_codex_discovery_failure_does_not_break_other_providers(self):
         with (
@@ -585,8 +569,8 @@ class ConfigTests(unittest.TestCase):
             ),
         ):
             providers = configured_providers({"models": []}, _environ())
-        self.assertFalse(any(p["name"].startswith("codex-") for p in providers))
-        self.assertIn("google-native", [p["name"] for p in providers])
+        assert not any(p["name"].startswith("codex-") for p in providers)
+        assert "google-native" in [p["name"] for p in providers]
 
     def test_adds_optional_kilo_api_key(self):
         with mock.patch(
@@ -600,14 +584,14 @@ class ConfigTests(unittest.TestCase):
                 _environ(KILO_API_KEY="test-kilo-key"),
             )
         kilo = next(p for p in providers if p["name"].startswith("kilo-"))
-        self.assertEqual(kilo["apiKey"], "test-kilo-key")
+        assert kilo["apiKey"] == "test-kilo-key"
 
     def test_kilo_can_be_disabled(self):
         disabled = configured_providers(
             {"models": []},
             _environ(KILO_ENABLED="false"),
         )
-        self.assertFalse(any(p["name"].startswith("kilo-") for p in disabled))
+        assert not any(p["name"].startswith("kilo-") for p in disabled)
 
     def test_kilo_catalog_failure_does_not_break_other_providers(self):
         with mock.patch(
@@ -618,14 +602,16 @@ class ConfigTests(unittest.TestCase):
                 {"models": []},
                 _environ(),
             )
-        self.assertFalse(any(p["name"].startswith("kilo-") for p in providers))
-        self.assertIn("google-native", [p["name"] for p in providers])
+        assert not any(p["name"].startswith("kilo-") for p in providers)
+        assert "google-native" in [p["name"] for p in providers]
 
     def test_rejects_invalid_gateway_model_lists(self):
         for configured in ("", "auto,auto", "bad model", "x" * 129):
-            with self.subTest(configured=configured):
-                with self.assertRaisesRegex(ValueError, "unique model IDs"):
-                    configured_models(configured)
+            with (
+                self.subTest(configured=configured),
+                pytest.raises(ValueError, match="unique model IDs"),
+            ):
+                configured_models(configured)
 
     def test_blacklist_applies_to_every_provider_and_ignores_stale_model_pins(self):
         with (
@@ -647,9 +633,9 @@ class ConfigTests(unittest.TestCase):
                 ),
             )
         names = [p["name"] for p in providers]
-        self.assertNotIn("google-native", names)
-        self.assertFalse(any(name.startswith("opencode-") for name in names))
-        self.assertFalse(any(name.startswith("freebuff-") for name in names))
+        assert "google-native" not in names
+        assert not any(name.startswith("opencode-") for name in names)
+        assert not any(name.startswith("freebuff-") for name in names)
         discover_freebuff.assert_called_once_with(
             "http://127.0.0.1:8787/v1", "test-freebuff-key", ["gemini"]
         )

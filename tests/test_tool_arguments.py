@@ -56,69 +56,69 @@ def _argument_of(body: bytes) -> dict:
 class ToolArgumentSchemasTest(unittest.TestCase):
     def test_maps_openai_tools(self) -> None:
         schemas = tool_argument_schemas(_tools(("read", READ_SCHEMA)))
-        self.assertEqual(schemas, {"read": READ_SCHEMA})
+        assert schemas == {"read": READ_SCHEMA}
 
     def test_ignores_other_shapes(self) -> None:
-        self.assertEqual(tool_argument_schemas(None), {})
-        self.assertEqual(tool_argument_schemas([{"name": "read"}]), {})
-        self.assertEqual(tool_argument_schemas(["read"]), {})
+        assert tool_argument_schemas(None) == {}
+        assert tool_argument_schemas([{"name": "read"}]) == {}
+        assert tool_argument_schemas(["read"]) == {}
 
 
 class RepairArgumentsTest(unittest.TestCase):
     def test_claude_code_name_becomes_path(self) -> None:
         repaired, changed = repair_arguments(
-            {"file_path": "/tmp/a.html", "limit": 5}, READ_SCHEMA
+            {"file_path": "/fixture/a.html", "limit": 5}, READ_SCHEMA
         )
-        self.assertTrue(changed)
-        self.assertEqual(repaired, {"path": "/tmp/a.html", "limit": 5})
+        assert changed
+        assert repaired == {"path": "/fixture/a.html", "limit": 5}
 
     def test_camel_case_name_becomes_path(self) -> None:
-        repaired, changed = repair_arguments({"filePath": "/tmp/a"}, READ_SCHEMA)
-        self.assertTrue(changed)
-        self.assertEqual(repaired, {"path": "/tmp/a"})
+        repaired, changed = repair_arguments({"filePath": "/fixture/a"}, READ_SCHEMA)
+        assert changed
+        assert repaired == {"path": "/fixture/a"}
 
     def test_order_is_preserved(self) -> None:
         repaired, _ = repair_arguments(
-            {"offset": 1, "file_path": "/tmp/a", "limit": 2}, READ_SCHEMA
+            {"offset": 1, "file_path": "/fixture/a", "limit": 2}, READ_SCHEMA
         )
-        self.assertEqual(list(repaired), ["offset", "path", "limit"])
+        assert list(repaired) == ["offset", "path", "limit"]
 
     def test_old_and_new_text_aliases(self) -> None:
         repaired, changed = repair_arguments(
             {"file_path": "/a", "oldString": "x", "newString": "y"}, EDIT_SCHEMA
         )
-        self.assertTrue(changed)
-        self.assertEqual(repaired, {"path": "/a", "oldText": "x", "newText": "y"})
+        assert changed
+        assert repaired == {"path": "/a", "oldText": "x", "newText": "y"}
 
     def test_correct_call_is_untouched(self) -> None:
         repaired, changed = repair_arguments({"path": "/a"}, READ_SCHEMA)
-        self.assertFalse(changed)
-        self.assertEqual(repaired, {"path": "/a"})
+        assert not changed
+        assert repaired == {"path": "/a"}
 
     def test_extra_keys_are_not_renamed(self) -> None:
         repaired, changed = repair_arguments({"path": "/a", "timeout": 5}, READ_SCHEMA)
-        self.assertFalse(changed)
-        self.assertEqual(repaired, {"path": "/a", "timeout": 5})
+        assert not changed
+        assert repaired == {"path": "/a", "timeout": 5}
 
     def test_unrelated_unknown_key_is_not_renamed(self) -> None:
         repaired, changed = repair_arguments({"query": "/a"}, READ_SCHEMA)
-        self.assertFalse(changed)
-        self.assertEqual(repaired, {"query": "/a"})
+        assert not changed
+        assert repaired == {"query": "/a"}
 
     def test_schema_without_properties_is_untouched(self) -> None:
         repaired, changed = repair_arguments({"file_path": "/a"}, {"type": "object"})
-        self.assertFalse(changed)
-        self.assertEqual(repaired, {"file_path": "/a"})
+        assert not changed
+        assert repaired == {"file_path": "/a"}
 
     def test_arguments_json_round_trip(self) -> None:
         text, changed = repair_arguments_json('{"file_path":"/a"}', READ_SCHEMA)
-        self.assertTrue(changed)
-        self.assertEqual(json.loads(text), {"path": "/a"})
+        assert changed
+        assert json.loads(text) == {"path": "/a"}
 
     def test_arguments_json_leaves_bad_json_alone(self) -> None:
         text, changed = repair_arguments_json("{not json", READ_SCHEMA)
-        self.assertFalse(changed)
-        self.assertEqual(text, "{not json")
+        assert not changed
+        assert text == "{not json"
 
 
 class RepairResponseArgumentsTest(unittest.TestCase):
@@ -151,24 +151,24 @@ class RepairResponseArgumentsTest(unittest.TestCase):
 
     def test_repairs_buffered_completion(self) -> None:
         schemas = tool_argument_schemas(_tools(("read", READ_SCHEMA)))
-        body = self._body('{"file_path":"/tmp/a.html"}')
+        body = self._body('{"file_path":"/fixture/a.html"}')
         repaired, changed = repair_response_arguments(body, schemas)
-        self.assertTrue(changed)
-        self.assertEqual(_argument_of(repaired), {"path": "/tmp/a.html"})
-        self.assertEqual(_argument_of(body), {"file_path": "/tmp/a.html"})
+        assert changed
+        assert _argument_of(repaired) == {"path": "/fixture/a.html"}
+        assert _argument_of(body) == {"file_path": "/fixture/a.html"}
 
     def test_unknown_tool_is_untouched(self) -> None:
         schemas = tool_argument_schemas(_tools(("read", READ_SCHEMA)))
         body = self._body('{"file_path":"/x"}', name="bash")
         repaired, changed = repair_response_arguments(body, schemas)
-        self.assertFalse(changed)
-        self.assertEqual(repaired, body)
+        assert not changed
+        assert repaired == body
 
     def test_no_schemas_short_circuits(self) -> None:
         body = self._body('{"file_path":"/x"}')
         repaired, changed = repair_response_arguments(body, {})
-        self.assertFalse(changed)
-        self.assertEqual(repaired, body)
+        assert not changed
+        assert repaired == body
 
 
 class RepairSseArgumentsTest(unittest.TestCase):
@@ -236,33 +236,33 @@ class RepairSseArgumentsTest(unittest.TestCase):
 
     def test_fragments_concatenate_to_repaired_arguments(self) -> None:
         schemas = tool_argument_schemas(_tools(("read", READ_SCHEMA)))
-        body = self._stream("read", ['{"file_', 'path":', '"/tmp/a.html"}'])
+        body = self._stream("read", ['{"file_', 'path":', '"/fixture/a.html"}'])
         repaired, changed = repair_sse_arguments(body, schemas)
-        self.assertTrue(changed)
-        self.assertEqual(json.loads(self._calls(repaired)[0]), {"path": "/tmp/a.html"})
-        self.assertEqual(json.loads(self._calls(body)[0]), {"file_path": "/tmp/a.html"})
+        assert changed
+        assert json.loads(self._calls(repaired)[0]) == {"path": "/fixture/a.html"}
+        assert json.loads(self._calls(body)[0]) == {"file_path": "/fixture/a.html"}
 
     def test_stream_keeps_done_event(self) -> None:
         schemas = tool_argument_schemas(_tools(("read", READ_SCHEMA)))
         repaired, changed = repair_sse_arguments(
             self._stream("read", ['{"file_path":"/a"}']), schemas
         )
-        self.assertTrue(changed)
-        self.assertTrue(repaired.decode("utf-8").rstrip().endswith("data: [DONE]"))
+        assert changed
+        assert repaired.decode("utf-8").rstrip().endswith("data: [DONE]")
 
     def test_matching_stream_is_untouched(self) -> None:
         schemas = tool_argument_schemas(_tools(("read", READ_SCHEMA)))
         body = self._stream("read", ['{"path":', '"/a"}'])
         repaired, changed = repair_sse_arguments(body, schemas)
-        self.assertFalse(changed)
-        self.assertEqual(repaired, body)
+        assert not changed
+        assert repaired == body
 
     def test_stream_without_tool_calls_is_untouched(self) -> None:
         schemas = tool_argument_schemas(_tools(("read", READ_SCHEMA)))
         body = _sse({"choices": [{"index": 0, "delta": {"content": "hi"}}]})
         repaired, changed = repair_sse_arguments(body, schemas)
-        self.assertFalse(changed)
-        self.assertEqual(repaired, body)
+        assert not changed
+        assert repaired == body
 
     def test_parallel_calls_are_each_repaired(self) -> None:
         schemas = tool_argument_schemas(_tools(("read", READ_SCHEMA)))
@@ -296,10 +296,10 @@ class RepairSseArgumentsTest(unittest.TestCase):
             }
         )
         repaired, changed = repair_sse_arguments(body, schemas)
-        self.assertTrue(changed)
+        assert changed
         calls = self._calls(repaired)
-        self.assertEqual(json.loads(calls[0]), {"path": "/one"})
-        self.assertEqual(json.loads(calls[1]), {"path": "/two"})
+        assert json.loads(calls[0]) == {"path": "/one"}
+        assert json.loads(calls[1]) == {"path": "/two"}
 
 
 if __name__ == "__main__":

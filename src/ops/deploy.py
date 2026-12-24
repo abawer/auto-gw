@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# CLI output is intentionally written to stdout/stderr.
+# ruff: noqa: T201
 from __future__ import annotations
 
 import getpass
@@ -12,7 +14,6 @@ import tempfile
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -53,7 +54,7 @@ OPENCODE_MODELS_URL = "https://opencode.ai/inference/openai/v1/models"
 FREEBUFF_GATEWAY_USERNAME = "fallback-gateway"
 
 
-class InvalidProviderAPIKey(ValueError):
+class InvalidProviderAPIKey(ValueError):  # noqa: N818 - public API name
     pass
 
 
@@ -111,11 +112,13 @@ def _write_private_file(path: Path, parent_dir: Path | str, content: str) -> Non
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as temporary_file:
             temporary_file.write(content)
-        os.chmod(temporary_name, 0o600)
-        os.replace(temporary_name, path)
+        temporary = Path(temporary_name)
+        temporary.chmod(0o600)
+        temporary.replace(path)
     finally:
-        if os.path.exists(temporary_name):
-            os.unlink(temporary_name)
+        temporary = Path(temporary_name)
+        if temporary.exists():
+            temporary.unlink()
 
 
 def _write_env_file(
@@ -154,9 +157,9 @@ def _ensure_config_examples(project_dir: Path, config_dir: Path) -> None:
 
 
 def ensure_local_files(
-    project_dir: Path | str, config_dir: Path | str, home_dir: Path | str
+    project_dir: Path | str, config_dir: Path | str, _home_dir: Path | str
 ) -> None:
-    # home_dir is retained for caller compatibility; no auxiliary per-user
+    # _home_dir is retained for caller compatibility; no auxiliary per-user
     # service directories are created any more (the Gemini web proxy was
     # sunset — its on-host config/data dirs, if any, are left untouched).
     project_dir = Path(project_dir)
@@ -243,13 +246,7 @@ def ensure_codex_credentials(config_dir: Path | str, home_dir: Path | str) -> No
     target.chmod(0o700)
     source = _codex_source_home(home_dir)
     if not source.is_dir():
-        target_config = target / "config.toml"
-        if target_config.is_file():
-            existing = target_config.read_text(encoding="utf-8")
-            cleaned = _managed_codex_config(existing)
-            if cleaned != existing:
-                target_config.write_text(cleaned, encoding="utf-8")
-                target_config.chmod(0o600)
+        _clean_managed_config(target / "config.toml")
         return
     for name in CODEX_CREDENTIAL_FILES:
         source_file = source / name
@@ -257,18 +254,7 @@ def ensure_codex_credentials(config_dir: Path | str, home_dir: Path | str) -> No
         if not source_file.is_file():
             continue
         if name == "config.toml":
-            if not target_file.exists():
-                target_file.write_text(
-                    _managed_codex_config(source_file.read_text(encoding="utf-8")),
-                    encoding="utf-8",
-                )
-            else:
-                existing = target_file.read_text(encoding="utf-8")
-                cleaned = _managed_codex_config(existing)
-                if cleaned != existing:
-                    target_file.write_text(cleaned, encoding="utf-8")
-            if target_file.exists():
-                target_file.chmod(0o600)
+            _copy_codex_config(source_file, target_file)
             continue
         if name == "models_cache.json":
             # Always refresh the cache so discovery reflects the latest list,
@@ -284,13 +270,31 @@ def ensure_codex_credentials(config_dir: Path | str, home_dir: Path | str) -> No
             continue
         shutil.copy2(source_file, target_file)
         target_file.chmod(0o600)
-    target_config = target / "config.toml"
-    if target_config.is_file():
-        existing = target_config.read_text(encoding="utf-8")
-        cleaned = _managed_codex_config(existing)
-        if cleaned != existing:
-            target_config.write_text(cleaned, encoding="utf-8")
-            target_config.chmod(0o600)
+    _clean_managed_config(target / "config.toml")
+
+
+def _copy_codex_config(source_file: Path, target_file: Path) -> None:
+    """Seed a managed config from the workstation, or clean an existing one."""
+    if not target_file.exists():
+        target_file.write_text(
+            _managed_codex_config(source_file.read_text(encoding="utf-8")),
+            encoding="utf-8",
+        )
+    else:
+        _clean_managed_config(target_file)
+    if target_file.exists():
+        target_file.chmod(0o600)
+
+
+def _clean_managed_config(path: Path) -> None:
+    """Rewrite an existing managed config to drop stale MCP/update settings."""
+    if not path.is_file():
+        return
+    existing = path.read_text(encoding="utf-8")
+    cleaned = _managed_codex_config(existing)
+    if cleaned != existing:
+        path.write_text(cleaned, encoding="utf-8")
+        path.chmod(0o600)
 
 
 def ensure_freepi_credentials(config_dir: Path | str, home_dir: Path | str) -> None:
@@ -440,7 +444,9 @@ def _freebuff_url(path: str) -> str:
     return f"http://{engine_host()}:8787{path}"
 
 
-def _freebuff_request(path: str, method: str, body: Any, cookie: str | None) -> Request:
+def _freebuff_request(
+    path: str, method: str, body: object, cookie: str | None
+) -> Request:
     headers = {}
     data = None
     if body is not None:
@@ -450,19 +456,19 @@ def _freebuff_request(path: str, method: str, body: Any, cookie: str | None) -> 
         )
     if cookie:
         headers["Cookie"] = cookie
-    return Request(_freebuff_url(path), data=data, headers=headers, method=method)
+    return Request(_freebuff_url(path), data=data, headers=headers, method=method)  # noqa: S310 - configured upstream URL
 
 
 def _freebuff_json_request(
     path: str,
     method: str = "GET",
-    body: Any = None,
+    body: object = None,
     cookie: str | None = None,
     timeout: float = 10,
-) -> tuple[Any, Any]:
+) -> tuple[object, object]:
     request = _freebuff_request(path, method, body, cookie)
     try:
-        with urlopen(request, timeout=timeout) as response:
+        with urlopen(request, timeout=timeout) as response:  # noqa: S310 - configured upstream URL
             return json.loads(response.read().decode("utf-8")), response.headers
     except HTTPError as error:
         raise RuntimeError(
@@ -470,7 +476,7 @@ def _freebuff_json_request(
         ) from None
 
 
-def _session_cookie(headers: Any) -> str:
+def _session_cookie(headers: object) -> str:
     set_cookie = headers.get("Set-Cookie")
     if not set_cookie:
         raise RuntimeError("Freebuff admin login did not return a session cookie")
@@ -488,7 +494,7 @@ def _freebuff_admin_session(username: str, password: str) -> str:
     return _session_cookie(headers)
 
 
-def _existing_gateway_user(users: Iterable[Any]) -> dict[str, Any] | None:
+def _existing_gateway_user(users: Iterable[object]) -> dict[str, object] | None:
     return next(
         (
             user
@@ -500,7 +506,7 @@ def _existing_gateway_user(users: Iterable[Any]) -> dict[str, Any] | None:
     )
 
 
-def _freebuff_gateway_user(cookie: str) -> Any:
+def _freebuff_gateway_user(cookie: str) -> object:
     users_response, _ = _freebuff_json_request("/api/users", cookie=cookie)
     users = users_response.get("data")
     if not isinstance(users, list):
@@ -550,7 +556,7 @@ def _key_validation_request(name: str, value: str) -> Request:
     if name == "ZAI_API_KEY":
         return Request(ZAI_MODELS_URL, headers={"Authorization": f"Bearer {value}"})
     if name == "FREEBUFF_API_KEY":
-        return Request(
+        return Request(  # noqa: S310 - configured upstream URL
             _freebuff_url("/v1/models"),
             headers={"Authorization": f"Bearer {value}"},
         )
@@ -560,7 +566,7 @@ def _key_validation_request(name: str, value: str) -> Request:
 def validate_provider_api_key(name: str, value: str) -> None:
     request = _key_validation_request(name, value)
     try:
-        with urlopen(request, timeout=10) as response:
+        with urlopen(request, timeout=10) as response:  # noqa: S310 - configured upstream URL
             status = response.status
     except HTTPError as error:
         if error.code in {400, 401, 403}:
@@ -602,7 +608,7 @@ def refresh_freebuff_catalog(username: str, password: str) -> bool:
 
 def _freebuff_health() -> str | None:
     try:
-        with urlopen(_freebuff_url("/healthz"), timeout=2) as response:
+        with urlopen(_freebuff_url("/healthz"), timeout=2) as response:  # noqa: S310 - configured upstream URL
             return None if response.status == 200 else f"HTTP {response.status}"
     except HTTPError as error:
         return f"HTTP {error.code}"
@@ -622,7 +628,7 @@ def _wait_for_freebuff(deadline: float) -> None:
 
 def prepare_freebuff_for_key_setup(project_dir: Path | str) -> None:
     result = subprocess.run(
-        ["docker", "compose", "up", "-d", "freebuff-proxy"],
+        ["docker", "compose", "up", "-d", "freebuff-proxy"],  # noqa: S607 - resolve CLI from PATH
         cwd=project_dir,
         check=False,
     )
@@ -650,16 +656,16 @@ def remove_client_key(config_dir: Path | str) -> None:
 
 
 def _ensure_volume(volume_name: str) -> None:
-    inspected = subprocess.run(
-        ["docker", "volume", "inspect", volume_name],
+    inspected = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        ["docker", "volume", "inspect", volume_name],  # noqa: S607 - resolve CLI from PATH
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=False,
     )
     if inspected.returncode == 0:
         return
-    created = subprocess.run(
-        ["docker", "volume", "create", volume_name],
+    created = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        ["docker", "volume", "create", volume_name],  # noqa: S607 - resolve CLI from PATH
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=False,
@@ -699,8 +705,8 @@ def _engine_tar_install(
     """Extract local config entries into the engine host via the Docker API."""
     if not entries:
         return
-    tar_result = subprocess.run(
-        ["tar", "-cf", "-", "-C", str(config_dir), *entries],
+    tar_result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        ["tar", "-cf", "-", "-C", str(config_dir), *entries],  # noqa: S607 - resolve CLI from PATH
         capture_output=True,
         check=False,
     )
@@ -711,8 +717,8 @@ def _engine_tar_install(
         extract += " --skip-old-files"
     owner = f"{os.getuid()}:{os.getgid()}"
     paths = " ".join(f"/config/{name}" for name in entries)
-    result = subprocess.run(
-        [
+    result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        [  # noqa: S607 - resolve CLI from PATH
             "docker",
             "run",
             "--rm",
@@ -773,7 +779,7 @@ def _compose_up(
         args = ["docker", "compose", "up", "-d", "--remove-orphans"]
         args.append("--build" if build else "--no-build")
         args.extend(services)
-        return subprocess.run(args, cwd=project_dir, check=False).returncode
+        return subprocess.run(args, cwd=project_dir, check=False).returncode  # noqa: S603 - fixed argv, no shell
 
     # Start the proxy first: it never auto-probes its upstream catalog on
     # startup, so the admin refresh must run after the proxy container is
@@ -787,7 +793,7 @@ def _compose_up(
 
 def _build_gateway_image(project_dir: Path | str) -> int:
     result = subprocess.run(
-        ["docker", "compose", "build", "gateway"],
+        ["docker", "compose", "build", "gateway"],  # noqa: S607 - resolve CLI from PATH
         cwd=project_dir,
         check=False,
     )

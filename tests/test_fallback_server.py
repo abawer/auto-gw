@@ -1,4 +1,3 @@
-import os
 import stat
 import sys
 import threading
@@ -6,6 +5,8 @@ import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+import pytest
 
 from src.gateway.fallback_server import FallbackServer
 from src.providers.adapter import ProviderAdapter
@@ -28,7 +29,7 @@ class FallbackServerTests(GatewayTestCase):
                 "time.sleep(60)\n",
                 encoding="utf-8",
             )
-            os.chmod(fake_cli, os.stat(fake_cli).st_mode | stat.S_IEXEC)
+            fake_cli.chmod(fake_cli.stat().st_mode | stat.S_IEXEC)
 
             backup_url, backup = self.start_upstream(
                 lambda payload: {
@@ -72,11 +73,11 @@ class FallbackServerTests(GatewayTestCase):
                 {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
             )
             elapsed = time.monotonic() - started
-            self.assertEqual(status, 200)
-            self.assertEqual(headers.get("X-Fallback-Provider"), "google-native")
-            self.assertIn(b"from-backup", body)
-            self.assertLess(elapsed, 5.0)
-            self.assertEqual(len(backup.calls), 1)
+            assert status == 200
+            assert headers.get("X-Fallback-Provider") == "google-native"
+            assert b"from-backup" in body
+            assert elapsed < 5.0
+            assert len(backup.calls) == 1
             # Promotion happens on the handler thread after the response is
             # relayed, so the client can observe the pre-promotion order.
             deadline = time.monotonic() + 5.0
@@ -86,12 +87,13 @@ class FallbackServerTests(GatewayTestCase):
                 time.sleep(0.05)
             # The errored big-pickle was demoted to the back by the gateway
             # itself before google-native was promoted to the front.
-            self.assertEqual(
-                [p.name for p in server.provider_snapshot()],
-                ["google-native", "opencode-second", "opencode-big-pickle"],
-            )
-            self.assertTrue(server.provider_snapshot()[1].in_cooldown())
-            self.assertTrue(server.provider_snapshot()[2].in_cooldown())
+            assert [p.name for p in server.provider_snapshot()] == [
+                "google-native",
+                "opencode-second",
+                "opencode-big-pickle",
+            ]
+            assert server.provider_snapshot()[1].in_cooldown()
+            assert server.provider_snapshot()[2].in_cooldown()
 
     def test_http_429_cools_down_whole_provider_family_and_skips_siblings(self):
         # Both kilo models share one upstream in this test via the same URL;
@@ -138,15 +140,15 @@ class FallbackServerTests(GatewayTestCase):
             "/chat/completions",
             {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
         )
-        self.assertEqual(status, 200)
-        self.assertEqual(headers.get("X-Fallback-Provider"), "backup")
+        assert status == 200
+        assert headers.get("X-Fallback-Provider") == "backup"
         # Sibling model under the same provider family was never attempted.
-        self.assertEqual(seen_models, ["m1"])
-        self.assertEqual(len(backup.calls), 1)
+        assert seen_models == ["m1"]
+        assert len(backup.calls) == 1
         candidates = {c.name: c for c in server.provider_snapshot()}
-        self.assertIs(candidates["kilo-m1"].provider, candidates["kilo-m2"].provider)
-        self.assertTrue(candidates["kilo-m1"].in_cooldown())
-        self.assertTrue(candidates["kilo-m2"].in_cooldown())
+        assert candidates["kilo-m1"].provider is candidates["kilo-m2"].provider
+        assert candidates["kilo-m1"].in_cooldown()
+        assert candidates["kilo-m2"].in_cooldown()
 
     def test_http_404_cools_down_only_that_model_sibling_still_tried(self):
         seen_models = []
@@ -191,13 +193,13 @@ class FallbackServerTests(GatewayTestCase):
             "/chat/completions",
             {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
         )
-        self.assertEqual(status, 200)
-        self.assertEqual(headers.get("X-Fallback-Provider"), "kilo-m2")
-        self.assertEqual(seen_models, ["m1", "m2"])
-        self.assertEqual(len(backup.calls), 0)
+        assert status == 200
+        assert headers.get("X-Fallback-Provider") == "kilo-m2"
+        assert seen_models == ["m1", "m2"]
+        assert len(backup.calls) == 0
         candidates = {c.name: c for c in server.provider_snapshot()}
-        self.assertTrue(candidates["kilo-m1"].in_cooldown())
-        self.assertFalse(candidates["kilo-m2"].in_cooldown())
+        assert candidates["kilo-m1"].in_cooldown()
+        assert not candidates["kilo-m2"].in_cooldown()
 
     def test_http_503_cools_down_only_that_model_sibling_still_tried(self):
         seen_models = []
@@ -242,13 +244,13 @@ class FallbackServerTests(GatewayTestCase):
             "/chat/completions",
             {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
         )
-        self.assertEqual(status, 200)
-        self.assertEqual(headers.get("X-Fallback-Provider"), "kilo-m2")
-        self.assertEqual(seen_models, ["m1", "m2"])
-        self.assertEqual(len(backup.calls), 0)
+        assert status == 200
+        assert headers.get("X-Fallback-Provider") == "kilo-m2"
+        assert seen_models == ["m1", "m2"]
+        assert len(backup.calls) == 0
         candidates = {c.name: c for c in server.provider_snapshot()}
-        self.assertTrue(candidates["kilo-m1"].in_cooldown())
-        self.assertFalse(candidates["kilo-m2"].in_cooldown())
+        assert candidates["kilo-m1"].in_cooldown()
+        assert not candidates["kilo-m2"].in_cooldown()
 
     def _freebuff_fallthrough(self, status):
         freebuff_url, freebuff = self.start_upstream(
@@ -291,20 +293,20 @@ class FallbackServerTests(GatewayTestCase):
 
     def test_freebuff_403_falls_through_instead_of_ending_the_chain(self):
         result = self._freebuff_fallthrough(403)
-        self.assertEqual(result["status"], 200)
-        self.assertEqual(result["served_by"], "backup")
-        self.assertIn(b"backup", result["body"])
-        self.assertEqual(result["freebuff_calls"], 1)
-        self.assertEqual(result["backup_calls"], 1)
-        self.assertTrue(result["freebuff_cooled"])
+        assert result["status"] == 200
+        assert result["served_by"] == "backup"
+        assert b"backup" in result["body"]
+        assert result["freebuff_calls"] == 1
+        assert result["backup_calls"] == 1
+        assert result["freebuff_cooled"]
 
     def test_freebuff_409_falls_through_instead_of_ending_the_chain(self):
         result = self._freebuff_fallthrough(409)
-        self.assertEqual(result["status"], 200)
-        self.assertEqual(result["served_by"], "backup")
-        self.assertEqual(result["freebuff_calls"], 1)
-        self.assertEqual(result["backup_calls"], 1)
-        self.assertTrue(result["freebuff_cooled"])
+        assert result["status"] == 200
+        assert result["served_by"] == "backup"
+        assert result["freebuff_calls"] == 1
+        assert result["backup_calls"] == 1
+        assert result["freebuff_cooled"]
 
     def test_headless_budget_skips_remaining_headless_models_for_fallback(self):
         with TemporaryDirectory() as directory:
@@ -313,7 +315,7 @@ class FallbackServerTests(GatewayTestCase):
                 f"#!{sys.executable}\nimport time\ntime.sleep(5)\n",
                 encoding="utf-8",
             )
-            os.chmod(fake_cli, os.stat(fake_cli).st_mode | stat.S_IEXEC)
+            fake_cli.chmod(fake_cli.stat().st_mode | stat.S_IEXEC)
 
             backup_url, backup = self.start_upstream(
                 lambda payload: {"status": 200, "body": b'{"ok":"backup"}'}
@@ -355,11 +357,11 @@ class FallbackServerTests(GatewayTestCase):
                 {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
             )
             elapsed = time.monotonic() - started
-            self.assertEqual(status, 200)
-            self.assertEqual(headers.get("X-Fallback-Provider"), "google-native")
-            self.assertEqual(body, b'{"ok":"backup"}')
-            self.assertLess(elapsed, 2.0)
-            self.assertEqual(len(backup.calls), 1)
+            assert status == 200
+            assert headers.get("X-Fallback-Provider") == "google-native"
+            assert body == b'{"ok":"backup"}'
+            assert elapsed < 2.0
+            assert len(backup.calls) == 1
 
     def test_headless_budget_skips_remaining_codex_models_for_fallback(self):
         with TemporaryDirectory() as directory:
@@ -368,7 +370,7 @@ class FallbackServerTests(GatewayTestCase):
                 f"#!{sys.executable}\nimport time\ntime.sleep(5)\n",
                 encoding="utf-8",
             )
-            os.chmod(fake_cli, os.stat(fake_cli).st_mode | stat.S_IEXEC)
+            fake_cli.chmod(fake_cli.stat().st_mode | stat.S_IEXEC)
 
             backup_url, backup = self.start_upstream(
                 lambda payload: {"status": 200, "body": b'{"ok":"backup"}'}
@@ -410,11 +412,11 @@ class FallbackServerTests(GatewayTestCase):
                 {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
             )
             elapsed = time.monotonic() - started
-            self.assertEqual(status, 200)
-            self.assertEqual(headers.get("X-Fallback-Provider"), "google-native")
-            self.assertEqual(body, b'{"ok":"backup"}')
-            self.assertLess(elapsed, 2.0)
-            self.assertEqual(len(backup.calls), 1)
+            assert status == 200
+            assert headers.get("X-Fallback-Provider") == "google-native"
+            assert body == b'{"ok":"backup"}'
+            assert elapsed < 2.0
+            assert len(backup.calls) == 1
 
     def test_promotes_successful_provider_to_front_for_subsequent_requests(self):
         calls = []
@@ -447,15 +449,15 @@ class FallbackServerTests(GatewayTestCase):
                 "/chat/completions",
                 {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
             )
-            self.assertEqual(status, 200)
-            self.assertEqual(headers.get("X-Fallback-Provider"), "healthy")
-            self.assertEqual(body, b'{"ok":true}')
+            assert status == 200
+            assert headers.get("X-Fallback-Provider") == "healthy"
+            assert body == b'{"ok":true}'
 
-        self.assertEqual(calls, ["limited", "healthy", "healthy"])
-        self.assertEqual(
-            [provider.name for provider in server.provider_snapshot()],
-            ["healthy", "limited"],
-        )
+        assert calls == ["limited", "healthy", "healthy"]
+        assert [provider.name for provider in server.provider_snapshot()] == [
+            "healthy",
+            "limited",
+        ]
 
     def test_provider_promotion_is_thread_safe_under_concurrency(self):
         def a(payload):
@@ -491,13 +493,13 @@ class FallbackServerTests(GatewayTestCase):
         for thread in threads:
             thread.join(timeout=10)
 
-        self.assertEqual(len(results), 12)
-        self.assertTrue(all(status == 200 for status, _ in results))
-        self.assertTrue(all(name in {"a", "b"} for _, name in results))
+        assert len(results) == 12
+        assert all(status == 200 for status, _ in results)
+        assert all(name in {"a", "b"} for _, name in results)
         snapshot = server.provider_snapshot()
-        self.assertEqual(len(snapshot), 2)
-        self.assertCountEqual([provider.name for provider in snapshot], ["a", "b"])
-        self.assertIn(snapshot[0].name, {"a", "b"})
+        assert len(snapshot) == 2
+        assert sorted(provider.name for provider in snapshot) == ["a", "b"]
+        assert snapshot[0].name in {"a", "b"}
 
     def test_server_holds_adapter_instances_not_raw_dicts(self):
         providers = [
@@ -507,10 +509,10 @@ class FallbackServerTests(GatewayTestCase):
         server = FallbackServer(("127.0.0.1", 0), providers, ["auto"])
         try:
             snapshot = server.provider_snapshot()
-            self.assertEqual(len(snapshot), 2)
-            self.assertTrue(all(isinstance(p, ProviderAdapter) for p in snapshot))
-            self.assertEqual([p.name for p in snapshot], ["p1", "p2"])
-            self.assertTrue(all(hasattr(p, "execute") for p in snapshot))
+            assert len(snapshot) == 2
+            assert all(isinstance(p, ProviderAdapter) for p in snapshot)
+            assert [p.name for p in snapshot] == ["p1", "p2"]
+            assert all(hasattr(p, "execute") for p in snapshot)
         finally:
             server.server_close()
 
@@ -536,13 +538,13 @@ class FallbackServerTests(GatewayTestCase):
 
             demoted, successor = server.rotate_front("model")
 
-            self.assertIsNotNone(demoted)
-            self.assertIsNotNone(successor)
+            assert demoted is not None
+            assert successor is not None
             # Only the latest rotation is skipped, and it stays behind the
             # active candidates so it can never become the front again.
             flagged = [p for p in server.provider_snapshot() if p.intentionally_rotated]
-            self.assertEqual(len(flagged), 1)
-            self.assertIsNot(server.provider_snapshot()[0], flagged[0])
+            assert len(flagged) == 1
+            assert server.provider_snapshot()[0] is not flagged[0]
         finally:
             server.server_close()
 
@@ -567,9 +569,7 @@ class FallbackServerTests(GatewayTestCase):
         server = FallbackServer(("127.0.0.1", 0), providers, ["auto"])
         try:
             demoted, successor = server.rotate_front("model")
-            self.assertEqual(
-                (demoted.name, successor.name), ("opencode-a", "opencode-b")
-            )
+            assert (demoted.name, successor.name) == ("opencode-a", "opencode-b")
             # An intervening successful request clears the rotation flag;
             # rotation must still move forward, not bounce back to opencode-a.
             server.promote_adapter(successor)
@@ -577,7 +577,7 @@ class FallbackServerTests(GatewayTestCase):
             demoted, successor = server.rotate_front("model")
             # Only once the opencode family is exhausted does rotation reach
             # the next provider's model in queue order.
-            self.assertEqual((demoted.name, successor.name), ("opencode-b", "kilo-c"))
+            assert (demoted.name, successor.name) == ("opencode-b", "kilo-c")
         finally:
             server.server_close()
 
@@ -594,19 +594,19 @@ class FallbackServerTests(GatewayTestCase):
         server = FallbackServer(("127.0.0.1", 0), providers, ["auto"])
         try:
             _, successor = server.rotate_front("model")
-            self.assertEqual(successor.name, "opencode-b")
+            assert successor.name == "opencode-b"
             server.promote_adapter(successor)
 
             _, successor = server.rotate_front("model")
 
-            self.assertEqual(successor.name, "opencode-c")
+            assert successor.name == "opencode-c"
         finally:
             server.server_close()
 
     def test_rejects_empty_provider_or_model_lists(self):
-        with self.assertRaisesRegex(ValueError, "Provider list is required"):
+        with pytest.raises(ValueError, match="Provider list is required"):
             FallbackServer(("127.0.0.1", 0), [])
-        with self.assertRaisesRegex(ValueError, "valid gateway model"):
+        with pytest.raises(ValueError, match="valid gateway model"):
             FallbackServer(
                 ("127.0.0.1", 0),
                 [{"baseUrl": "http://127.0.0.1:1/v1"}],

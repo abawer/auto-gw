@@ -30,7 +30,7 @@ class SignatureCaptureTests(unittest.TestCase):
         capture.feed(body[:20])
         capture.feed(body[20:])
 
-        self.assertEqual(capture.finalize(), {"call_1": "sig_json"})
+        assert capture.finalize() == {"call_1": "sig_json"}
 
     def test_captures_sse_signatures_split_mid_line(self):
         capture = GoogleSignatureCapture({"Content-Type": "text/event-stream"})
@@ -47,7 +47,7 @@ class SignatureCaptureTests(unittest.TestCase):
         capture.feed(first[:split])
         capture.feed(first[split:] + second)
 
-        self.assertEqual(capture.finalize(), {"call_sse": "sig_sse"})
+        assert capture.finalize() == {"call_sse": "sig_sse"}
 
     def test_disables_capture_for_compressed_or_oversized_bodies(self):
         compressed = GoogleSignatureCapture(
@@ -57,21 +57,21 @@ class SignatureCaptureTests(unittest.TestCase):
             }
         )
         compressed.feed(b"{}")
-        self.assertTrue(compressed.disabled)
-        self.assertEqual(compressed.finalize(), {})
+        assert compressed.disabled
+        assert compressed.finalize() == {}
 
         with mock.patch("src.gateway.signature_capture.MAX_SIGNATURE_CAPTURE_BYTES", 4):
             oversized = GoogleSignatureCapture({"Content-Type": "application/json"})
             oversized.feed(b"12345")
-        self.assertTrue(oversized.disabled)
-        self.assertEqual(oversized.finalize(), {})
+        assert oversized.disabled
+        assert oversized.finalize() == {}
 
     def test_ignores_malformed_events_without_signatures(self):
         capture = GoogleSignatureCapture({"Content-Type": "text/event-stream"})
 
         capture.feed(b"not-json\n\ndata: {broken\n\ndata: [DONE]\n\n")
 
-        self.assertEqual(capture.finalize(), {})
+        assert capture.finalize() == {}
 
 
 if __name__ == "__main__":

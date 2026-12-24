@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from typing import Any
-
 REASONING_EFFORT_RANKS = {
     "none": 0,
     "minimal": 1,
@@ -15,7 +13,7 @@ DEFAULT_MINIMUM_REASONING_EFFORT = "medium"
 
 
 def ensure_minimum_reasoning_effort(
-    payload: dict[str, Any], minimum: str = DEFAULT_MINIMUM_REASONING_EFFORT
+    payload: dict[str, object], minimum: str = DEFAULT_MINIMUM_REASONING_EFFORT
 ) -> None:
     """Ensure reasoning_effort is present and at least the configured minimum."""
     effort = payload.get("reasoning_effort")

@@ -23,8 +23,8 @@ class ReasoningTests(unittest.TestCase):
                 if requested is not None:
                     payload["reasoning_effort"] = requested
                 ensure_minimum_reasoning_effort(payload)
-                self.assertEqual(payload["reasoning_effort"], expected)
-        self.assertEqual(DEFAULT_MINIMUM_REASONING_EFFORT, "medium")
+                assert payload["reasoning_effort"] == expected
+        assert DEFAULT_MINIMUM_REASONING_EFFORT == "medium"
 
 
 class ReasoningGatewayTests(GatewayTestCase):
@@ -69,9 +69,9 @@ class ReasoningGatewayTests(GatewayTestCase):
             status, _, _ = self.request(
                 gateway_url + "/v1", "/chat/completions", payload
             )
-            self.assertEqual(status, 200)
-            self.assertEqual(first.calls[-1][1]["reasoning_effort"], expected)
-            self.assertEqual(second.calls[-1][1]["reasoning_effort"], expected)
+            assert status == 200
+            assert first.calls[-1][1]["reasoning_effort"] == expected
+            assert second.calls[-1][1]["reasoning_effort"] == expected
 
 
 if __name__ == "__main__":

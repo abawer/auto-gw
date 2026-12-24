@@ -4,15 +4,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from typing import Any
 
 # Anthropic extended-thinking budgets at or above this map to a high effort.
 HIGH_REASONING_BUDGET = 16000
 
 
-def to_openai_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+def to_openai_payload(payload: Mapping[str, object]) -> dict[str, object]:
     """Translate one Anthropic ``/v1/messages`` body into a chat payload."""
-    body: dict[str, Any] = {
+    body: dict[str, object] = {
         "model": str(payload.get("model") or ""),
         "messages": _messages(payload),
     }
@@ -29,7 +28,7 @@ def to_openai_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     return body
 
 
-def estimate_input_tokens(payload: Mapping[str, Any]) -> int:
+def estimate_input_tokens(payload: Mapping[str, object]) -> int:
     """Rough prompt size for ``/v1/messages/count_tokens`` (~4 chars/token)."""
     text = json.dumps(
         {
@@ -42,7 +41,7 @@ def estimate_input_tokens(payload: Mapping[str, Any]) -> int:
     return max(1, len(text) // 4)
 
 
-def _copy_sampling(payload: Mapping[str, Any], body: dict[str, Any]) -> None:
+def _copy_sampling(payload: Mapping[str, object], body: dict[str, object]) -> None:
     for field in ("max_tokens", "temperature", "top_p"):
         value = payload.get(field)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -54,8 +53,8 @@ def _copy_sampling(payload: Mapping[str, Any], body: dict[str, Any]) -> None:
         body["stream"] = True
 
 
-def _messages(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
-    messages: list[dict[str, Any]] = []
+def _messages(payload: Mapping[str, object]) -> list[dict[str, object]]:
+    messages: list[dict[str, object]] = []
     system = _text_of(payload.get("system"))
     if system:
         messages.append({"role": "system", "content": system})
@@ -66,14 +65,14 @@ def _messages(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
     return messages
 
 
-def _convert_message(message: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _convert_message(message: Mapping[str, object]) -> list[dict[str, object]]:
     if message.get("role") == "assistant":
         assistant = _assistant(message.get("content"))
         return [assistant] if assistant is not None else []
     return _user(message.get("content"))
 
 
-def _user(content: Any) -> list[dict[str, Any]]:
+def _user(content: object) -> list[dict[str, object]]:
     if isinstance(content, str):
         return [{"role": "user", "content": content}]
     blocks = (
@@ -91,7 +90,7 @@ def _user(content: Any) -> list[dict[str, Any]]:
     return messages
 
 
-def _assistant(content: Any) -> dict[str, Any] | None:
+def _assistant(content: object) -> dict[str, object] | None:
     blocks = _blocks(content)
     texts = [_text_part(block) for block in blocks if block.get("type") == "text"]
     calls = [_call(block) for block in blocks if block.get("type") == "tool_use"]
@@ -107,7 +106,7 @@ def _assistant(content: Any) -> dict[str, Any] | None:
     thinkings = [text for text in thinkings if text]
     if not any(texts) and not calls and not thinkings:
         return None
-    message: dict[str, Any] = {
+    message: dict[str, object] = {
         "role": "assistant",
         "content": "\n\n".join(text for text in texts if text),
     }
@@ -118,7 +117,7 @@ def _assistant(content: Any) -> dict[str, Any] | None:
     return message
 
 
-def _tool_message(block: Mapping[str, Any]) -> dict[str, Any] | None:
+def _tool_message(block: Mapping[str, object]) -> dict[str, object] | None:
     identifier = block.get("tool_use_id")
     if not isinstance(identifier, str) or not identifier:
         return None
@@ -129,7 +128,7 @@ def _tool_message(block: Mapping[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _tool_result_text(content: Any) -> str:
+def _tool_result_text(content: object) -> str:
     if isinstance(content, str):
         return content
     if not isinstance(content, list):
@@ -137,7 +136,7 @@ def _tool_result_text(content: Any) -> str:
     return "\n\n".join(_text_part(block) for block in content if _text_part(block))
 
 
-def _user_parts(blocks: list[Mapping[str, Any]]) -> str | list[dict[str, Any]]:
+def _user_parts(blocks: list[Mapping[str, object]]) -> str | list[dict[str, object]]:
     texts = [_text_part(block) for block in blocks if block.get("type") == "text"]
     images = [_image_part(block) for block in blocks if block.get("type") == "image"]
     images = [part for part in images if part is not None]
@@ -147,7 +146,7 @@ def _user_parts(blocks: list[Mapping[str, Any]]) -> str | list[dict[str, Any]]:
     return "\n\n".join(text for text in texts if text)
 
 
-def _image_part(block: Mapping[str, Any]) -> dict[str, Any] | None:
+def _image_part(block: Mapping[str, object]) -> dict[str, object] | None:
     source = block.get("source")
     if not isinstance(source, Mapping):
         return None
@@ -160,7 +159,7 @@ def _image_part(block: Mapping[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-def _call(block: Mapping[str, Any]) -> dict[str, Any] | None:
+def _call(block: Mapping[str, object]) -> dict[str, object] | None:
     name = block.get("name")
     identifier = block.get("id")
     if not isinstance(name, str) or not name or not isinstance(identifier, str):
@@ -180,7 +179,7 @@ def _call(block: Mapping[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _blocks(content: Any) -> list[Mapping[str, Any]]:
+def _blocks(content: object) -> list[Mapping[str, object]]:
     if isinstance(content, str):
         return [{"type": "text", "text": content}]
     return (
@@ -190,7 +189,7 @@ def _blocks(content: Any) -> list[Mapping[str, Any]]:
     )
 
 
-def _text_of(content: Any) -> str:
+def _text_of(content: object) -> str:
     if isinstance(content, str):
         return content
     return "\n\n".join(
@@ -198,20 +197,20 @@ def _text_of(content: Any) -> str:
     )
 
 
-def _text_part(block: Any) -> str:
+def _text_part(block: object) -> str:
     if isinstance(block, Mapping) and block.get("type") == "text":
         return str(block.get("text") or "")
     return ""
 
 
-def _tools(raw: Any) -> list[dict[str, Any]]:
+def _tools(raw: object) -> list[dict[str, object]]:
     tools = []
     for tool in raw if isinstance(raw, list) else []:
         if not isinstance(tool, Mapping) or not isinstance(tool.get("name"), str):
             continue
         if not tool["name"]:
             continue
-        function: dict[str, Any] = {
+        function: dict[str, object] = {
             "name": tool["name"],
             "parameters": _schema(tool.get("input_schema")),
         }
@@ -221,11 +220,11 @@ def _tools(raw: Any) -> list[dict[str, Any]]:
     return tools
 
 
-def _schema(raw: Any) -> dict[str, Any]:
+def _schema(raw: object) -> dict[str, object]:
     return raw if isinstance(raw, dict) else {"type": "object", "properties": {}}
 
 
-def _tool_choice(raw: Any) -> Any:
+def _tool_choice(raw: object) -> object:
     if not isinstance(raw, Mapping):
         return None
     kind = raw.get("type")
@@ -240,7 +239,7 @@ def _tool_choice(raw: Any) -> Any:
     return None
 
 
-def _reasoning_effort(thinking: Any) -> str | None:
+def _reasoning_effort(thinking: object) -> str | None:
     if not isinstance(thinking, Mapping) or thinking.get("type") != "enabled":
         return None
     budget = thinking.get("budget_tokens")

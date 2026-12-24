@@ -3,10 +3,9 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Sequence
-from typing import Any
 
 
-def content_text(content: Any) -> str:
+def content_text(content: object) -> str:
     """Flatten OpenAI message content (string or part list) into plain text."""
     if isinstance(content, str):
         return content
@@ -27,7 +26,7 @@ def content_text(content: Any) -> str:
     return json.dumps(content, ensure_ascii=False)
 
 
-def digest(value: Any) -> str:
+def digest(value: object) -> str:
     """Stable digest of a JSON-serialisable value."""
     encoded = json.dumps(
         value, sort_keys=True, separators=(",", ":"), ensure_ascii=False
@@ -35,12 +34,12 @@ def digest(value: Any) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def request_key(messages: Any, tools: Any) -> str:
+def request_key(messages: object, tools: object) -> str:
     """Digest identifying one client request (history plus tool declarations)."""
     return digest({"messages": messages, "tools": tools})
 
 
-def tool_results(messages: Sequence[Any]) -> list[tuple[str, str]]:
+def tool_results(messages: Sequence[object]) -> list[tuple[str, str]]:
     """Return tool results that answer the latest assistant tool-call message.
 
     Completed turns keep their old tool messages in the client history; those

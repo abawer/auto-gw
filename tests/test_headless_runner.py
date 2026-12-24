@@ -23,13 +23,10 @@ class HeadlessRunnerTests(unittest.TestCase):
             }
         )
 
-        self.assertEqual(
-            prompt,
-            "SYSTEM:\nbe brief\n\nUSER:\nhello\nworld",
-        )
+        assert prompt == "SYSTEM:\nbe brief\n\nUSER:\nhello\nworld"
 
     def test_renders_empty_prompt_for_missing_messages(self):
-        self.assertEqual(render_prompt_for_headless({}), "")
+        assert render_prompt_for_headless({}) == ""
 
     def test_parses_text_and_error_events(self):
         stdout = "\n".join(
@@ -40,10 +37,7 @@ class HeadlessRunnerTests(unittest.TestCase):
             ]
         )
 
-        self.assertEqual(
-            parse_json_output(stdout),
-            ("pong", "rate limit"),
-        )
+        assert parse_json_output(stdout) == ("pong", "rate limit")
 
     def test_classifies_headless_errors(self):
         cases = (
@@ -56,22 +50,24 @@ class HeadlessRunnerTests(unittest.TestCase):
         )
         for message, expected in cases:
             with self.subTest(message=message):
-                self.assertEqual(classify_headless_error(message), expected)
+                assert classify_headless_error(message) == expected
 
     def test_extracts_only_fatal_stderr_errors(self):
         fatal = (
             'level=ERROR run=1 message="stream error" small=false agent=build '
             'error.error="AI_APICallError: Free usage limit reached."'
         )
-        self.assertIn("Free usage limit reached", extract_fatal_stderr_error(fatal))
-        self.assertIsNone(extract_fatal_stderr_error("level=INFO message=ok"))
-        self.assertIsNone(
+        assert "Free usage limit reached" in extract_fatal_stderr_error(fatal)
+        assert extract_fatal_stderr_error("level=INFO message=ok") is None
+        assert (
             extract_fatal_stderr_error(
                 'level=ERROR small=true agent=title error.error="AI_APICallError: quota"'
             )
+            is None
         )
-        self.assertIsNone(
+        assert (
             extract_fatal_stderr_error('level=ERROR message="unrelated failure"')
+            is None
         )
 
 

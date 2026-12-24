@@ -2,14 +2,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping
-from typing import Any
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 DEFAULT_OPENCODE_CATALOG_TIMEOUT_SECONDS = 8.0
 
 
-def _catalog_entries(value: Any) -> list[Any]:
+def _catalog_entries(value: object) -> list[object]:
     if isinstance(value, dict):
         value = value.get("data") or value.get("models")
     return value if isinstance(value, list) else []
@@ -33,13 +32,13 @@ def _is_valid_model_id(model_id: str) -> bool:
     )
 
 
-def _is_zero_price(value: Any) -> bool:
+def _is_zero_price(value: object) -> bool:
     return (
         isinstance(value, (int, float)) and not isinstance(value, bool) and value == 0
     )
 
 
-def _is_free_entry(entry: Mapping[str, Any]) -> bool:
+def _is_free_entry(entry: Mapping[str, object]) -> bool:
     cost = entry.get("cost")
     text = cost.get("text") if isinstance(cost, dict) else None
     if isinstance(text, dict):
@@ -55,14 +54,14 @@ def _is_free_entry(entry: Mapping[str, Any]) -> bool:
     return entry.get("isFree") is True
 
 
-def _supports_tools(entry: Mapping[str, Any]) -> bool:
+def _supports_tools(entry: Mapping[str, object]) -> bool:
     capabilities = entry.get("capabilities")
     tools = capabilities.get("tools") if isinstance(capabilities, dict) else None
     return isinstance(tools, dict) and tools.get("supported") is True
 
 
 def filter_opencode_free_models(
-    entries: Any, exclusions: Iterable[Any] = ()
+    entries: object, exclusions: Iterable[object] = ()
 ) -> list[str]:
     """Return unique free, chat, tool-capable OpenCode model IDs in catalog order."""
     lowered_exclusions = [
@@ -98,17 +97,17 @@ def fetch_opencode_models(
     base_url: str,
     api_key: str | None = None,
     timeout: float = DEFAULT_OPENCODE_CATALOG_TIMEOUT_SECONDS,
-) -> list[Any]:
+) -> list[object]:
     """Fetch the OpenCode model catalog from the inference API."""
     headers = {"Accept": "application/json", "User-Agent": "auto-gw"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    request = Request(
+    request = Request(  # noqa: S310 - configured upstream URL
         base_url.rstrip("/") + "/models",
         headers=headers,
         method="GET",
     )
-    with urlopen(request, timeout=timeout) as response:
+    with urlopen(request, timeout=timeout) as response:  # noqa: S310 - configured upstream URL
         payload = json.loads(response.read().decode("utf-8"))
     entries = _catalog_entries(payload)
     if not entries:

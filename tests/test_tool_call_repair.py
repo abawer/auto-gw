@@ -35,7 +35,7 @@ def sse_body(content, newline="\n"):
 def write_call(content):
     return (
         "```tool_call\n"
-        '{"name": "write", "arguments": {"path": "/tmp/a.md", "content": '
+        '{"name": "write", "arguments": {"path": "/fixture/a.md", "content": '
         + json.dumps(content)
         + "}}\n```"
     )
@@ -45,41 +45,39 @@ class ToolCallRepairTests(unittest.TestCase):
     def test_parses_fenced_tool_call(self):
         text = (
             "```tool_call\n"
-            '{"name": "write", "arguments": {"path": "/tmp/a.txt", "content": "hi"}}'
+            '{"name": "write", "arguments": {"path": "/fixture/a.txt", "content": "hi"}}'
             "\n```"
         )
         calls = parse_text_tool_calls(text)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0]["function"]["name"], "write")
-        self.assertEqual(
-            json.loads(calls[0]["function"]["arguments"])["path"], "/tmp/a.txt"
-        )
+        assert len(calls) == 1
+        assert calls[0]["function"]["name"] == "write"
+        assert json.loads(calls[0]["function"]["arguments"])["path"] == "/fixture/a.txt"
 
     def test_parses_tool_call_with_markdown_fences_in_arguments(self):
         # Gemini emits file content that contains its own ``` fences.
         text = write_call("```text\n 1 | 2 | 3\n```\nDone")
         calls = parse_text_tool_calls(text)
-        self.assertEqual(len(calls), 1)
+        assert len(calls) == 1
         args = json.loads(calls[0]["function"]["arguments"])
-        self.assertEqual(args["content"], "```text\n 1 | 2 | 3\n```\nDone")
+        assert args["content"] == "```text\n 1 | 2 | 3\n```\nDone"
 
     def test_parses_tool_call_without_closing_fence(self):
-        text = '```tool_call\n{"name": "write", "arguments": {"path": "/tmp/a.txt"}}'
+        text = (
+            '```tool_call\n{"name": "write", "arguments": {"path": "/fixture/a.txt"}}'
+        )
         calls = parse_text_tool_calls(text)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0]["function"]["name"], "write")
+        assert len(calls) == 1
+        assert calls[0]["function"]["name"] == "write"
 
     def test_parses_nested_function_shape_with_arguments(self):
         text = (
             "```tool_call\n"
-            '{"function": {"name": "write", "arguments": {"path": "/tmp/a.txt"}}}\n'
+            '{"function": {"name": "write", "arguments": {"path": "/fixture/a.txt"}}}\n'
             "```"
         )
         calls = parse_text_tool_calls(text)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(
-            json.loads(calls[0]["function"]["arguments"])["path"], "/tmp/a.txt"
-        )
+        assert len(calls) == 1
+        assert json.loads(calls[0]["function"]["arguments"])["path"] == "/fixture/a.txt"
 
     def test_parses_multiple_tool_call_fences(self):
         text = (
@@ -88,9 +86,7 @@ class ToolCallRepairTests(unittest.TestCase):
             '```tool_call\n{"name": "write", "arguments": {"path": "b"}}\n```'
         )
         calls = parse_text_tool_calls(text)
-        self.assertEqual(
-            [call["function"]["name"] for call in calls], ["read", "write"]
-        )
+        assert [call["function"]["name"] for call in calls] == ["read", "write"]
 
     def test_leaves_existing_tool_calls_untouched(self):
         message = {
@@ -105,8 +101,8 @@ class ToolCallRepairTests(unittest.TestCase):
             ],
         }
         repaired, changed = repair_openai_message(message)
-        self.assertFalse(changed)
-        self.assertIs(repaired, message)
+        assert not changed
+        assert repaired is message
 
     def test_repairs_non_stream_body(self):
         body = json.dumps(
@@ -128,24 +124,24 @@ class ToolCallRepairTests(unittest.TestCase):
             }
         ).encode()
         repaired, changed = repair_openai_response_body(body)
-        self.assertTrue(changed)
+        assert changed
         choice = json.loads(repaired)["choices"][0]
-        self.assertIsNone(choice["message"]["content"])
+        assert choice["message"]["content"] is None
         args = json.loads(choice["message"]["tool_calls"][0]["function"]["arguments"])
-        self.assertEqual(args["content"], "```sh\necho hi\n```")
-        self.assertEqual(choice["finish_reason"], "tool_calls")
+        assert args["content"] == "```sh\necho hi\n```"
+        assert choice["finish_reason"] == "tool_calls"
 
     def test_repairs_sse_stream(self):
         repaired, changed = repair_sse_body(
             sse_body(write_call("```text\n 1 | 2 | 3\n```"))
         )
-        self.assertTrue(changed)
+        assert changed
         text = repaired.decode()
-        self.assertIn('"tool_calls"', text)
-        self.assertIn('"name":"write"', text)
-        self.assertIn('"finish_reason":"tool_calls"', text)
-        self.assertNotIn("tool_call\\n{", text)
-        self.assertIn("data: [DONE]", text)
+        assert '"tool_calls"' in text
+        assert '"name":"write"' in text
+        assert '"finish_reason":"tool_calls"' in text
+        assert "tool_call\\n{" not in text
+        assert "data: [DONE]" in text
 
     def test_leaves_native_tool_call_stream_untouched(self):
         events = [
@@ -167,47 +163,47 @@ class ToolCallRepairTests(unittest.TestCase):
         body = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
         body = (body + "data: [DONE]\n\n").encode()
         repaired, changed = repair_sse_body(body)
-        self.assertFalse(changed)
-        self.assertEqual(repaired, body)
+        assert not changed
+        assert repaired == body
 
     def test_repairs_sse_stream_with_crlf_line_endings(self):
         repaired, changed = repair_sse_body(sse_body(write_call("hi"), newline="\r\n"))
-        self.assertTrue(changed)
-        self.assertIn('"name":"write"', repaired.decode())
+        assert changed
+        assert '"name":"write"' in repaired.decode()
 
     def test_leaves_sse_body_without_tool_call_untouched(self):
         body = b"data: hello\n\n"
         repaired, changed = repair_sse_body(body)
-        self.assertFalse(changed)
-        self.assertEqual(repaired, body)
+        assert not changed
+        assert repaired == body
 
     def test_leaves_non_utf8_sse_body_untouched(self):
         body = b"\xff\xfe tool_call"
         repaired, changed = repair_sse_body(body)
-        self.assertFalse(changed)
-        self.assertEqual(repaired, body)
+        assert not changed
+        assert repaired == body
 
     def test_leaves_sse_stream_with_malformed_json_untouched(self):
         body = b"data: {not-json tool_call}\n\n"
         repaired, changed = repair_sse_body(body)
-        self.assertFalse(changed)
-        self.assertEqual(repaired, body)
+        assert not changed
+        assert repaired == body
 
     def test_skips_non_object_sse_payloads_when_repairing(self):
         body = b"data: 123\n\n" + sse_body(write_call("hi"))
         repaired, changed = repair_sse_body(body)
-        self.assertTrue(changed)
-        self.assertIn('"name":"write"', repaired.decode())
+        assert changed
+        assert '"name":"write"' in repaired.decode()
 
     def test_repaired_sse_stream_defaults_missing_template_fields(self):
         event = {"choices": [{"delta": {"content": write_call("hi")}}]}
         body = f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n".encode()
         repaired, changed = repair_sse_body(body)
-        self.assertTrue(changed)
+        assert changed
         first = json.loads(repaired.decode().splitlines()[0][len("data: ") :])
-        self.assertTrue(first["id"].startswith("chatcmpl-"))
-        self.assertIsNone(first["model"])
-        self.assertEqual(first["created"], 0)
+        assert first["id"].startswith("chatcmpl-")
+        assert first["model"] is None
+        assert first["created"] == 0
 
 
 if __name__ == "__main__":

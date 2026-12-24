@@ -1,6 +1,8 @@
 import unittest
 from unittest import mock
 
+import pytest
+
 from src.gateway.discovery import (
     DiscoveryScheduler,
     discovery_interval_seconds,
@@ -19,17 +21,15 @@ def _patch_discovery(configs=None, errors=None, attempted=None, blacklist=None):
 
 class DiscoveryIntervalTests(unittest.TestCase):
     def test_default_interval_is_30_minutes(self):
-        self.assertEqual(discovery_interval_seconds({}), 30 * 60)
+        assert discovery_interval_seconds({}) == 30 * 60
 
     def test_interval_from_env(self):
-        self.assertEqual(
-            discovery_interval_seconds({"DISCOVERY_INTERVAL_MINUTES": "1"}), 60
-        )
+        assert discovery_interval_seconds({"DISCOVERY_INTERVAL_MINUTES": "1"}) == 60
 
     def test_invalid_interval_rejected(self):
-        with self.assertRaises(ValueError):
+        with pytest.raises(ValueError):
             discovery_interval_seconds({"DISCOVERY_INTERVAL_MINUTES": "0"})
-        with self.assertRaises(ValueError):
+        with pytest.raises(ValueError):
             discovery_interval_seconds({"DISCOVERY_INTERVAL_MINUTES": "abc"})
 
 
@@ -38,28 +38,30 @@ class DiscoveryTests(unittest.TestCase):
         self.store = StateStore(":memory:")
 
     def _run(self, configs=None, errors=None, attempted=None):
-        with mock.patch(
-            "src.gateway.discovery.read_blacklist",
-            return_value={"models": []},
-        ):
-            with mock.patch(
+        with (
+            mock.patch(
+                "src.gateway.discovery.read_blacklist",
+                return_value={"models": []},
+            ),
+            mock.patch(
                 "src.gateway.discovery.configured_providers_with_status",
                 return_value=(
                     configs or [],
                     errors or {},
                     attempted or [],
                 ),
-            ):
-                return run_discovery(self.store, environ={}, reason="startup")
+            ),
+        ):
+            return run_discovery(self.store, environ={}, reason="startup")
 
     def test_run_discovery_reconciles_configs(self):
         configs = [{"name": "opencode-a", "model": "a", "baseUrl": "http://x/v1"}]
         summary = self._run(configs=configs, attempted=["opencode"])
-        self.assertTrue(summary["ok"])
-        self.assertEqual(summary["providers"], 1)
+        assert summary["ok"]
+        assert summary["providers"] == 1
         rows = self.store.active_rows()
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["name"], "a")
+        assert len(rows) == 1
+        assert rows[0]["name"] == "a"
 
     def test_run_discovery_records_family_errors_without_wipe(self):
         configs = [{"name": "opencode-a", "model": "a", "baseUrl": "http://x/v1"}]
@@ -68,8 +70,8 @@ class DiscoveryTests(unittest.TestCase):
         )
         # First pass with no configs yet leaves nothing; a second pass with
         # a config would have been wiped, so instead check error recording.
-        self.assertFalse(summary["ok"])
-        self.assertEqual(summary["errors"], {"opencode": "boom"})
+        assert not summary["ok"]
+        assert summary["errors"] == {"opencode": "boom"}
 
     def test_run_discovery_blacklist_failure_returns_no_configs(self):
         with mock.patch(
@@ -77,9 +79,9 @@ class DiscoveryTests(unittest.TestCase):
             side_effect=RuntimeError("bad"),
         ):
             summary = run_discovery(self.store, environ={}, reason="startup")
-        self.assertFalse(summary["ok"])
-        self.assertIn("error", summary)
-        self.assertEqual(summary["configs"], [])
+        assert not summary["ok"]
+        assert "error" in summary
+        assert summary["configs"] == []
 
 
 class DiscoverySchedulerTests(unittest.TestCase):
@@ -102,7 +104,7 @@ class DiscoverySchedulerTests(unittest.TestCase):
     def test_run_once_returns_none_after_stop(self):
         scheduler = self._scheduler()
         scheduler._stop_event.set()
-        self.assertIsNone(scheduler.run_once())
+        assert scheduler.run_once() is None
 
     def test_run_stops_after_interval(self):
         scheduler = self._scheduler(interval_seconds=0.05)
@@ -120,7 +122,7 @@ class DiscoverySchedulerTests(unittest.TestCase):
         scheduler._stop_event.set()
         scheduler.start()
         scheduler.join(timeout=2)
-        self.assertFalse(scheduler.is_alive())
+        assert not scheduler.is_alive()
 
 
 if __name__ == "__main__":

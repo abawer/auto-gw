@@ -1,6 +1,9 @@
+# CLI output is intentionally written to stdout/stderr.
+# ruff: noqa: T201
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -9,7 +12,6 @@ import sys
 import time
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -33,8 +35,8 @@ def project_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-def _run(args: Any, **kwargs: Any) -> subprocess.CompletedProcess[Any]:
-    return subprocess.run(args, **kwargs)
+def _run(args: object, **kwargs: object) -> subprocess.CompletedProcess[object]:
+    return subprocess.run(args, **kwargs)  # noqa: S603 - fixed argv, no shell
 
 
 def docker_host() -> str:
@@ -86,7 +88,7 @@ def confirm_purge() -> bool:
     )
 
 
-def cmd_deploy(args: argparse.Namespace) -> int:
+def cmd_deploy(_args: argparse.Namespace) -> int:
     existing = living_setup()
     if existing is None:
         print(
@@ -97,10 +99,9 @@ def cmd_deploy(args: argparse.Namespace) -> int:
         if not confirm_replace():
             print("Aborted.")
             return 1
-    elif existing:
-        if not confirm_replace():
-            print("Aborted.")
-            return 1
+    elif existing and not confirm_replace():
+        print("Aborted.")
+        return 1
     from src.ops.deploy import main as deploy_main
 
     return int(deploy_main())
@@ -108,7 +109,7 @@ def cmd_deploy(args: argparse.Namespace) -> int:
 
 def _http_status(url: str, timeout: float = 5) -> tuple[int | None, str | None]:
     try:
-        with urlopen(url, timeout=timeout) as response:
+        with urlopen(url, timeout=timeout) as response:  # noqa: S310 - configured upstream URL
             return response.status, None
     except HTTPError as error:
         return error.code, None
@@ -127,7 +128,7 @@ def _compose_ps() -> subprocess.CompletedProcess[str]:
     )
 
 
-def _parse_compose_ps(output: str) -> list[Any]:
+def _parse_compose_ps(output: str) -> list[object]:
     """Parse docker compose ps --format json output (JSON lines or array)."""
     output = output.strip()
     if not output:
@@ -141,10 +142,8 @@ def _parse_compose_ps(output: str) -> list[Any]:
             line = line.strip()
             if not line:
                 continue
-            try:
+            with contextlib.suppress(ValueError):
                 items.append(json.loads(line))
-            except Exception:
-                continue
         return items
     if isinstance(data, list):
         return data
@@ -153,14 +152,14 @@ def _parse_compose_ps(output: str) -> list[Any]:
     return []
 
 
-def _service_statuses() -> tuple[list[Any] | None, str | None]:
+def _service_statuses() -> tuple[list[object] | None, str | None]:
     result = _compose_ps()
     if result.returncode != 0:
         return None, (result.stderr or result.stdout or "").strip()
     return _parse_compose_ps(result.stdout), None
 
 
-def _service_detail(item: Mapping[str, Any]) -> tuple[bool, str]:
+def _service_detail(item: Mapping[str, object]) -> tuple[bool, str]:
     state = item.get("State") or "unknown"
     health = item.get("Health") or ""
     detail = f"state={state}"
@@ -170,13 +169,13 @@ def _service_detail(item: Mapping[str, Any]) -> tuple[bool, str]:
     return ok, detail
 
 
-def _print_service(description: str, item: Mapping[str, Any]) -> bool:
+def _print_service(description: str, item: Mapping[str, object]) -> bool:
     ok, detail = _service_detail(item)
     print(f"{'OK' if ok else 'FAIL':4}  {description}: {detail}")
     return ok
 
 
-def _find_service(by_service: Mapping[str, Any], service: str) -> Any:
+def _find_service(by_service: Mapping[str, object], service: str) -> object:
     item = by_service.get(service)
     if item is not None:
         return item
@@ -257,7 +256,7 @@ def _check_gateway_models(host: str) -> bool:
     return False
 
 
-def cmd_check(args: argparse.Namespace) -> int:
+def cmd_check(_args: argparse.Namespace) -> int:
     host = docker_host()
     ok = _check_compose_services()
     ok = _check_reachability(host) and ok
@@ -270,7 +269,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     return 1
 
 
-def _fetch_stats_payload(url: str) -> dict[str, Any] | None:
+def _fetch_stats_payload(url: str) -> dict[str, object] | None:
     # Right after deploy/start, gateway discovery runs before port 8790 is
     # bound; retry briefly so `./cli stats` does not fail on that startup race.
     status, err = None, None
@@ -285,14 +284,14 @@ def _fetch_stats_payload(url: str) -> dict[str, Any] | None:
         print(f"FAIL  stats: {url} ({detail})")
         return None
     try:
-        with urlopen(url, timeout=5) as response:
+        with urlopen(url, timeout=5) as response:  # noqa: S310 - configured upstream URL
             return json.loads(response.read().decode("utf-8"))
     except Exception as error:
         print(f"FAIL  stats: {url} ({error})")
         return None
 
 
-def _print_stats_proxies(proxies: Mapping[str, Any]) -> None:
+def _print_stats_proxies(proxies: Mapping[str, object]) -> None:
     if not proxies:
         print("proxies: (none)")
         return
@@ -314,7 +313,7 @@ def _print_stats_proxies(proxies: Mapping[str, Any]) -> None:
             )
 
 
-def cmd_stats(args: argparse.Namespace) -> int:
+def cmd_stats(_args: argparse.Namespace) -> int:
     url = f"http://{docker_host()}:8790/stats"
     payload = _fetch_stats_payload(url)
     if payload is None:
@@ -439,14 +438,14 @@ def _purge_codex_home(config_dir: Path) -> Path | None:
     return target
 
 
-def cmd_purge(args: argparse.Namespace) -> int:
+def cmd_purge(_args: argparse.Namespace) -> int:
     cwd = project_dir()
     config_dir = _install_config_dir()
     targets = _purge_targets(config_dir)
     codex_home = _purge_codex_home(config_dir)
     plan_targets = list(targets)
     if codex_home is not None:
-        plan_targets = plan_targets + [codex_home]
+        plan_targets = [*plan_targets, codex_home]
     _print_purge_plan(cwd, config_dir, plan_targets)
     if not confirm_purge():
         print("Aborted.")
@@ -482,7 +481,7 @@ def cmd_next(args: argparse.Namespace) -> int:
         method="POST",
     )
     try:
-        with urlopen(req, timeout=5) as response:
+        with urlopen(req, timeout=5) as response:  # noqa: S310 - configured upstream URL
             data = json.loads(response.read().decode("utf-8"))
     except HTTPError as error:
         detail = error.read().decode("utf-8", errors="replace") if error.fp else ""

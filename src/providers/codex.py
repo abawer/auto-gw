@@ -4,7 +4,6 @@ import json
 import subprocess
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Any
 
 DEFAULT_CODEX_COMMAND = "codex"
 CODEX_HOME_ENV = "CODEX_HOME"
@@ -25,7 +24,7 @@ def codex_signed_in(
 ) -> bool:
     """Return True when the Codex CLI reports an active sign-in."""
     try:
-        completed = subprocess.run(
+        completed = subprocess.run(  # noqa: S603 - fixed argv, no shell
             [command, "login", "status"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -38,7 +37,7 @@ def codex_signed_in(
     return completed.returncode == 0
 
 
-def _normalized_exclusions(exclusions: Iterable[Any]) -> list[str]:
+def _normalized_exclusions(exclusions: Iterable[object]) -> list[str]:
     return [
         exclusion.strip().lower()
         for exclusion in exclusions
@@ -51,12 +50,12 @@ def _is_blacklisted(model_id: str, exclusions: list[str]) -> bool:
     return any(exclusion in lowered for exclusion in exclusions)
 
 
-def _priority_key(entry: Mapping[str, Any]) -> int:
+def _priority_key(entry: Mapping[str, object]) -> int:
     priority = entry.get("priority")
     return priority if isinstance(priority, int) else 10**9
 
 
-def _visible_entries(value: Any) -> list[Mapping[str, Any]]:
+def _visible_entries(value: object) -> list[Mapping[str, object]]:
     entries = value.get("models") if isinstance(value, dict) else None
     if not isinstance(entries, list):
         return []
@@ -68,7 +67,9 @@ def _visible_entries(value: Any) -> list[Mapping[str, Any]]:
     ]
 
 
-def filter_codex_models(entries: Any, exclusions: Iterable[Any] = ()) -> list[str]:
+def filter_codex_models(
+    entries: object, exclusions: Iterable[object] = ()
+) -> list[str]:
     """Return visible Codex model slugs in priority order, blacklist-filtered."""
     lowered_exclusions = _normalized_exclusions(exclusions)
     selected = []

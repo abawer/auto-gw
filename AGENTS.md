@@ -310,22 +310,29 @@ Running bare (`python3 -m src.gateway.serve`) needs the env config and
 
 - No new runtime dependencies. Dev-only tools go in `requirements-dev.txt`
   (pinned), never in the image.
-- Ruff config lives in `pyproject.toml` (line length 88, rules
-  `E`/`F`/`I`/`ANN`).
-  `E501` is deliberately ignored: the formatter wraps code, but long string
-  literals (mostly in tests) can't be split safely — don't manually split
-  them or re-enable the rule. `ANN401` is ignored because untyped JSON
-  payloads legitimately use `Any`.
+- Ruff config lives in `pyproject.toml` (Python 3.12, line length 88, rules
+  `E`/`W`/`F`/`I`/`UP`/`B`/`SIM`/`C4`/`N`/`RUF`/`S`/`PTH`/`PT`/`RET`/`ARG`/
+  `ERA`/`T20`/`ANN`/`PLR0915`, max 30 statements per function). Only
+  `E501` (long string literals the formatter can't split) and `S101`
+  (`assert`) are globally ignored; tests get a narrow per-file ignore list.
+  Keep the config in sync with the pre-commit hook (ruff v0.17.7).
 - Annotate every function in `src/` (parameters and return types) — Ruff's
   `ANN` rules enforce this via `ruff check`/pre-commit, but the formatter
-  (`ruff format`) cannot add or infer types. Tests are exempt
-  (`tests/**` per-file ignore). Use `from __future__ import annotations`
+  (`ruff format`) cannot add or infer types. `Any` is disallowed (`ANN401`):
+  use `object` for untyped JSON payloads and duck-typed objects. Tests are
+  exempt (`tests/**` per-file ignore). Use `from __future__ import annotations`
   where annotations reference types not yet defined or avoid import cycles.
+- Intentional `print()` calls are scoped with `# ruff: noqa: T201` (CLI output
+  in `src/ops/`, server logs in gateway/provider modules). Trusted configured
+  URLs and fixed subprocess argv carry per-line `S310`/`S603`/`S607` noqa
+  comments with a reason; don't add blanket suppressions for new code.
+- Tests use pytest-style `assert`/`pytest.raises` (`PT009`/`PT027`), `pathlib`
+  (`PTH`), and neutral fixture paths instead of `/tmp/...` (`S108`).
 - Format only `src/`, `tests/`, and `cli` — not `freebuff/` or log files.
 - Small single-purpose modules; private helpers prefixed `_`. Pass explicit
   values production callers actually supply (an `environ` mapping, a config
   path, provider dicts) rather than reading globals/env deep in logic.
-- Keep functions short — aim for no more than ~40 lines of code. Extract a
+- Keep functions short — `PLR0915` caps `src/` at 30 statements. Extract a
   helper for each distinct step, and a shared utility when logic repeats,
   instead of letting a function grow or copy-pasting blocks. When touching
   a longer function, split it rather than adding to it.

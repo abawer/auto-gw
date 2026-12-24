@@ -1,3 +1,5 @@
+# Server logs intentionally use print(..., flush=True) for container stdout.
+# ruff: noqa: T201
 from __future__ import annotations
 
 import http.client
@@ -6,7 +8,6 @@ import time
 import traceback
 import uuid
 from collections.abc import Callable, Mapping
-from typing import Any
 
 from src.gateway.gateway_errors import GatewayRequestError
 from src.gateway.thought_signatures import request_session_key
@@ -23,13 +24,13 @@ RESPONSE_HEADERS = ("Content-Type", "Cache-Control", "Retry-After", "X-Request-I
 FORWARD_TIMEOUT_SECONDS = 180
 
 
-def read_request_body(handler: Any) -> bytes:
+def read_request_body(handler: object) -> bytes:
     if "chunked" in handler.headers.get("Transfer-Encoding", "").lower():
         return _read_chunked_body(handler)
     return _read_sized_body(handler)
 
 
-def _read_chunked_body(handler: Any) -> bytes:
+def _read_chunked_body(handler: object) -> bytes:
     chunks = []
     total = 0
     while True:
@@ -44,7 +45,7 @@ def _read_chunked_body(handler: Any) -> bytes:
     return b"".join(chunks)
 
 
-def _read_chunk_size(handler: Any) -> int:
+def _read_chunk_size(handler: object) -> int:
     line = handler.rfile.readline(8192)
     if not line:
         raise GatewayRequestError(400, "Invalid request body")
@@ -54,19 +55,19 @@ def _read_chunk_size(handler: Any) -> int:
         raise GatewayRequestError(400, "Invalid request body") from error
 
 
-def _read_chunk(handler: Any, size: int) -> bytes:
+def _read_chunk(handler: object, size: int) -> bytes:
     chunk = handler.rfile.read(size)
     if len(chunk) != size or handler.rfile.read(2) != b"\r\n":
         raise GatewayRequestError(400, "Invalid request body")
     return chunk
 
 
-def _consume_trailers(handler: Any) -> None:
+def _consume_trailers(handler: object) -> None:
     while handler.rfile.readline(8192) not in (b"\r\n", b"\n", b""):
         pass
 
 
-def _read_sized_body(handler: Any) -> bytes:
+def _read_sized_body(handler: object) -> bytes:
     try:
         size = int(handler.headers.get("Content-Length", "0"))
     except ValueError as error:
@@ -81,7 +82,7 @@ def _read_sized_body(handler: Any) -> bytes:
     return body
 
 
-def relay_headers(headers: Any) -> dict[str, Any]:
+def relay_headers(headers: object) -> dict[str, object]:
     return {
         name.lower(): headers.get(name)
         for name in RESPONSE_HEADERS
@@ -90,7 +91,10 @@ def relay_headers(headers: Any) -> dict[str, Any]:
 
 
 def send_json(
-    handler: Any, status: int, value: Any, headers: Mapping[str, str] | None = None
+    handler: object,
+    status: int,
+    value: object,
+    headers: Mapping[str, str] | None = None,
 ) -> None:
     body = json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     handler.send_response(status)
@@ -103,7 +107,7 @@ def send_json(
     handler.wfile.write(body)
 
 
-def write_chunk(handler: Any, data: bytes) -> None:
+def write_chunk(handler: object, data: bytes) -> None:
     handler.wfile.write(f"{len(data):X}\r\n".encode("ascii"))
     handler.wfile.write(data)
     handler.wfile.write(b"\r\n")
@@ -113,7 +117,9 @@ def write_chunk(handler: Any, data: bytes) -> None:
 class _ForwardContext:
     """Per-request fallback state: attempt deadlines, deferred cooldowns, capture."""
 
-    def __init__(self, handler: Any, server: Any, payload: dict[str, Any]) -> None:
+    def __init__(
+        self, handler: object, server: object, payload: dict[str, object]
+    ) -> None:
         self.handler = handler
         self.server = server
         self.payload = payload
@@ -130,7 +136,7 @@ class _ForwardContext:
         self.session_id = handler.headers.get("X-OpenCode-Session") or str(uuid.uuid4())
         self.session_key = request_session_key(handler.headers, payload)
 
-    def attempt_deadline(self, index: int, adapter: Any) -> float | None:
+    def attempt_deadline(self, index: int, adapter: object) -> float | None:
         if not adapter.headless:
             return self.deadline
         if self.headless_deadline is None:
@@ -157,14 +163,14 @@ class _ForwardContext:
             self.skipped_budget_logged = True
 
     def _record(
-        self, adapter: Any, outcome: str, *, latency_ms: float | None = None
+        self, adapter: object, outcome: str, *, latency_ms: float | None = None
     ) -> None:
         record = getattr(self.server, "record_outcome", None)
         if callable(record):
             record(adapter, outcome, latency_ms=latency_ms)
 
     def _relay_attempt(
-        self, index: int, adapter: Any, result: dict[str, Any]
+        self, index: int, adapter: object, result: dict[str, object]
     ) -> bool | None:
         """Relay an attempt; None means a pre-response timeout was noted as retryable."""
         try:
@@ -185,20 +191,20 @@ class _ForwardContext:
             self._demote(adapter)
             return None
 
-    def _promote(self, adapter: Any, index: int) -> None:
+    def _promote(self, adapter: object, index: int) -> None:
         promote_adapter = getattr(self.server, "promote_adapter", None)
         if callable(promote_adapter):
             promote_adapter(adapter)
         else:
             self.server.promote_provider(index)
 
-    def _demote(self, adapter: Any) -> None:
+    def _demote(self, adapter: object) -> None:
         """Rotate an errored candidate to the back; walking continues."""
         demote_provider = getattr(self.server, "demote_provider", None)
         if callable(demote_provider):
             demote_provider(adapter)
 
-    def run_attempt(self, index: int, adapter: Any) -> bool:
+    def run_attempt(self, index: int, adapter: object) -> bool:
         attempt_deadline = self.attempt_deadline(index, adapter)
         if attempt_deadline is None:
             return False
@@ -227,7 +233,9 @@ class _ForwardContext:
             self._record(adapter, "failure")
         return True
 
-    def _execute(self, adapter: Any, attempt_deadline: float) -> dict[str, Any] | None:
+    def _execute(
+        self, adapter: object, attempt_deadline: float
+    ) -> dict[str, object] | None:
         try:
             return adapter.execute(
                 self.payload,
@@ -240,7 +248,7 @@ class _ForwardContext:
             self._unexpected_failure(adapter, error)
             return None
 
-    def _unexpected_failure(self, adapter: Any, error: Exception) -> None:
+    def _unexpected_failure(self, adapter: object, error: Exception) -> None:
         print(
             f"[fallback] {adapter.name} ({adapter.model}) failed with "
             f"{type(error).__name__}: {error}",
@@ -259,7 +267,7 @@ class _ForwardContext:
         self._note_retry(result)
         self._demote(adapter)
 
-    def _log_served(self, adapter: Any, result: dict[str, Any]) -> None:
+    def _log_served(self, adapter: object, result: dict[str, object]) -> None:
         mode = "stream" if self.payload.get("stream") else "buffered"
         print(
             f"[gateway] served by {adapter.name} ({adapter.model}) "
@@ -267,7 +275,7 @@ class _ForwardContext:
             flush=True,
         )
 
-    def _note_retry(self, result: dict[str, Any]) -> None:
+    def _note_retry(self, result: dict[str, object]) -> None:
         self.last_retryable = result
         if result.get("network_error"):
             print(
@@ -275,7 +283,7 @@ class _ForwardContext:
                 flush=True,
             )
 
-    def relay(self, index: int, result: dict[str, Any]) -> bool:
+    def relay(self, _index: int, result: dict[str, object]) -> bool:
         if "body" in result and "upstream" not in result:
             # Store before sending so a fast follow-up request cannot race
             # ahead of capture finalization and miss restored signatures.
@@ -337,7 +345,9 @@ class _ForwardContext:
             return True
         return self._relay_stream(result)
 
-    def _send_buffered(self, result: dict[str, Any], streaming: bool = False) -> None:
+    def _send_buffered(
+        self, result: dict[str, object], streaming: bool = False
+    ) -> None:
         body = result.get("body") or b""
         repaired, changed = repair_openai_response_body(body)
         if changed:
@@ -370,7 +380,7 @@ class _ForwardContext:
         return repaired
 
     def _send_headers(
-        self, headers: Mapping[str, Any], provider: str, buffered: int | None = None
+        self, headers: Mapping[str, object], provider: str, buffered: int | None = None
     ) -> None:
         for header, value in headers.items():
             self.handler.send_header(header, value)
@@ -379,7 +389,7 @@ class _ForwardContext:
             self.handler.send_header("Content-Length", str(buffered))
 
     def _relay_repaired_stream(
-        self, result: dict[str, Any], upstream: Any, capture: Any
+        self, result: dict[str, object], upstream: object, capture: object
     ) -> bool:
         body = self._read_upstream_body(upstream, capture)
         # Store before sending the buffered body (Content-Length lets the
@@ -403,7 +413,7 @@ class _ForwardContext:
         )
         return True
 
-    def _relay_stream(self, result: dict[str, Any]) -> bool:
+    def _relay_stream(self, result: dict[str, object]) -> bool:
         upstream = result["upstream"]
         capture = result.get("capture")
         status = result["status"]
@@ -429,7 +439,7 @@ class _ForwardContext:
         return completed
 
     def _start_stream(
-        self, status: int, headers: Mapping[str, Any], provider: str
+        self, status: int, headers: Mapping[str, object], provider: str
     ) -> None:
         self.handler.send_response(status)
         self._send_headers(headers, provider)
@@ -439,7 +449,7 @@ class _ForwardContext:
         self.handler.end_headers()
         self.handler.close_connection = True
 
-    def _should_buffer_for_tool_repair(self, result: dict[str, Any]) -> bool:
+    def _should_buffer_for_tool_repair(self, result: dict[str, object]) -> bool:
         headers = result.get("headers") or {}
         content_type = headers.get("Content-Type") or headers.get("content-type") or ""
         if "text/event-stream" not in content_type.lower():
@@ -456,7 +466,7 @@ class _ForwardContext:
             for message in messages
         )
 
-    def _read_upstream_body(self, upstream: Any, capture: Any) -> bytes:
+    def _read_upstream_body(self, upstream: object, capture: object) -> bytes:
         chunks = []
         read_chunk = getattr(upstream, "read1", upstream.read)
         while True:
@@ -468,7 +478,9 @@ class _ForwardContext:
             chunks.append(chunk)
         return b"".join(chunks)
 
-    def _pump_stream(self, upstream: Any, capture: Any, result: dict[str, Any]) -> None:
+    def _pump_stream(
+        self, upstream: object, capture: object, result: dict[str, object]
+    ) -> None:
         read_chunk = getattr(upstream, "read1", upstream.read)
         while True:
             chunk = read_chunk(64 * 1024)
@@ -501,7 +513,7 @@ class _ForwardContext:
         # back or pretending success.
         self.handler.close_connection = True
 
-    def _store_result_capture(self, result: dict[str, Any], capture: Any) -> None:
+    def _store_result_capture(self, result: dict[str, object], capture: object) -> None:
         self._store_captured(
             capture,
             result.get("session_key"),
@@ -510,8 +522,8 @@ class _ForwardContext:
 
     def _store_captured(
         self,
-        capture: Any,
-        session_key: Any,
+        capture: object,
+        session_key: object,
         store_signatures: Callable[..., None] | None = None,
     ) -> None:
         if capture is None:
@@ -547,9 +559,9 @@ def _sse_to_json_completion(
     text = body.decode("utf-8", errors="replace")
     if b"data:" not in body.lower():
         return None, False
-    template: dict[str, Any] | None = None
+    template: dict[str, object] | None = None
     content_parts: list[str] = []
-    tool_calls: list[dict[str, Any]] = []
+    tool_calls: list[dict[str, object]] = []
     finish_reason: str | None = None
     saw_done = False
     for block in text.replace("\r\n", "\n").split("\n\n"):
@@ -569,18 +581,8 @@ def _sse_to_json_completion(
         if not isinstance(event, dict):
             return None, False
         template = template or event
-        for choice in event.get("choices") or []:
-            if not isinstance(choice, dict):
-                continue
-            delta = choice.get("delta") or {}
-            if isinstance(delta.get("content"), str):
-                content_parts.append(delta["content"])
-            if isinstance(delta.get("tool_calls"), list):
-                for call in delta["tool_calls"]:
-                    if isinstance(call, dict):
-                        _merge_tool_call(tool_calls, call)
-            if choice.get("finish_reason"):
-                finish_reason = choice["finish_reason"]
+        reason = _accumulate_sse_choice(event, content_parts, tool_calls)
+        finish_reason = reason or finish_reason
         if saw_done:
             break
     if template is None:
@@ -588,18 +590,48 @@ def _sse_to_json_completion(
     if not content_parts and not tool_calls and not finish_reason:
         # Nothing meaningful; leave the original body untouched.
         return None, False
-    content = "".join(content_parts)
-    model = template.get("model")
-    completion_id = template.get("id") or f"chatcmpl-{uuid.uuid4().hex[:24]}"
-    created = template.get("created") or int(time.time())
-    message: dict[str, Any] = {"role": "assistant", "content": content or None}
+    return _sse_completion_bytes(
+        template, "".join(content_parts), tool_calls, finish_reason
+    ), True
+
+
+def _accumulate_sse_choice(
+    event: Mapping[str, object],
+    content_parts: list[str],
+    tool_calls: list[dict[str, object]],
+) -> str | None:
+    """Fold one SSE event's choices into the accumulated completion parts."""
+    finish_reason: str | None = None
+    for choice in event.get("choices") or []:
+        if not isinstance(choice, dict):
+            continue
+        delta = choice.get("delta") or {}
+        if isinstance(delta.get("content"), str):
+            content_parts.append(delta["content"])
+        if isinstance(delta.get("tool_calls"), list):
+            for call in delta["tool_calls"]:
+                if isinstance(call, dict):
+                    _merge_tool_call(tool_calls, call)
+        if choice.get("finish_reason"):
+            finish_reason = choice["finish_reason"]
+    return finish_reason
+
+
+def _sse_completion_bytes(
+    template: Mapping[str, object],
+    content: str,
+    tool_calls: list[dict[str, object]],
+    finish_reason: str | None,
+) -> bytes:
+    """Build the non-streaming JSON completion matching the SSE payload."""
+    message: dict[str, object] = {"role": "assistant", "content": content or None}
     if tool_calls:
         message["tool_calls"] = tool_calls
     payload = {
-        "id": completion_id,
+        "id": template.get("id") or f"chatcmpl-{uuid.uuid4().hex[:24]}",
         "object": "chat.completion",
-        "created": created,
-        "model": model or "",
+        "created": template.get("created") or int(time.time()),
+        "model": template.get("model") or "",
         "choices": [
             {
                 "index": 0,
@@ -611,10 +643,12 @@ def _sse_to_json_completion(
     }
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(
         "utf-8"
-    ), True
+    )
 
 
-def _merge_tool_call(target: list[dict[str, Any]], delta: Mapping[str, Any]) -> None:
+def _merge_tool_call(
+    target: list[dict[str, object]], delta: Mapping[str, object]
+) -> None:
     """Merge an incremental tool_call delta into the target list by index."""
     index = delta.get("index")
     if not isinstance(index, int):
@@ -644,7 +678,7 @@ def _merge_tool_call(target: list[dict[str, Any]], delta: Mapping[str, Any]) -> 
             function["arguments"] = function.get("arguments", "") + name["arguments"]
 
 
-def _send_last_retryable(handler: Any, result: dict[str, Any]) -> None:
+def _send_last_retryable(handler: object, result: dict[str, object]) -> None:
     handler.send_response(result["status"])
     for header, value in result["headers"].items():
         handler.send_header(header, value)
@@ -654,7 +688,7 @@ def _send_last_retryable(handler: Any, result: dict[str, Any]) -> None:
     handler.wfile.write(result["body"])
 
 
-def forward(handler: Any, server: Any, payload: dict[str, Any]) -> None:
+def forward(handler: object, server: object, payload: dict[str, object]) -> None:
     """Try providers in server order, promoting the first 2xx responder to index 0."""
     context = _ForwardContext(handler, server, payload)
     for index, adapter in enumerate(context.snapshot):

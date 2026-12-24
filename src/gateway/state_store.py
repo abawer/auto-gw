@@ -7,9 +7,8 @@ import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 from src.gateway.provider_names import provider_family, utc_now_iso
 
@@ -87,7 +86,7 @@ def _empty_counter() -> dict[str, int]:
     return {"total": 0, "succeeded": 0, "failed": 0}
 
 
-def _counter(row: Mapping[str, Any]) -> dict[str, int]:
+def _counter(row: Mapping[str, object]) -> dict[str, int]:
     return {
         "total": int(row["attempts"]),
         "succeeded": int(row["successes"]),
@@ -103,11 +102,163 @@ def _remaining_ms(until: float, now: float) -> float | None:
 _SECRET_CONFIG_FIELDS = frozenset({"apiKey"})
 
 
-def _persisted_config(config: Mapping[str, Any]) -> dict[str, Any]:
+def _persisted_config(config: Mapping[str, object]) -> dict[str, object]:
     """Store adapter config without credentials (merged from env on rebuild)."""
     return {
         key: value for key, value in config.items() if key not in _SECRET_CONFIG_FIELDS
     }
+
+
+def _deactivate_family(
+    conn: sqlite3.Connection,
+    family: str,
+    now_iso: str,
+    error: str | None,
+) -> None:
+    """Record a discovery error or retire a family no longer configured."""
+    if error is not None:
+        conn.execute(
+            "UPDATE providers SET last_discovery_at = ?, "
+            "last_discovery_error = ? WHERE key = ?",
+            (now_iso, error, family),
+        )
+        return
+    conn.execute(
+        "UPDATE providers SET active = 0, last_discovery_at = ?, "
+        "last_discovery_error = NULL WHERE key = ?",
+        (now_iso, family),
+    )
+    conn.execute(
+        "UPDATE models SET provider_key = NULL WHERE provider_key = ?",
+        (family,),
+    )
+
+
+def _reconcile_models(
+    conn: sqlite3.Connection,
+    family: str,
+    items: Iterable[Mapping[str, object]],
+    next_position: int,
+) -> int:
+    """Insert/update this family's models; return the next free position."""
+    existing = {
+        row["name"]: row["key"]
+        for row in conn.execute(
+            "SELECT name, key FROM models WHERE provider_key = ?", (family,)
+        )
+    }
+    for config in items:
+        name = str(config.get("model") or "")
+        if not name:
+            continue
+        key = existing.pop(name, None)
+        if key is None:
+            key = _reuse_or_create_model(conn, family, config, name, next_position)
+            next_position += 1
+        conn.execute(
+            "UPDATE models SET provider_key = ?, config = ?, label = ? WHERE key = ?",
+            (
+                family,
+                json.dumps(_persisted_config(config)),
+                str(config.get("name") or ""),
+                key,
+            ),
+        )
+    # Models that vanished from this provider stay as unassigned rows.
+    if existing:
+        conn.executemany(
+            "UPDATE models SET provider_key = NULL WHERE key = ?",
+            [(key,) for key in existing.values()],
+        )
+    return next_position
+
+
+def _reuse_or_create_model(
+    conn: sqlite3.Connection,
+    family: str,
+    config: Mapping[str, object],
+    name: str,
+    position: int,
+) -> str:
+    """Reuse an unassigned row with the same name, or create a fresh one."""
+    row = conn.execute(
+        "SELECT key FROM models WHERE name = ? AND provider_key IS NULL LIMIT 1",
+        (name,),
+    ).fetchone()
+    key = row["key"] if row is not None else uuid.uuid4().hex
+    conn.execute(
+        """
+        INSERT INTO models
+          (key, provider_key, name, label, position, attempts, successes, failures)
+        VALUES (?, ?, ?, ?, ?, 0, 0, 0)
+        """,
+        (key, family, name, str(config.get("name") or ""), position),
+    )
+    return key
+
+
+def _snapshot_model(
+    row: Mapping[str, object], provider: Mapping[str, object] | None, now: float
+) -> dict[str, object]:
+    """One model's stats view, including availability in its current context."""
+    model_cooldown = _remaining_ms(float(row["cooldown_until"]), now)
+    provider_cooldown = (
+        _remaining_ms(float(provider["cooldown_until"]), now)
+        if provider is not None
+        else None
+    )
+    active = bool(provider is not None and provider["active"])
+    return {
+        "key": row["key"],
+        "name": row["name"],
+        "label": row.get("label"),
+        "model": row["name"],
+        "active": active,
+        "position": row["position"],
+        "cooldown_until": row["cooldown_until"],
+        "cooldown_remaining_ms": model_cooldown,
+        "intentionally_rotated": bool(row["intentionally_rotated"]),
+        "available": bool(
+            active
+            and provider is not None
+            and model_cooldown is None
+            and provider_cooldown is None
+            and not row["intentionally_rotated"]
+            and not provider["intentionally_rotated"]
+        ),
+        "last_used_at": row["last_used_at"],
+        "last_success_at": row["last_success_at"],
+        "last_failure_at": row["last_failure_at"],
+        "requests": _counter(row),
+        "rotated": row["rotated"],
+        "latency_ema_ms": row["latency_ema_ms"],
+        "latency_samples": row["latency_samples"],
+    }
+
+
+def _sum_snapshot_entries(
+    entries: list[dict[str, object]], totals: dict[str, int]
+) -> tuple[dict[str, int], str | None]:
+    """Aggregate request counters and the most recent use across model views."""
+    requests = _empty_counter()
+    used = None
+    for entry in entries:
+        for key in ("total", "succeeded", "failed"):
+            requests[key] += entry["requests"][key]
+            totals[key] += entry["requests"][key]
+        if entry["last_used_at"] and (used is None or entry["last_used_at"] > used):
+            used = entry["last_used_at"]
+    return {**requests, "rotated": sum(e["rotated"] for e in entries)}, used
+
+
+def _recent_model(item: Mapping[str, object]) -> tuple[int, str, str]:
+    """Sort key putting recently used models before never-used ones."""
+    recent = item.get("last_used_at")
+    return (
+        0 if recent else 1,
+        recent or "",
+        str(item.get("key") or item.get("name") or ""),
+    )
 
 
 class StateStore:
@@ -164,14 +315,14 @@ class StateStore:
     def _iso(self, epoch: float | None = None) -> str:
         value = self._epoch() if epoch is None else epoch
         return (
-            datetime.fromtimestamp(value, timezone.utc)
+            datetime.fromtimestamp(value, UTC)
             .replace(microsecond=0)
             .isoformat()
             .replace("+00:00", "Z")
         )
 
     @staticmethod
-    def _family(config: Mapping[str, Any]) -> str:
+    def _family(config: Mapping[str, object]) -> str:
         return str(config.get("providerFamily") or provider_family(config.get("name")))
 
     @staticmethod
@@ -192,11 +343,11 @@ class StateStore:
 
     def reconcile(
         self,
-        configs: Iterable[Mapping[str, Any]],
+        configs: Iterable[Mapping[str, object]],
         *,
         errors: Mapping[str, str] | None = None,
         attempted_families: Iterable[str] | None = None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         """Reconcile a discovery run into the DB without losing model state.
 
         Membership is updated per provider via ``models.provider_key``: new
@@ -216,7 +367,7 @@ class StateStore:
                 ]
             )
         )
-        grouped: dict[str, list[Mapping[str, Any]]] = {}
+        grouped: dict[str, list[Mapping[str, object]]] = {}
         for config in configs:
             grouped.setdefault(self._family(config), []).append(config)
         now_iso = self._iso()
@@ -233,23 +384,7 @@ class StateStore:
             for family in attempted:
                 items = grouped.get(family)
                 if items is None:
-                    if family in errors:
-                        conn.execute(
-                            "UPDATE providers SET last_discovery_at = ?, "
-                            "last_discovery_error = ? WHERE key = ?",
-                            (now_iso, errors[family], family),
-                        )
-                        continue
-                    # Family deliberately no longer configured/discovered.
-                    conn.execute(
-                        "UPDATE providers SET active = 0, last_discovery_at = ?, "
-                        "last_discovery_error = NULL WHERE key = ?",
-                        (now_iso, family),
-                    )
-                    conn.execute(
-                        "UPDATE models SET provider_key = NULL WHERE provider_key = ?",
-                        (family,),
-                    )
+                    _deactivate_family(conn, family, now_iso, errors.get(family))
                     continue
                 conn.execute(
                     """
@@ -263,58 +398,7 @@ class StateStore:
                     """,
                     (family, attempted.index(family), now_iso),
                 )
-                existing = {
-                    r["name"]: r["key"]
-                    for r in conn.execute(
-                        "SELECT name, key FROM models WHERE provider_key = ?",
-                        (family,),
-                    )
-                }
-                for config in items:
-                    name = str(config.get("model") or "")
-                    if not name:
-                        continue
-                    key = existing.pop(name, None)
-                    if key is None:
-                        key = conn.execute(
-                            "SELECT key FROM models WHERE name = ? "
-                            "AND provider_key IS NULL LIMIT 1",
-                            (name,),
-                        ).fetchone()
-                        key = key["key"] if key is not None else uuid.uuid4().hex
-                        conn.execute(
-                            """
-                            INSERT INTO models
-                              (key, provider_key, name, label, position,
-                               attempts, successes, failures)
-                            VALUES (?, ?, ?, ?, ?, 0, 0, 0)
-                            """,
-                            (
-                                key,
-                                family,
-                                name,
-                                str(config.get("name") or ""),
-                                next_position,
-                            ),
-                        )
-                        next_position += 1
-                    conn.execute(
-                        "UPDATE models SET provider_key = ?, config = ?, label = ? "
-                        "WHERE key = ?",
-                        (
-                            family,
-                            json.dumps(_persisted_config(config)),
-                            str(config.get("name") or ""),
-                            key,
-                        ),
-                    )
-                # Models that vanished from this provider stay as unassigned
-                # rows, keeping their stats.
-                if existing:
-                    conn.executemany(
-                        "UPDATE models SET provider_key = NULL WHERE key = ?",
-                        [(key,) for key in existing.values()],
-                    )
+                next_position = _reconcile_models(conn, family, items, next_position)
             after_members = {
                 (r["provider_key"], r["key"])
                 for r in conn.execute(
@@ -329,7 +413,7 @@ class StateStore:
             "errors": errors,
         }
 
-    def saved_configs(self) -> list[dict[str, Any]]:
+    def saved_configs(self) -> list[dict[str, object]]:
         """Adapter configs persisted for mapped models (no credentials)."""
         with self._lock:
             rows = self._conn.execute(
@@ -375,9 +459,9 @@ class StateStore:
         include_cooling: bool = True,
         include_flagged: bool = True,
         now: float | None = None,
-    ) -> list[dict[str, Any]]:
+    ) -> list[dict[str, object]]:
         clauses = ["p.active = 1"]
-        params: list[Any] = []
+        params: list[object] = []
         if not include_cooling:
             epoch = self._epoch(now)
             clauses.append("m.cooldown_until <= ?")
@@ -398,9 +482,9 @@ class StateStore:
         include_flagged: bool,
         exclude: Iterable[str] = (),
         now: float | None = None,
-    ) -> list[dict[str, Any]]:
+    ) -> list[dict[str, object]]:
         clauses = ["p.active = 1"]
-        params: list[Any] = []
+        params: list[object] = []
         if not include_cooling:
             epoch = self._epoch(now)
             clauses.append("m.cooldown_until <= ?")
@@ -433,7 +517,7 @@ class StateStore:
         include_cooling: bool = False,
         include_flagged: bool = False,
         now: float | None = None,
-    ) -> list[dict[str, Any]]:
+    ) -> list[dict[str, object]]:
         """Filtered join used for selection and /candidate."""
         with self._lock:
             rows = self._selection_query(
@@ -449,7 +533,9 @@ class StateStore:
 
     def _rows_for_snapshot(
         self,
-    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    ) -> tuple[
+        list[dict[str, object]], list[dict[str, object]], list[dict[str, object]]
+    ]:
         with self._lock:
             providers = [
                 dict(row)
@@ -470,7 +556,7 @@ class StateStore:
             ]
         return providers, models, membership
 
-    def stats_snapshot(self) -> dict[str, Any]:
+    def stats_snapshot(self) -> dict[str, object]:
         """Unfiltered grouped view of every provider and model in the DB.
 
         Includes inactive/cooling/zero-count rows and models left without a
@@ -488,69 +574,17 @@ class StateStore:
         model_by_key = {m["key"]: m for m in models}
         unassigned = [m for m in models if m["key"] not in mapped_keys]
 
-        def build_model(
-            row: Mapping[str, Any], provider: Mapping[str, Any] | None
-        ) -> dict[str, Any]:
-            model_cooldown = _remaining_ms(float(row["cooldown_until"]), now)
-            provider_cooldown = (
-                _remaining_ms(float(provider["cooldown_until"]), now)
-                if provider is not None
-                else None
-            )
-            active = bool(provider is not None and provider["active"])
-            return {
-                "key": row["key"],
-                "name": row["name"],
-                "label": row.get("label"),
-                "model": row["name"],
-                "active": active,
-                "position": row["position"],
-                "cooldown_until": row["cooldown_until"],
-                "cooldown_remaining_ms": model_cooldown,
-                "intentionally_rotated": bool(row["intentionally_rotated"]),
-                "available": bool(
-                    active
-                    and provider is not None
-                    and model_cooldown is None
-                    and provider_cooldown is None
-                    and not row["intentionally_rotated"]
-                    and not provider["intentionally_rotated"]
-                ),
-                "last_used_at": row["last_used_at"],
-                "last_success_at": row["last_success_at"],
-                "last_failure_at": row["last_failure_at"],
-                "requests": _counter(row),
-                "rotated": row["rotated"],
-                "latency_ema_ms": row["latency_ema_ms"],
-                "latency_samples": row["latency_samples"],
-            }
-
-        def _sum_entries(
-            entries: list[dict[str, Any]], totals: dict[str, int]
-        ) -> tuple[dict[str, int], str | None]:
-            requests = _empty_counter()
-            used = None
-            for entry in entries:
-                for key in ("total", "succeeded", "failed"):
-                    requests[key] += entry["requests"][key]
-                    totals[key] += entry["requests"][key]
-                if entry["last_used_at"] and (
-                    used is None or entry["last_used_at"] > used
-                ):
-                    used = entry["last_used_at"]
-            return {**requests, "rotated": sum(e["rotated"] for e in entries)}, used
-
-        provider_items: list[dict[str, Any]] = []
+        provider_items: list[dict[str, object]] = []
         totals = _empty_counter()
         totals["rotated"] = 0
         last_used_at = None
         for provider in providers:
             entries = [
-                build_model(model_by_key[key], provider)
+                _snapshot_model(model_by_key[key], provider, now)
                 for key in keys_by_provider.get(provider["key"], [])
                 if key in model_by_key
             ]
-            requests, used = _sum_entries(entries, totals)
+            requests, used = _sum_snapshot_entries(entries, totals)
             if used and (last_used_at is None or used > last_used_at):
                 last_used_at = used
             provider_cooldown = _remaining_ms(float(provider["cooldown_until"]), now)
@@ -567,9 +601,9 @@ class StateStore:
                     "models": entries,
                 }
             )
-        unassigned_entries = [build_model(m, None) for m in unassigned]
+        unassigned_entries = [_snapshot_model(m, None, now) for m in unassigned]
         if unassigned_entries:
-            requests, used = _sum_entries(unassigned_entries, totals)
+            requests, used = _sum_snapshot_entries(unassigned_entries, totals)
             if used and (last_used_at is None or used > last_used_at):
                 last_used_at = used
             provider_items.append(
@@ -586,14 +620,6 @@ class StateStore:
                 }
             )
 
-        def _recent(item: Mapping[str, Any]) -> tuple[int, str, str]:
-            recent = item.get("last_used_at")
-            return (
-                0 if recent else 1,
-                recent or "",
-                str(item.get("key") or item.get("name") or ""),
-            )
-
         provider_items.sort(key=lambda item: item["key"])
         provider_items.sort(
             key=lambda item: max(
@@ -605,7 +631,8 @@ class StateStore:
             key=lambda item: 0 if any(m["last_used_at"] for m in item["models"]) else 1
         )
         proxies = {
-            item["key"]: sorted(item["models"], key=_recent) for item in provider_items
+            item["key"]: sorted(item["models"], key=_recent_model)
+            for item in provider_items
         }
         return {
             "started_at": self._started_at,
@@ -818,9 +845,9 @@ class StateStore:
         *,
         include_cooling: bool = True,
         include_flagged: bool = True,
-    ) -> list[dict[str, Any]]:
+    ) -> list[dict[str, object]]:
         clauses = ["p.active = 1"]
-        params: list[Any] = []
+        params: list[object] = []
         if not include_cooling:
             epoch = self._epoch()
             clauses.append("m.cooldown_until <= ?")
@@ -834,7 +861,7 @@ class StateStore:
 
     def rotate_front(
         self, scope: str = "model"
-    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    ) -> tuple[dict[str, object] | None, dict[str, object] | None]:
         """Intentionally rotate away from the front candidate.
 
         Manual rotation overrides transient cooldowns but never revives a
@@ -897,7 +924,7 @@ class StateStore:
                 for row in rows
                 if row["key"] not in eligible_keys and row["key"] not in demoted_keys
             ]
-            ordered = [successor] + remaining + flagged_others + demoted
+            ordered = [successor, *remaining, *flagged_others, *demoted]
             self._reorder(
                 conn,
                 [(row["provider_key"], row["key"]) for row in ordered],

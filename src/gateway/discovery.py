@@ -1,10 +1,11 @@
+# Server logs intentionally use print(..., flush=True) for container stdout.
+# ruff: noqa: T201
 from __future__ import annotations
 
 import os
 import threading
 import time
 from collections.abc import Callable, Mapping
-from typing import Any
 
 from src.gateway.state_store import StateStore
 from src.ops.config import (
@@ -38,8 +39,8 @@ def run_discovery(
     environ: Mapping[str, str] | None = None,
     blacklist_path: str | None = None,
     reason: str = "manual",
-    refresh_callback: Callable[..., Any] | None = None,
-) -> dict[str, Any]:
+    refresh_callback: Callable[..., object] | None = None,
+) -> dict[str, object]:
     """Run one catalog discovery pass and reconcile it into the store.
 
     A failed/notProbed family is recorded as an error and left untouched, so
@@ -93,7 +94,7 @@ class DiscoveryScheduler(threading.Thread):
         *,
         environ: Mapping[str, str] | None = None,
         blacklist_path: str | None = None,
-        refresh_callback: Callable[..., Any] | None = None,
+        refresh_callback: Callable[..., object] | None = None,
     ) -> None:
         super().__init__(daemon=True, name="gateway-discovery")
         self.store = store
@@ -102,12 +103,12 @@ class DiscoveryScheduler(threading.Thread):
         self.blacklist_path = blacklist_path
         self.refresh_callback = refresh_callback
         self._stop_event = threading.Event()
-        self._last_summary: dict[str, Any] | None = None
+        self._last_summary: dict[str, object] | None = None
 
     def stop(self) -> None:
         self._stop_event.set()
 
-    def run_once(self) -> dict[str, Any] | None:
+    def run_once(self) -> dict[str, object] | None:
         if self._stop_event.is_set():
             return None
         try:
