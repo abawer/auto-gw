@@ -518,9 +518,9 @@ python3 -m pytest
 ```
 
 Development tooling (Ruff formatting/linting and the full test suite,
-pinned in `requirements-dev.txt`) is enforced by a pre-commit hook — a
-commit is aborted unless Ruff passes and all tests pass (~30s; docs-only
-changes skip pytest) — install it once per clone. Formatting/lint rules are
+pinned in `requirements-dev.txt`) is enforced by hooks — Ruff runs at
+commit time and the full test suite (`pytest`) runs at push time (~30s;
+docs-only changes skip pytest) — install them once per clone. Formatting/lint rules are
 configured in
 `pyproject.toml`; note
 that `ruff format` cannot add type hints, so missing annotations in `src/`
@@ -529,7 +529,8 @@ are rejected by Ruff's `ANN` lint rules during `ruff check`/pre-commit
 
 ```sh
 pip install -r requirements-dev.txt
-pre-commit install            # once per clone; runs Ruff at commit time
+pre-commit install                       # once per clone; runs Ruff at commit time
+pre-commit install --hook-type pre-push # once per clone; runs pytest at push time
 ruff format src tests cli
 ruff check src tests cli
 ```

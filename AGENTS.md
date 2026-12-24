@@ -230,10 +230,11 @@ pre-commit run --all-files               # same checks as the commit hook
 
 A pre-commit hook (`.pre-commit-config.yaml`) runs Ruff at commit time and
 aborts the commit if anything needs fixing — re-`git add` the formatted
-files and commit again. It also runs the full test suite (`pytest`) and
-aborts if any test fails (~30s; requires `pip install -r requirements-dev.txt`);
-docs-only changes (Markdown files and `docs/`) skip the test hook. Install it
-once per clone with `pre-commit install`. Run format + lint + tests before
+files and commit again. The full test suite (`pytest`) runs at push time
+instead (~30s; requires `pip install -r requirements-dev.txt`);
+docs-only changes (Markdown files and `docs/`) skip the test hook. Install
+both hooks once per clone with `pre-commit install` and
+`pre-commit install --hook-type pre-push`. Run format + lint + tests before
 finishing any code change.
 
 Running bare (`python3 -m src.gateway.serve`) needs the env config and
