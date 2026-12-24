@@ -63,6 +63,7 @@ FREEBUFF_RETRY_STATUSES = [
     408,
     409,
     422,
+    428,
     429,
     500,
     502,

@@ -70,7 +70,7 @@ def cooldown_scope(status: int, body: Any = b"", headless: bool = False) -> str 
         return "provider"
     if status in (401, 402, 403):
         return "provider"
-    if status in (400, 404, 409, 422, 503):
+    if status in (400, 404, 409, 422, 428, 503):
         return "model"
     if headless and status >= 500:
         return "provider"

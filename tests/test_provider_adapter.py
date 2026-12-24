@@ -454,6 +454,7 @@ class ProviderAdapterTests(unittest.TestCase):
         self.assertEqual(cooldown_scope(404), "model")
         self.assertEqual(cooldown_scope(400, b"bad model id"), "model")
         self.assertEqual(cooldown_scope(409), "model")
+        self.assertEqual(cooldown_scope(428), "model")
         self.assertEqual(cooldown_scope(422), "model")
         self.assertEqual(cooldown_scope(422, b"unprocessable entity"), "model")
         self.assertIsNone(cooldown_scope(502))

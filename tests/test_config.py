@@ -278,6 +278,7 @@ class ConfigTests(unittest.TestCase):
         # is blocked or busy; both must fall through to the next candidate.
         self.assertIn(403, freebuff["retryStatuses"])
         self.assertIn(409, freebuff["retryStatuses"])
+        self.assertIn(428, freebuff["retryStatuses"])
         self.assertEqual(configured_models("auto"), ["auto"])
 
     def test_discovers_opencode_free_models(self):
