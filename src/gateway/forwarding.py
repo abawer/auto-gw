@@ -283,7 +283,12 @@ class _ForwardContext:
             if capture is not None:
                 capture.feed(result.get("body") or b"")
                 self._store_result_capture(result, capture)
-            self._send_buffered(result)
+            headers = result.get("headers") or {}
+            content_type = (
+                headers.get("Content-Type") or headers.get("content-type") or ""
+            )
+            streaming = "text/event-stream" in str(content_type).lower()
+            self._send_buffered(result, streaming=streaming)
             return True
         # Non-stream request that upstream answered with an SSE stream (some
         # free/open proxies ignore the stream flag). Buffer it and reassemble
