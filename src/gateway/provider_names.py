@@ -14,7 +14,14 @@ def utc_now_iso() -> str:
 
 def provider_family(name: str | None) -> str:
     name = str(name or "unknown")
-    for prefix in ("opencode", "codex", "kilo", "freepi", "freebuff"):
+    for prefix in (
+        "opencode",
+        "codex",
+        "kilo",
+        "freepi",
+        "freebuff",
+        "zai",
+    ):
         if name.startswith(f"{prefix}-"):
             return prefix
     return name

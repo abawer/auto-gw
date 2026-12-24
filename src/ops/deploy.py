@@ -28,8 +28,9 @@ PROVIDER_API_KEYS = (
         "OpenCode API key (optional; press Enter for free-tier headless mode)",
     ),
     ("GEMINI_API_KEY", "Gemini API key (optional; press Enter to skip)"),
+    ("ZAI_API_KEY", "Z.AI API key (optional; press Enter to skip)"),
 )
-OPTIONAL_PROVIDER_API_KEYS = {"OPENCODE_API_KEY", "GEMINI_API_KEY"}
+OPTIONAL_PROVIDER_API_KEYS = {"OPENCODE_API_KEY", "GEMINI_API_KEY", "ZAI_API_KEY"}
 DATA_VOLUMES = ("freebuff-proxy-data",)
 CODEX_CREDENTIAL_FILES = ("auth.json", "config.toml", "models_cache.json")
 # Pinned Codex image: the gateway never wants a startup update check/prompt.
@@ -47,6 +48,7 @@ FREEPI_AUTH_FILES = (
     "source-asked",
 )
 GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+ZAI_MODELS_URL = "https://api.z.ai/api/paas/v4/models"
 OPENCODE_MODELS_URL = "https://opencode.ai/inference/openai/v1/models"
 FREEBUFF_GATEWAY_USERNAME = "fallback-gateway"
 
@@ -321,11 +323,9 @@ def _current_env_value(lines: Iterable[str], name: str) -> str | None:
     )
 
 
-def _provider_key_is_configured(name: str, configured: str | None) -> bool:
+def _provider_key_is_configured(configured: str | None) -> bool:
     if configured is None or configured.startswith(PLACEHOLDER_PREFIX):
         return False
-    if configured == "" and name in OPTIONAL_PROVIDER_API_KEYS:
-        return True
     return configured != ""
 
 
@@ -370,7 +370,7 @@ def _ensure_provider_key(
     validator: Callable[[str, str], None],
 ) -> tuple[list[str], bool]:
     configured = _current_env_value(lines, name)
-    if _provider_key_is_configured(name, configured):
+    if _provider_key_is_configured(configured):
         return lines, False
     value = _prompt_provider_key(name, label, prompt, validator)
     if value is None:
@@ -547,6 +547,8 @@ def _key_validation_request(name: str, value: str) -> Request:
         )
     if name == "GEMINI_API_KEY":
         return Request(GEMINI_MODELS_URL, headers={"x-goog-api-key": value})
+    if name == "ZAI_API_KEY":
+        return Request(ZAI_MODELS_URL, headers={"Authorization": f"Bearer {value}"})
     if name == "FREEBUFF_API_KEY":
         return Request(
             _freebuff_url("/v1/models"),

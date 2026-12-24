@@ -83,6 +83,7 @@ class FallbackServer(ThreadingHTTPServer):
             "opencode": environ.get("OPENCODE_API_KEY"),
             "freebuff": environ.get("FREEBUFF_API_KEY"),
             "kilo": environ.get("KILO_API_KEY"),
+            "zai": environ.get("ZAI_API_KEY"),
             "google-native": environ.get("GEMINI_API_KEY"),
         }.get(family or "")
         return (key or "").strip() or None
@@ -346,6 +347,7 @@ def _api_key(family: str | None, environ: dict[str, str]) -> str | None:
         "opencode": environ.get("OPENCODE_API_KEY"),
         "freebuff": environ.get("FREEBUFF_API_KEY"),
         "kilo": environ.get("KILO_API_KEY"),
+        "zai": environ.get("ZAI_API_KEY"),
         "google-native": environ.get("GEMINI_API_KEY"),
     }.get(family or "")
     return (key or "").strip() or None

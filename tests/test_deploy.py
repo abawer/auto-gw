@@ -331,6 +331,7 @@ class DeployTests(unittest.TestCase):
                 prompted,
                 [
                     "OpenCode API key (optional; press Enter for free-tier headless mode) (OPENCODE_API_KEY): ",
+                    "Z.AI API key (optional; press Enter to skip) (ZAI_API_KEY): ",
                 ],
             )
             env_text = env_path.read_text()
@@ -347,13 +348,19 @@ class DeployTests(unittest.TestCase):
                     "valid-opencode-key",
                     "bad-gemini-key",
                     "valid-gemini-key",
+                    "bad-zai-key",
+                    "valid-zai-key",
                 ]
             )
             validations = []
 
             def validate(name, value):
                 validations.append((name, value))
-                if value in {"bad-opencode-key", "bad-gemini-key"}:
+                if value in {
+                    "bad-opencode-key",
+                    "bad-gemini-key",
+                    "bad-zai-key",
+                }:
                     raise InvalidProviderAPIKey
 
             with mock.patch(
@@ -368,6 +375,7 @@ class DeployTests(unittest.TestCase):
             env_text = (config_dir / "gateway.env").read_text()
             self.assertIn("OPENCODE_API_KEY=valid-opencode-key", env_text)
             self.assertIn("GEMINI_API_KEY=valid-gemini-key", env_text)
+            self.assertIn("ZAI_API_KEY=valid-zai-key", env_text)
             self.assertNotIn("FREEBUFF_API_KEY", env_text)
             self.assertEqual(
                 validations,
@@ -376,6 +384,8 @@ class DeployTests(unittest.TestCase):
                     ("OPENCODE_API_KEY", "valid-opencode-key"),
                     ("GEMINI_API_KEY", "bad-gemini-key"),
                     ("GEMINI_API_KEY", "valid-gemini-key"),
+                    ("ZAI_API_KEY", "bad-zai-key"),
+                    ("ZAI_API_KEY", "valid-zai-key"),
                 ],
             )
 
@@ -390,6 +400,11 @@ class DeployTests(unittest.TestCase):
             (
                 "FREEBUFF_API_KEY",
                 "http://127.0.0.1:8787/v1/models",
+                "Authorization",
+            ),
+            (
+                "ZAI_API_KEY",
+                "https://api.z.ai/api/paas/v4/models",
                 "Authorization",
             ),
         )
@@ -410,7 +425,7 @@ class DeployTests(unittest.TestCase):
                     self.assertEqual(
                         request_headers[header.lower()],
                         "Bearer test-secret"
-                        if name == "FREEBUFF_API_KEY"
+                        if header == "Authorization"
                         else "test-secret",
                     )
 
@@ -436,13 +451,15 @@ class DeployTests(unittest.TestCase):
             env_text = (config_dir / "gateway.env").read_text()
             self.assertIn("OPENCODE_API_KEY=", env_text)
             self.assertIn("GEMINI_API_KEY=", env_text)
+            self.assertIn("ZAI_API_KEY=", env_text)
             self.assertNotIn("FREEBUFF_API_KEY", env_text)
-            self.assertEqual(len(prompts), 2)
+            self.assertEqual(len(prompts), 3)
+            self.assertIn("Z.AI API key", prompts[2])
 
     def test_blank_opencode_key_selects_headless_mode(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             config_dir = Path(temporary_directory)
-            values = iter(["", "gemini-key"])
+            values = iter(["", "gemini-key", "zai-key"])
             with mock.patch(
                 "src.ops.deploy.getpass.getpass",
                 side_effect=lambda _message: next(values),
@@ -455,6 +472,7 @@ class DeployTests(unittest.TestCase):
             env_text = (config_dir / "gateway.env").read_text()
             self.assertIn("OPENCODE_API_KEY=", env_text)
             self.assertIn("GEMINI_API_KEY=gemini-key", env_text)
+            self.assertIn("ZAI_API_KEY=zai-key", env_text)
             self.assertNotIn("FREEBUFF_API_KEY", env_text)
 
     def test_removes_existing_gateway_client_key(self):
@@ -509,6 +527,8 @@ class DeployTests(unittest.TestCase):
                                         return "test-opencode-key"
                                     if "Gemini" in message:
                                         return "test-gemini-key"
+                                    if "Z.AI" in message:
+                                        return "test-zai-key"
                                     raise AssertionError(
                                         f"unexpected prompt: {message}"
                                     )
@@ -537,9 +557,9 @@ class DeployTests(unittest.TestCase):
                                         with contextlib.redirect_stdout(output):
                                             self.assertEqual(src.ops.deploy.main(), 0)
 
-                                    # Only OpenCode/Gemini are prompted for; the
-                                    # existing Freebuff key is reused as-is.
-                                    self.assertEqual(prompt.call_count, 2)
+                                    # OpenCode/Gemini/Z.AI are prompted for;
+                                    # the existing Freebuff key is reused.
+                                    self.assertEqual(prompt.call_count, 3)
                                     self.assertEqual(refresh.call_count, 1)
                                     provision.assert_not_called()
 
@@ -611,7 +631,10 @@ class DeployTests(unittest.TestCase):
                                 ):
                                     with mock.patch(
                                         "src.ops.deploy.getpass.getpass",
-                                        side_effect=["test-opencode-key"],
+                                        side_effect=[
+                                            "test-opencode-key",
+                                            "test-zai-key",
+                                        ],
                                     ):
                                         with mock.patch(
                                             "src.ops.deploy.subprocess.run",

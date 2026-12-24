@@ -23,6 +23,10 @@ from src.providers.freebuff import (
 )
 from src.providers.kilo import DEFAULT_KILO_BASE_URL, discover_kilo_free_models
 from src.providers.opencode import discover_opencode_free_models
+from src.providers.zai import (
+    DEFAULT_ZAI_BASE_URL,
+    discover_zai_free_models,
+)
 
 DEFAULT_FREEPI_COMMAND = "pi"
 FREEPI_RETRY_STATUSES = [400, 401, 402, 403, 404, 422, 429, 502, 503]
@@ -31,6 +35,22 @@ BLACKLIST_PATH = "/config/blacklist.json"
 DEFAULT_OPEN_CODE_BASE_URL = "https://opencode.ai/inference/openai/v1"
 KILO_RETRY_STATUSES = [400, 401, 402, 403, 404, 422, 429, 500, 502, 503, 504]
 CODEX_RETRY_STATUSES = [400, 401, 402, 403, 404, 422, 429, 502, 503]
+# Z.AI serves its free Flash models on the standard API; its `/models` catalog
+# omits them, so they are a static list. Quota/rate-limit/auth failures cool
+# the whole family and unprocessable requests cool only the model.
+ZAI_RETRY_STATUSES = [
+    400,
+    401,
+    402,
+    403,
+    404,
+    422,
+    429,
+    500,
+    502,
+    503,
+    504,
+]
 # The free web-backed provider answers 403/409 (empty body) when its upstream
 # channel is blocked or busy; those must fall through instead of ending the
 # chain, so the client never sees its raw 403/409.
@@ -426,6 +446,40 @@ def _freepi_providers(
     ], None
 
 
+def _zai_provider(base_url: str, model: str, zai_api_key: str) -> dict[str, Any]:
+    return {
+        "name": f"zai-{_provider_slug(model)}",
+        "providerFamily": "zai",
+        "providerCooldownSeconds": 60,
+        "baseUrl": base_url,
+        "model": model,
+        "apiKey": zai_api_key,
+        "retryStatuses": list(ZAI_RETRY_STATUSES),
+        "retryOnNetworkError": True,
+    }
+
+
+def _zai_providers(
+    environ: Mapping[str, str],
+    exclusions: str | Iterable[str],
+    zai_api_key: str | None,
+) -> tuple[list[dict[str, Any]], str | None]:
+    if not _env_enabled(environ, "ZAI_ENABLED"):
+        return [], None
+    if not zai_api_key:
+        return [], None
+    base_url = (
+        environ.get("ZAI_BASE_URL", DEFAULT_ZAI_BASE_URL).strip()
+        or DEFAULT_ZAI_BASE_URL
+    )
+    try:
+        models = discover_zai_free_models(zai_api_key, exclusions)
+    except RuntimeError as error:
+        print(f"[fallback] skipping Z.AI models: {error}", flush=True)
+        return [], str(error)
+    return [_zai_provider(base_url, model, zai_api_key) for model in models], None
+
+
 def _google_provider(gemini_api_key: str | None) -> dict[str, Any]:
     return {
         "name": "google-native",
@@ -497,7 +551,15 @@ def _discovery_attempted_families(environ: Mapping[str, str]) -> list[str]:
     is no longer configured; failures are recorded separately so a broken
     family keeps its last-known-good models.
     """
-    return ["opencode", "codex", "freepi", "kilo", "google-native", "freebuff"]
+    return [
+        "opencode",
+        "codex",
+        "freepi",
+        "kilo",
+        "zai",
+        "google-native",
+        "freebuff",
+    ]
 
 
 def configured_providers_with_status(
@@ -529,6 +591,12 @@ def configured_providers_with_status(
     add(_codex_providers(environ, exclusions), "codex")
     add(_freepi_providers(environ, exclusions), "freepi")
     add(_kilo_providers(environ, exclusions), "kilo")
+    add(
+        _zai_providers(
+            environ, exclusions, (environ.get("ZAI_API_KEY") or "").strip() or None
+        ),
+        "zai",
+    )
     if credentials["gemini"]:
         providers.append(_google_provider(credentials["gemini"]))
     add(

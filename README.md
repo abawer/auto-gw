@@ -27,6 +27,7 @@ flowchart LR
     CODEX["Codex CLI<br/>headless, user-signed"]
     FREEPI["free-pi CLI<br/>headless, user-signed"]
     KILO["Kilo free models<br/>keyless catalog"]
+    ZAI["Z.AI free models<br/>static list"]
     GEM["Gemini native API"]
     FREE["Freebuff :8787"]
   end
@@ -45,6 +46,7 @@ flowchart LR
   GW --> CODEX
   GW --> FREEPI
   GW --> KILO
+  GW --> ZAI
   GW --> GEM
   GW --> FREE
   OCCLI -.->|"tools present"| MCP
@@ -78,8 +80,14 @@ Anthropic-compatible `POST /v1/messages` (plus `/v1/messages/count_tokens`) on
 4. Kilo free models discovered from Kilo's public `/models` catalog, after
    blacklist filtering. Opaque auto-routers (`kilo-auto/*`, `openrouter/*`) and
    tools-only models are skipped so a filtered weak model cannot be served.
-5. Google Gemini native API (when `GEMINI_API_KEY` is configured).
-6. Freebuff free models discovered from the local proxy's `/v1/models` catalog
+5. Z.AI free models (`glm-4.7-flash`, `glm-4.5-flash`, `glm-4.6v-flash`) from
+   a static list on `api.z.ai/api/paas/v4` (the Z.AI `/models` catalog omits
+   the free Flash IDs), after blacklist filtering. They are free on the
+   standard API but still need a Z.AI API key, and the catalog endpoint is
+   paid-only, so the list is static. Requires `ZAI_API_KEY`; set
+   `ZAI_ENABLED=false` to omit the family. HTTP-API provider.
+6. Google Gemini native API (when `GEMINI_API_KEY` is configured).
+7. Freebuff free models discovered from the local proxy's `/v1/models` catalog
    (`FREEBUFF_BASE_URL`, default `http://127.0.0.1:8787/v1`), after blacklist
    filtering. `./cli deploy` automatically starts the Freebuff proxy service,
    provisions or verifies its gateway API key, and triggers its admin catalog
@@ -101,7 +109,7 @@ loopback-only and token-guarded; never expose it through a reverse proxy.
 
 The server blacklist excludes model IDs containing `nemotron`; entries are
 case-insensitive substrings applied to every discovered provider's model ID
-(OpenCode, Codex, free-pi, Kilo, Freebuff, and Gemini), so entries like
+(OpenCode, Codex, free-pi, Kilo, Z.AI, Freebuff, and Gemini), so entries like
 `nvidia/nemotron` or `lfm-3-1.7b` also work. OpenCode quota,
 unavailable-model, payment, and unprocessable-entity (422) errors are
 retryable, so the gateway continues to the next candidate/provider. On a retryable error the gateway itself
@@ -306,6 +314,14 @@ Kilo is configured in the same file:
   `https://ai-gateway.kilo.ai/api/v1`.
 - `KILO_API_KEY` is optional and only raises anonymous rate limits.
 
+Z.AI is configured the same way:
+
+- `ZAI_API_KEY` is required for the free models; without it the family is
+  omitted entirely (deploy accepts it optionally and omits the provider on a
+  blank answer).
+- `ZAI_ENABLED` (default `true`) toggles the Z.AI free models.
+- `ZAI_BASE_URL` overrides `https://api.z.ai/api/paas/v4`.
+
 OpenCode and Freebuff use the same discovery-only rules:
 
 - `OPENCODE_BASE_URL` overrides the OpenCode inference API base used for the
@@ -335,10 +351,11 @@ confirmation before replacing it; answer `N` to abort. The CLI calls
 `src.deploy.main()` for the actual deploy flow.
 
 On first run, deploy creates missing protected configuration files from the
-checked-in examples. It prompts for optional OpenCode/Gemini API keys (press
-Enter to skip either); Freebuff is never prompted for. Existing provider keys
-are kept on subsequent runs. Gemini keys are validated against Google when
-provided; if a key is rejected, deploy prompts again. Freebuff is fully
+checked-in examples. It prompts for optional OpenCode/Gemini/Z.AI API keys
+(press Enter to skip either); Freebuff is never prompted for. Existing provider
+keys are kept on subsequent runs. Gemini keys are validated against Google when
+provided, and Z.AI keys against its `/models` endpoint; if a key is rejected,
+deploy prompts again. Freebuff is fully
 managed by deploy and is never prompted for: deploy persists a random admin
 password in the protected `freebuff.env`, starts Freebuff, logs in as the
 configured admin, and creates (or reuses) a dedicated regular user for the

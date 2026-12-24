@@ -8,12 +8,14 @@ from src.ops.config import (
     configured_blacklist,
     configured_models,
     configured_providers,
+    configured_providers_with_status,
     discover_freepi_free_models,
     fetch_freepi_catalog,
     read_blacklist,
 )
 from src.providers.kilo import filter_kilo_free_models
 from src.providers.opencode import filter_opencode_free_models
+from src.providers.zai import ZAI_FREE_MODELS
 
 KILO_CATALOG = [
     {
@@ -368,6 +370,107 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(discover.call_count, 2)
         sleep.assert_called_once()
         self.assertIn("freebuff-mimo-mimo-v2-5", [p["name"] for p in providers])
+
+    def test_zai_candidates_follow_kilo_and_precede_gemini(self):
+        with (
+            mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
+            mock.patch("src.ops.config.codex_signed_in", return_value=False),
+            mock.patch("src.ops.config.discover_freebuff_free_models", return_value=[]),
+        ):
+            providers = configured_providers(
+                {"models": []}, _environ(ZAI_API_KEY="test-zai-key")
+            )
+        zai = [p for p in providers if p["providerFamily"] == "zai"]
+        self.assertEqual([p["model"] for p in zai], list(ZAI_FREE_MODELS))
+        self.assertIsNotNone(
+            next(
+                (p for p in providers if p["providerFamily"] == "google-native"),
+                None,
+            )
+        )
+        self.assertLess(
+            providers.index(zai[0]),
+            providers.index(
+                next(p for p in providers if p["providerFamily"] == "google-native")
+            ),
+        )
+
+    def test_zai_provider_fields_and_credentials(self):
+        with (
+            mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
+            mock.patch("src.ops.config.codex_signed_in", return_value=False),
+            mock.patch("src.ops.config.discover_freebuff_free_models", return_value=[]),
+        ):
+            providers = configured_providers(
+                {"models": []}, _environ(ZAI_API_KEY="test-zai-key")
+            )
+        zai = next(p for p in providers if p["providerFamily"] == "zai")
+        self.assertEqual(zai["name"], "zai-glm-4-7-flash")
+        self.assertEqual(zai["baseUrl"], "https://api.z.ai/api/paas/v4")
+        self.assertEqual(zai["apiKey"], "test-zai-key")
+        self.assertEqual(zai["providerCooldownSeconds"], 60)
+        self.assertEqual(
+            zai["retryStatuses"],
+            [400, 401, 402, 403, 404, 422, 429, 500, 502, 503, 504],
+        )
+        self.assertTrue(zai["retryOnNetworkError"])
+
+    def test_zai_uses_a_custom_base_url(self):
+        with (
+            mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
+            mock.patch("src.ops.config.codex_signed_in", return_value=False),
+            mock.patch("src.ops.config.discover_freebuff_free_models", return_value=[]),
+        ):
+            providers = configured_providers(
+                {"models": []},
+                _environ(
+                    ZAI_API_KEY="test-zai-key",
+                    ZAI_BASE_URL="https://zai.example.test/api/paas/v4",
+                ),
+            )
+        zai = next(p for p in providers if p["providerFamily"] == "zai")
+        self.assertEqual(zai["baseUrl"], "https://zai.example.test/api/paas/v4")
+
+    def test_zai_is_skipped_without_an_api_key(self):
+        providers = configured_providers({"models": []}, _environ(ZAI_ENABLED="true"))
+        self.assertFalse(any(p["providerFamily"] == "zai" for p in providers))
+
+    def test_zai_can_be_disabled(self):
+        providers = configured_providers(
+            {"models": []},
+            _environ(ZAI_API_KEY="test-zai-key", ZAI_ENABLED="false"),
+        )
+        self.assertFalse(any(p["providerFamily"] == "zai" for p in providers))
+
+    def test_zai_models_respect_the_blacklist(self):
+        with (
+            mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
+            mock.patch("src.ops.config.codex_signed_in", return_value=False),
+            mock.patch("src.ops.config.discover_freebuff_free_models", return_value=[]),
+        ):
+            providers = configured_providers(
+                {"models": ["GLM-4.7"]},
+                _environ(ZAI_API_KEY="test-zai-key"),
+            )
+        models = [p["model"] for p in providers if p["providerFamily"] == "zai"]
+        self.assertEqual(models, ["glm-4.5-flash", "glm-4.6v-flash"])
+
+    def test_zai_discovery_failure_reports_the_family(self):
+        with (
+            mock.patch("src.ops.config.discover_kilo_free_models", return_value=[]),
+            mock.patch("src.ops.config.codex_signed_in", return_value=False),
+            mock.patch("src.ops.config.discover_freebuff_free_models", return_value=[]),
+            mock.patch(
+                "src.ops.config.discover_zai_free_models",
+                side_effect=RuntimeError("Z.AI API key is not configured"),
+            ),
+        ):
+            providers, errors, attempted = configured_providers_with_status(
+                {"models": []}, _environ(ZAI_API_KEY="test-zai-key")
+            )
+        self.assertFalse(any(p["providerFamily"] == "zai" for p in providers))
+        self.assertIn("Z.AI API key is not configured", errors["zai"])
+        self.assertIn("zai", attempted)
 
     def test_uses_headless_opencode_mode_when_api_key_is_missing(self):
         environ = {
