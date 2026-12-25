@@ -22,14 +22,13 @@ For OpenCode models, the gateway supports two modes:
 
 For Codex models, the gateway is headless-only and sign-in based: when the host
 is signed in to the Codex CLI (`codex login`), its visible models are added
-automatically and served via `codex exec --json`. `./cli deploy` copies the
-workstation's Codex sign-in (`auth.json`, `config.toml`, `models_cache.json`)
-into the deploy-managed directory
-`~/.config/model-fallback-gateway/codex-home/` (copy-if-missing, so
-container-refreshed tokens survive redeploys). MCP server entries are removed
-from the deployed `config.toml` because this deployment does not provide MCP
-servers, and the top-level key `check_for_update_on_startup = false` is written
-into it so the pinned Codex never checks for updates on startup. Compose
+automatically and served via `codex exec --json`. `./cli deploy` seeds the deploy-managed directory
+`~/.config/model-fallback-gateway/codex-home/` from the workstation's Codex
+sign-in: `auth.json` is copied only if missing (so container-refreshed tokens
+survive redeploys), `models_cache.json` is refreshed when the source is newer,
+and `config.toml` is rewritten to drop `[mcp_servers]` entries and pin the
+top-level `check_for_update_on_startup = false` so the pinned Codex never
+checks for updates on startup (Codex only honours that key at the top level). Compose
 bind-mounts that directory into the container at `/root/codex-home`
 (`CODEX_HOME=/root/codex-home`, kept separate from the CLI's own install under
 `/root/.codex`). OpenCode's free-tier headless mode needs no credentials (its

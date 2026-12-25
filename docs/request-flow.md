@@ -91,9 +91,8 @@ Existing signatures are preserved.
 ## Kilo access
 
 Kilo access is keyless by default and is shared by all clients behind the
-gateway, subject to Kilo's anonymous limit of 200 requests per hour per IP. Set
-`KILO_API_KEY` to a free Kilo account key to raise that limit; free models stay
-free. The catalog is fetched once at startup, so restart or redeploy to pick up
+gateway. Set `KILO_API_KEY` to a free Kilo account key to raise anonymous rate
+limits; free models stay free. The catalog is fetched once at startup, so restart or redeploy to pick up
 model changes. Use `KILO_ENABLED=false` to disable Kilo entirely. Free models
 may log prompts; do not send confidential data.
 

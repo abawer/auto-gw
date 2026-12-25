@@ -46,7 +46,7 @@ the same data as a flat `proxies` list (with a `provider` field) sorted by
 # ...
 # MODEL                        PROVIDER  SCORE  TOTAL  OK  FAILED  ROTATED  LAST USED
 # ---------------------------  --------  -----  -----  --  ------  -------  --------------------
-# Solar-Pro-4                  freebuff  81.80      0   0       0        0  -
+# **Solar-Pro-4**              freebuff  81.80      0   0       0        0  -
 # upstage/solar-mini-4-5-free  kilo      68.70      5   5       0        0  2026-12-25T08:07:19Z
 ```
 

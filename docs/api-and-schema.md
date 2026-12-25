@@ -12,7 +12,7 @@ Status: **implemented**. Endpoints live in `src/gateway/gateway_handler.py` and
 | `GET` | `/v1/models` | Returns `{"object":"list","data":[{"id":"auto",...}]}` |
 | `POST` | `/v1/chat/completions` | OpenAI-compatible chat (forwarded to provider) |
 | `POST` | `/v1/messages` | Anthropic Messages (translated to chat payload) |
-| `POST` | `/v1/messages/count_tokens` | Anthropic token counting (forwarded) |
+| `POST` | `/v1/messages/count_tokens` | Rough input-token estimate (local, no provider call) |
 
 ### Gateway management
 
