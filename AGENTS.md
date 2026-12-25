@@ -88,10 +88,11 @@ Fallback order (port `8790`):
 - Serving order is the blended `score`, with a rotation override
   (`StateStore.queue_rows`: `rotation_head` first, then `intentionally_rotated`,
   `COALESCE(score,-1) DESC`, smoothed success ratio, latency, position).
-  Capability is 70% of the score, so an untested high-capability model is
-  actually tried before a proven low-capability one; `position` only breaks
-  score ties. `/cooldown` sets `rotation_head` on its successor and flags the
-  demoted candidate so it is served last. Both success and failure outcomes refresh the stored score
+  Capability is 70% of the score and latency is penalized at 0.1 * latency_ms,
+  so an untested high-capability model is actually tried before a proven
+  low-capability one; `position` only breaks score ties. `/cooldown` sets
+  `rotation_head` on its successor and flags the demoted candidate so it is
+  served last. Both success and failure outcomes refresh the stored score
   (`_refresh_model_score`), otherwise a failing untested model would keep its
   optimistic score and be retried forever.
 - State persists on the `gateway-db` Docker volume at `/data/gateway-state.db`

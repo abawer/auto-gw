@@ -79,9 +79,9 @@ class StateStoreTests(unittest.TestCase):
 
     def test_select_candidates_orders_by_success_ratio_then_latency(self):
         configs = [
-            _opencode_config("m1"),
-            _opencode_config("m2"),
-            _opencode_config("m3"),
+            {**_opencode_config("m1"), "capabilityScore": 50.0},
+            {**_opencode_config("m2"), "capabilityScore": 50.0},
+            {**_opencode_config("m3"), "capabilityScore": 50.0},
         ]
         self.store.reconcile(configs)
         rows = self.store.select_candidates()
@@ -96,7 +96,9 @@ class StateStoreTests(unittest.TestCase):
         self.store.record_outcome(key2, "success", latency_ms=2.0)
         self.store.record_outcome(key2, "success", latency_ms=3.0)
         rows = self.store.select_candidates()
-        assert [r["name"] for r in rows] == ["m2", "m1", "m3"]
+        # Latency penalty now affects score: m3 (untested, cap=50) scores 65,
+        # m2 (avg 2ms latency) scores ~55.4, m1 (avg 200ms latency) scores ~35.6
+        assert [r["name"] for r in rows] == ["m3", "m2", "m1"]
 
     def test_stats_snapshot_flattened_proxies_ranked_by_capability_score(self):
         configs = [
@@ -394,8 +396,8 @@ class FileBackedPersistenceTests(unittest.TestCase):
             }
             assert rows["high"]["attempts"] == 3
             assert rows["high"]["successes"] == 3
-            # 0.7*90 + 0.3*(3.5/8)*100 rounded to two decimals.
-            assert rows["high"]["score"] == 83.62
+            # With latency penalty (EMA 181ms): 0.7*90 + 0.3*0.6875*100 - 0.1*181 = 65.525
+            assert rows["high"]["score"] == 65.53
             # Both models stay selectable: ranking, not a cooldown, decides
             # which one a request tries first.
             assert [r["name"] for r in second.select_candidates()] == [
@@ -405,16 +407,17 @@ class FileBackedPersistenceTests(unittest.TestCase):
             # /stats persists the blended score, sorted desc.
             flat = second.stats_snapshot()["proxies"]
             assert [entry["model"] for entry in flat] == ["high", "low"]
-            assert flat[0]["score"] == 83.62
+            assert flat[0]["score"] == 65.53
             # Re-recording an outcome updates the persisted score: 4/4 hits
-            # gives 0.7*90 + 0.3*(4.5/9)*100 -> 84.67 (the prior still pulls).
+            # gives 0.7*90 + 0.3*0.7222*100 - 0.1*181 = 66.56
+            # (rel = (4 + 2.5) / (4 + 5) = 6.5 / 9 = 0.7222)
             second.record_outcome(key, "success")
             rows_after = {
                 r["name"]: r for r in second.active_rows(include_flagged=True)
             }
             assert rows_after["high"]["attempts"] == 4
             assert rows_after["high"]["successes"] == 4
-            assert rows_after["high"]["score"] == 84.67
+            assert rows_after["high"]["score"] == 66.57
             second.close()
 
     def test_reopen_without_capability_update_keeps_previous_score(self):

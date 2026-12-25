@@ -149,15 +149,16 @@ def _compute_model_score(
     capability_score: object,
     attempts: int,
     successes: int,
+    latency_ms: float | None = None,
 ) -> float:
     """Blend benchmark capability with observed reliability into a 0..100 score.
 
     Mirrors the example route score: 70% capability, 30% smoothed success
-    ratio (prior 0.5, weight 5). Unscored/legacy models get a neutral
-    capability of 50 so the score is never None. A model with a known
-    capability and no recorded attempts is scored optimistically (rel 1.0)
-    so the best untested model is tried before a lower-capability proven
-    one; the first outcome moves it to the normal smoothed estimate.
+    ratio (prior 0.5, weight 5), minus 0.1 * latency_ms. Unscored/legacy models
+    get a neutral capability of 50 so the score is never None. A model with a
+    known capability and no recorded attempts is scored optimistically (rel 1.0)
+    so the best untested model is tried before a lower-capability proven one;
+    the first outcome moves it to the normal smoothed estimate.
     """
     known_capability = isinstance(capability_score, (int, float)) and not isinstance(
         capability_score, bool
@@ -169,12 +170,16 @@ def _compute_model_score(
         rel = (successes + SUCCESS_PRIOR * SUCCESS_PRIOR_WEIGHT) / (
             attempts + SUCCESS_PRIOR_WEIGHT
         )
-    return round(0.70 * cap + 0.30 * rel * 100.0, 2)
+    base_score = 0.70 * cap + 0.30 * rel * 100.0
+    latency_penalty = 0.0
+    if latency_ms is not None and latency_ms > 0:
+        latency_penalty = 0.1 * latency_ms
+    return round(base_score - latency_penalty, 2)
 
 
 def _refresh_model_score(conn: sqlite3.Connection, key: str) -> float | None:
     row = conn.execute(
-        "SELECT capability_score, attempts, successes FROM models WHERE key = ?",
+        "SELECT capability_score, attempts, successes, latency_ema_ms FROM models WHERE key = ?",
         (key,),
     ).fetchone()
     if row is None:
@@ -183,6 +188,7 @@ def _refresh_model_score(conn: sqlite3.Connection, key: str) -> float | None:
         row["capability_score"],
         int(row["attempts"]),
         int(row["successes"]),
+        row["latency_ema_ms"] if row["latency_ema_ms"] is not None else None,
     )
     conn.execute("UPDATE models SET score = ? WHERE key = ?", (score, key))
     return score
@@ -341,6 +347,7 @@ def _snapshot_model(
             row["capability_score"],
             int(row["attempts"]),
             int(row["successes"]),
+            row["latency_ema_ms"] if row["latency_ema_ms"] is not None else None,
         ),
     }
 
