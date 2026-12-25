@@ -6,6 +6,14 @@ Clients use one model, `auto`; the server owns provider routing, credentials,
 and the free-model catalogs for the supported providers. The gateway is
 implemented in Python (stdlib only).
 
+## Quickstart
+
+1. **Deploy:** `./cli deploy` — starts gateway + Freebuff, copies your sign-ins,
+   creates secrets, prompts for API keys if needed.
+2. **Configure clients:** Point Pi/OpenCode/Claude Code at `http://<server-host>:8790/v1`.
+3. **Use:** Send requests to `auto`; the gateway rotates on failures and reports
+   which provider answered in `X-Fallback-Provider` and `./cli stats`.
+
 ## How it works
 
 The gateway advertises one model, `auto`, and tries provider families in
@@ -188,25 +196,9 @@ exists, or if the check cannot determine state, it warns and asks for
 confirmation before replacing it; answer `N` to abort. The CLI calls
 `src.deploy.main()` for the actual deploy flow.
 
-On first run, deploy creates missing protected configuration files from the
-checked-in examples. It prompts for optional OpenCode/Gemini/Z.AI API keys
-(press Enter to skip any); existing provider keys are kept on subsequent runs.
-Gemini keys are validated against Google when provided, and Z.AI keys against
-its `/models` endpoint; if a key is rejected, deploy prompts again. Freebuff is
-fully managed by deploy and never prompted for: deploy persists a random admin
-password in the protected `freebuff.env`, starts Freebuff, logs in as the
-configured admin, and creates (or reuses) a dedicated regular user for the
-gateway. Its API key is provisioned automatically and stored in `gateway.env`;
-a configured key that Freebuff rejects is replaced the same way. Neither
-password nor API key is printed. Deploy also creates the protected config
-directory (`~/.config/model-fallback-gateway`, mode `0700`) and copies in any
-missing example configs (`gateway.env`, `freebuff.env`, `blacklist.json`);
-existing configuration files are preserved and client configuration examples
-are not copied or modified.
-
-Deployment shape (bind mounts, sign-in seeding, pinning, Docker engine
-behaviour, `./cli next` semantics) is documented in
-[`docs/deployment-layout.md`](docs/deployment-layout.md).
+`deploy` creates missing config files, prompts for API keys, manages Freebuff,
+and sets up sign-ins. See [`docs/deployment-layout.md`](docs/deployment-layout.md) for details:
+engine host, bind mounts, token refresh, `./cli next` rotation, and purge.
 
 ## MCP tool bridge
 
@@ -219,16 +211,8 @@ A `tools/call` blocks on the loopback-only `POST /internal/bridge/call`; the
 gateway answers the client with `tool_calls` / `tool_use` and keeps the CLI
 process parked. The client's next request carries the tool results, which
 unblock the MCP call and let the CLI finish its turn. No prompt is re-sent:
-the CLI owns its history. The prompt itself is written to the CLI's stdin
-rather than passed as an argument, because Linux caps a single argv element
-at 128 KiB and a tool-using history exceeds that (`E2BIG`). Parked calls
-expire after 600 seconds, idle sessions after one hour, and the bridge keeps
-at most 32 sessions. OpenCode's built-in tools are denied via per-run
-permissions, free-pi (`pi`) runs with `--no-builtin-tools`, and Codex gets a
-corrective retry when it ignores the MCP tools (capped by
-`MCP_BRIDGE_MAX_RETRIES`). Tool-bearing requests on HTTP-API providers (OpenCode
-API mode, Kilo, Gemini, Freebuff) use the provider's native tool-calling path
-instead of the bridge.
+the CLI owns its history. See [`docs/mcp-tool-bridge.md`](docs/mcp-tool-bridge.md) for design details,
+failure modes, and configuration (MCP_BRIDGE_MAX_RETRIES, timeouts, session limits).
 
 ## Development
 
@@ -236,24 +220,8 @@ instead of the bridge.
 python3 -m pytest
 ```
 
-Development tooling (Ruff formatting/linting and the full test suite, pinned in
-`requirements-dev.txt`) is enforced by hooks — Ruff runs at commit time and the
-full test suite (`pytest`) runs at push time (~30s; docs-only changes skip
-pytest) — install them once per clone. Formatting/lint rules are configured in
-`pyproject.toml`; note that `ruff format` cannot add type hints, so missing
-annotations in `src/` are rejected by Ruff's `ANN` lint rules during
-`ruff check`/pre-commit (tests are exempt):
-
-```sh
-pip install -r requirements-dev.txt
-pre-commit install                       # once per clone; runs Ruff at commit time
-pre-commit install --hook-type pre-push # once per clone; runs pytest at push time
-ruff format src tests cli
-ruff check src tests cli
-```
-
-End-to-end tool coverage lives in `tests/exerciser.py`; see
-[`docs/tool-call-coverage.md`](docs/tool-call-coverage.md).
+Development tooling (Ruff, pre-commit hooks) is enforced; see [`pyproject.toml`](pyproject.toml).
+End-to-end tool coverage: `tests/exerciser.py` — see [`docs/tool-call-coverage.md`](docs/tool-call-coverage.md).
 
 ## License
 
@@ -272,3 +240,7 @@ This stack uses or builds from these upstream projects:
 - [free-pi-cli](https://github.com/dennisonbertram/free-pi-cli) — free-pi CLI
   and Pi coding-agent CLI used for the headless free-pi provider path (the
   gateway ships its own provider-registration extension).
+- [OpenCode CLI](https://github.com/opencode-ai/opencode) — official OpenCode CLI
+  for headless free-tier use (pinned in Dockerfile; self-update disabled).
+- [Codex CLI](https://github.com/codex-team/codex-cli) — official Codex CLI for
+  headless use (pinned; `check_for_update_on_startup = false` to prevent drift).
