@@ -153,23 +153,29 @@ score = .70*cap + .30*rel*100        first 2xx serves the request
               /stats sorted by score
 ```
 
+A model with a known capability and no recorded attempts uses rel 1.0
+(optimistic) in that blend; the first outcome switches it to the smoothed
+success ratio.
+
 Exemplar — `/candidate` and the top of `/stats` after a mix of outcomes:
 
 ```json
 // GET /candidate
-{"name": "kilo-upstage-solar-mini-4-5-free", "provider": "kilo", "model": "upstage/solar-mini-4-5-free"}
+{"name": "freebuff-Solar-Pro-4", "provider": "freebuff", "model": "Solar-Pro-4"}
 
 // GET /stats -> proxies[0..2] (flat, sorted by score desc)
-{"model": "upstage/solar-mini-4-5-free", "provider": "kilo", "score": 69.95, "capability_score": 66, "available": true, "requests": {"total": 5, "succeeded": 5, "failed": 0}}
-{"model": "Solar-Pro-4", "provider": "freebuff", "score": 66.8, "capability_score": 74, "available": true, "requests": {"total": 0, "succeeded": 0, "failed": 0}}
-{"model": "flint-v1.1-free", "provider": "opencode", "score": 66.1, "capability_score": 73, "available": false, "requests": {"total": 0, "succeeded": 0, "failed": 0}}
+{"model": "Solar-Pro-4", "provider": "freebuff", "score": 81.8, "capability_score": 74, "available": true, "requests": {"total": 0, "succeeded": 0, "failed": 0}}
+{"model": "flint-v1.1-free", "provider": "opencode", "score": 81.1, "capability_score": 73, "available": false, "requests": {"total": 0, "succeeded": 0, "failed": 0}}
+{"model": "upstage/solar-mini-4-5-free", "provider": "kilo", "score": 68.7, "capability_score": 66, "available": true, "requests": {"total": 5, "succeeded": 5, "failed": 0}}
 ```
 
 The top entry is the highest blended score among available models; cooling,
 intentional rotation, and provider-family cooldowns exclude a model from the
-front even if its raw score is high. A zero-attempt model sits at the 0.5
-success prior, so reliability can lift a lower-capability model above a
-higher-capability never-used one.
+front even if its raw score is high. A model with a known capability and no
+recorded attempts is scored optimistically (reliability 1.0), so the
+highest-capability untested model outranks a lower-capability proven one;
+its first outcome moves it to the smoothed estimate (1/1 -> 69.3 for
+Solar-Pro-4), and further successes raise it again.
 
 Edge — when the top-scored model is cooling, `/candidate` returns the next
 available model instead:

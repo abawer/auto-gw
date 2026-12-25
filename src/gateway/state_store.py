@@ -124,14 +124,21 @@ def _compute_model_score(
 
     Mirrors the example route score: 70% capability, 30% smoothed success
     ratio (prior 0.5, weight 5). Unscored/legacy models get a neutral
-    capability of 50 so the score is never None.
+    capability of 50 so the score is never None. A model with a known
+    capability and no recorded attempts is scored optimistically (rel 1.0)
+    so the best untested model is tried before a lower-capability proven
+    one; the first outcome moves it to the normal smoothed estimate.
     """
-    cap = (
-        float(capability_score) if isinstance(capability_score, (int, float)) else 50.0
+    known_capability = isinstance(capability_score, (int, float)) and not isinstance(
+        capability_score, bool
     )
-    rel = (successes + SUCCESS_PRIOR * SUCCESS_PRIOR_WEIGHT) / (
-        attempts + SUCCESS_PRIOR_WEIGHT
-    )
+    cap = float(capability_score) if known_capability else 50.0
+    if attempts <= 0 and known_capability:
+        rel = 1.0
+    else:
+        rel = (successes + SUCCESS_PRIOR * SUCCESS_PRIOR_WEIGHT) / (
+            attempts + SUCCESS_PRIOR_WEIGHT
+        )
     return round(0.70 * cap + 0.30 * rel * 100.0, 2)
 
 

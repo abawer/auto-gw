@@ -37,11 +37,19 @@ Models are sorted by blended `score` descending in both views.
   "totals": {"total": 8, "succeeded": 5, "failed": 3, "rotated": 0},
   "proxies": [
     {
+      "name": "Solar-Pro-4",
+      "provider": "freebuff",
+      "score": 81.8,
+      "capability_score": 74,
+      "available": true,
+      "requests": {"total": 0, "succeeded": 0, "failed": 0}
+    },
+    {
       "key": "3e6f2d10ea9541e4823b9bce237a1611d35",
       "name": "upstage/solar-mini-4-5-free",
       "model": "upstage/solar-mini-4-5-free",
       "provider": "kilo",
-      "score": 69.95,
+      "score": 68.7,
       "capability_score": 66,
       "available": true,
       "position": 16,
@@ -52,14 +60,6 @@ Models are sorted by blended `score` descending in both views.
       "last_success_at": "2026-12-25T08:07:19Z",
       "last_failure_at": null,
       "rotated": 0
-    },
-    {
-      "name": "Solar-Pro-4",
-      "provider": "freebuff",
-      "score": 66.8,
-      "capability_score": 74,
-      "available": true,
-      "requests": {"total": 0, "succeeded": 0, "failed": 0}
     }
   ],
   "providers": [
@@ -70,7 +70,7 @@ Models are sorted by blended `score` descending in both views.
       "intentionally_rotated": false,
       "requests": {"total": 5, "succeeded": 5, "failed": 0},
       "models": [
-        {"model": "upstage/solar-mini-4-5-free", "provider": "kilo", "score": 69.95, "available": true}
+        {"model": "upstage/solar-mini-4-5-free", "provider": "kilo", "score": 68.7, "available": true}
       ]
     }
   ]
@@ -158,21 +158,28 @@ score = round(0.70 * capability_score + 0.30 * rel * 100, 2)
 rel   = (successes + 0.5 * 5) / (attempts + 5)
 ```
 
-`score` is never null (unscored rows use a neutral capability of 50). It is
-recomputed on reconciliation and after every recorded outcome. Selection orders
-by `score` descending while excluding cooling/intentionally-rotated models, so
-the top-ranked *available* model is picked. `/stats` sorts both `proxies` and
-each provider's `models` by `score` descending.
+`score` is never null (unscored rows use a neutral capability of 50). A model
+with a known capability and no recorded attempts is scored optimistically
+(reliability 1.0), so the best untested model is tried before a
+lower-capability proven one; its first outcome moves it to the normal smoothed
+estimate. It is recomputed on reconciliation and after every recorded outcome.
+Selection orders by `score` descending while excluding
+cooling/intentionally-rotated models, so the top-ranked *available* model is
+picked. `/stats` sorts both `proxies` and each provider's `models` by `score`
+descending.
 
-Exemplar — two models, same capability, different observed reliability:
+Exemplar — a proven lower-capability model and an untested higher-capability
+model:
 
 | model | capability | attempts | successes | score | available |
 |-------|-----------|----------|-----------|-------|-----------|
-| upstage/solar-mini-4-5-free | 66 | 5 | 5 | 69.95 | true |
-| Solar-Pro-4 | 74 | 0 | 0 | 66.8 | true |
+| Solar-Pro-4 | 74 | 0 | 0 | 81.8 | true |
+| upstage/solar-mini-4-5-free | 66 | 5 | 5 | 68.7 | true |
 
-The served model wins on reliability even though the other has higher raw
-capability; a zero-attempt model sits at the 0.5 prior.
+The untested model is tried first: with no recorded attempts it is scored
+optimistically (reliability 1.0), so 0.7*74 + 30 = 81.8 beats the proven
+5/5 model's 0.7*66 + 0.3*0.75*100 = 68.7. Its first outcome moves it to the
+smoothed estimate (1/1 -> 69.3), and further successes raise it again.
 
 ### Discovery and state rebuild
 

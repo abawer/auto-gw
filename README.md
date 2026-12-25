@@ -42,8 +42,8 @@ reliability), provider, and counters. `/stats` returns the same data as a flat
 ```sh
 ./cli stats
 # ...
-#   score=69.95 provider=kilo upstage/solar-mini-4-5-free: ... total=5 succeeded=5 failed=0
-#   score=66.8 provider=freebuff Solar-Pro-4: ... total=0 succeeded=0 failed=0
+#   score=81.8 provider=freebuff Solar-Pro-4: ... total=0 succeeded=0 failed=0
+#   score=68.7 provider=kilo upstage/solar-mini-4-5-free: ... total=5 succeeded=5 failed=0
 ```
 
 Use `GET /candidate` for the current front provider/model, and

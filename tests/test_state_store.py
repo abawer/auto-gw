@@ -90,9 +90,27 @@ class StateStoreTests(unittest.TestCase):
         assert isinstance(flat, list)
         assert [entry["provider"] for entry in flat] == ["opencode", "opencode"]
         assert [entry["model"] for entry in flat] == ["high", "low"]
-        # Blended score: 70% capability + 30% smoothed success (prior 0.5).
-        assert [entry["score"] for entry in flat] == [78.0, 43.0]
+        # Unattempted models with known capability are scored optimistically:
+        # 0.7*90 + 30 and 0.7*40 + 30 (no 0.5 reliability prior).
+        assert [entry["score"] for entry in flat] == [93.0, 58.0]
         assert flat[0]["capability_score"] == 90.0
+
+    def test_zero_attempt_higher_capability_beats_lower_capability_proven(self):
+        configs = [
+            {**_opencode_config("proven"), "capabilityScore": 66.0},
+            {**_opencode_config("untested"), "capabilityScore": 74.0},
+        ]
+        self.store.reconcile(configs)
+        proven_key = self.store.key_for("opencode", "proven")
+        for _ in range(5):
+            self.store.record_outcome(proven_key, "success")
+        flat = self.store.stats_snapshot()["proxies"]
+        # The untested higher-capability model is tried first: its optimistic
+        # score (0.7*74 + 30) beats the proven model's smoothed score
+        # (0.7*66 + 0.3*0.75*100) even though the proven one has a perfect record.
+        assert [entry["model"] for entry in flat] == ["untested", "proven"]
+        assert flat[0]["score"] == round(0.70 * 74 + 30.0, 2)
+        assert flat[1]["score"] == round(0.70 * 66 + 0.30 * 0.75 * 100, 2)
 
     def test_select_candidates_prefers_higher_capability_score_when_tied(self):
         configs = [
@@ -281,6 +299,12 @@ class FileBackedPersistenceTests(unittest.TestCase):
             first.close()
 
             second = StateStore(path)
+            # Give the row some history so the refresh recomputes the blended
+            # score from both capability and outcomes, not just the new cap.
+            high_key = second.key_for("opencode", "high")
+            assert high_key is not None
+            for _ in range(3):
+                second.record_outcome(high_key, "success")
             # A full ranked re-listing must update both rows; the sibling
             # keeps its stored score instead of being reset.
             second.refresh_capability_scores(
@@ -293,7 +317,10 @@ class FileBackedPersistenceTests(unittest.TestCase):
             rows = {r["name"]: r for r in second.active_rows(include_flagged=True)}
             assert rows["high"]["capability_score"] == 95.0
             assert rows["low"]["capability_score"] == 40.0
-            assert rows["high"]["score"] == round(0.7 * 95 + 0.3 * (4.5 / 9) * 100, 2)
+            # high is 3/3 with the new cap: 0.7*95 + 0.3*((3 + 2.5)/8)*100.
+            assert rows["high"]["score"] == round(0.7 * 95 + 0.3 * (5.5 / 8) * 100, 2)
+            # low has no attempts, so its optimistic estimate applies.
+            assert rows["low"]["score"] == round(0.7 * 40 + 30.0, 2)
             second.close()
 
     def store_like_reconcile(self, store: StateStore) -> None:
