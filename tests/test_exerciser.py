@@ -12,6 +12,7 @@ from unittest import mock
 import pytest
 
 from src.gateway.fallback_server import FallbackServer
+from src.gateway.state_store import StateStore
 from tests.exerciser import (
     FAIL,
     FILE_NAME,
@@ -150,6 +151,7 @@ def _stack(responder):
         target=lambda: upstream.serve_forever(poll_interval=0.05), daemon=True
     ).start()
     base = f"http://127.0.0.1:{upstream.server_port}/v1"
+    store = StateStore()
     gateway = FallbackServer(
         ("127.0.0.1", 0),
         [
@@ -157,6 +159,7 @@ def _stack(responder):
             {"name": "stub-b", "baseUrl": base, "model": "stub-model-b"},
         ],
         ["auto"],
+        store=store,
     )
     threading.Thread(
         target=lambda: gateway.serve_forever(poll_interval=0.05), daemon=True
@@ -287,6 +290,21 @@ class CoverageSelfCheckTests(unittest.TestCase):
                     assert sandbox.content() == FINAL_TEXT
                 finally:
                     shutil.rmtree(sandbox.root, ignore_errors=True)
+        finally:
+            gateway.shutdown()
+            gateway.server_close()
+            upstream.shutdown()
+            upstream.server_close()
+
+    def test_read_front_candidate_does_not_rotate(self):
+        upstream, gateway, url = _stack(_local_stub())
+        try:
+            client = HttpClient(url, 20)
+            candidate_a = client.get("/candidate")
+            candidate_b = client.get("/candidate")
+            assert candidate_a.get("model") == "stub-model-a"
+            assert candidate_b.get("model") == "stub-model-a"
+            assert candidate_a == candidate_b
         finally:
             gateway.shutdown()
             gateway.server_close()
