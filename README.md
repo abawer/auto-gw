@@ -218,9 +218,14 @@ failure modes, and configuration (MCP_BRIDGE_MAX_RETRIES, timeouts, session limi
 
 ```sh
 python3 -m pytest
+pip install -r requirements-dev.txt
+pre-commit install                       # once per clone; runs Ruff at commit time
+pre-commit install --hook-type pre-push # once per clone; runs pytest at push time
+ruff format src tests cli
+ruff check src tests cli
 ```
 
-Development tooling (Ruff, pre-commit hooks) is enforced; see [`pyproject.toml`](pyproject.toml).
+See [`docs/development.md`](docs/development.md) for tooling details, testing, and code style.
 End-to-end tool coverage: `tests/exerciser.py` — see [`docs/tool-call-coverage.md`](docs/tool-call-coverage.md).
 
 ## License
