@@ -339,7 +339,7 @@ def _stats_rows(proxies: Mapping[str, object] | list[object]) -> list[tuple[str,
         requests = raw_requests if isinstance(raw_requests, dict) else {}
         rows.append(
             (
-                str(model.get("model") or model.get("name") or ""),
+                str(model.get("name") or model.get("model") or ""),
                 provider or str(model.get("provider") or ""),
                 _stats_score_text(model.get("score")),
                 _stats_count_text(requests.get("total")),

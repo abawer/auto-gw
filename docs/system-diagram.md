@@ -59,7 +59,8 @@ flowchart LR
 ## Reading the diagram
 
 - Clients see a single model (`auto`) and a single endpoint; they never learn
-  which provider answered except through `X-Fallback-Provider` and `GET /stats`.
+  which provider and model answered except through the `X-Fallback-Provider`
+  / `X-Fallback-Model` response headers and `GET /stats`.
 - The provider chain is ordered: OpenCode (API or headless CLI), Codex CLI,
   free-pi, Kilo, Z.AI, Gemini, Freebuff. See
   [`request-flow.md`](request-flow.md) for the discovery rules per family.

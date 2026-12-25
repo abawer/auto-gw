@@ -12,7 +12,8 @@ implemented in Python (stdlib only).
    creates secrets, prompts for API keys if needed.
 2. **Configure clients:** Point Pi/OpenCode/Claude Code at `http://<server-host>:8790/v1`.
 3. **Use:** Send requests to `auto`; the gateway rotates on failures and reports
-   which provider answered in `X-Fallback-Provider` and `./cli stats`.
+   which provider and model answered in `X-Fallback-Provider` /
+   `X-Fallback-Model` and `./cli stats`.
 
 ## How it works
 
@@ -50,7 +51,8 @@ the same data as a flat `proxies` list (with a `provider` field) sorted by
 ```
 
 Use `GET /candidate` for the current front provider/model, and
-`X-Fallback-Provider` on a response to see which provider served it.
+`X-Fallback-Provider` / `X-Fallback-Model` on a response to see which
+provider and model served it.
 
 ## Client configuration
 

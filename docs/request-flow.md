@@ -198,8 +198,9 @@ available model instead:
 OpenAI-compatible clients show the requested `fallback/auto` (or `auto`). The
 gateway reports the resolved provider and upstream model in a few places:
 
-- The response header `X-Fallback-Provider` (for example
-  `kilo-stealth-tinsel-alpha`) and the upstream `model` field in the response
+- The response headers `X-Fallback-Provider` (for example
+  `kilo-stealth-tinsel-alpha`) and `X-Fallback-Model` (for example
+  `stealth/tinsel-alpha`), plus the upstream `model` field in the response
   body.
 - One log line per served request:
 
@@ -216,7 +217,10 @@ gateway reports the resolved provider and upstream model in a few places:
   successful requests only), `rotated` counters, the blended `score` (see
   [Model scoring and selection](#model-scoring-and-selection)), and the
   queue ordering. `proxies` is a flat list with a `provider` field; `providers`
-  groups the same models per provider. Stats are backed by the SQLite file on
+  groups the same models per provider. The current (front) model's `name` is
+  wrapped in asterisks (for example `"name": "**Solar-Pro-4**"`) in both
+  views; `./cli stats` prints the wrapped `name`.
+  Stats are backed by the SQLite file on
   the `gateway-db` volume (see [Gateway state and discovery](#gateway-state-and-discovery))
   and survive restarts/redeploys.
 - `GET /candidate` returns the model a request would try now — the

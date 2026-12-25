@@ -815,15 +815,27 @@ class StateStore:
 
         Includes inactive/cooling/zero-count rows and models left without a
         provider after a catalog change (shown under an ``unassigned`` group).
+        The current (front) model's ``name`` is wrapped in asterisks so the
+        entry can be spotted in the output.
         """
         providers, models, membership = self._rows_for_snapshot()
-        return _build_snapshot(
+        snapshot = _build_snapshot(
             providers,
             models,
             membership,
             self._epoch(),
             self._started_at,
         )
+        current_key = self._current_model_key()
+        if current_key is not None:
+            _mark_current_model(snapshot, current_key)
+        return snapshot
+
+    def _current_model_key(self) -> str | None:
+        rows = self.select_candidates(limit=1)
+        if not rows:
+            return None
+        return str(rows[0]["key"])
 
     def record_outcome(
         self,
@@ -1179,6 +1191,21 @@ def init_store(db_path: str | None = None) -> StateStore:
     global _STORE
     _STORE = StateStore(db_path or DEFAULT_STATE_DB_PATH)
     return _STORE
+
+
+def _mark_current_model(snapshot: dict[str, object], key: str) -> None:
+    """Wrap the current (front) model's ``name`` in asterisks.
+
+    The entry appears in both the flat ``proxies`` view and the grouped
+    ``providers`` view, so every copy is marked.
+    """
+    for entry in snapshot["proxies"]:
+        if str(entry["key"]) == key:
+            entry["name"] = f"**{entry['name']}**"
+    for provider in snapshot["providers"]:
+        for entry in provider["models"]:
+            if str(entry["key"]) == key:
+                entry["name"] = f"**{entry['name']}**"
 
 
 def _build_snapshot(

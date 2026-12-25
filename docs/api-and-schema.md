@@ -29,6 +29,9 @@ Status: **implemented**. Endpoints live in `src/gateway/gateway_handler.py` and
 `proxies` is a flat list of full model entries (each carrying `provider` and
 the blended `score`) sorted by `score` descending; `providers` groups the same
 entries per provider, and each provider's `models` list is score-sorted too.
+The current (front) model's `name` is wrapped in asterisks (for example
+`"name": "**Solar-Pro-4**"`) in both the flat list and the grouped view.
+`./cli stats` prints that wrapped `name` as the MODEL column value.
 The example shows one model; a real snapshot includes every discovered model.
 
 ```json

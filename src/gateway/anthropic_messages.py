@@ -100,12 +100,25 @@ def _relay(
             status,
             upstream_error_message(body),
             captured.header("retry-after") or None,
+            headers=_captured_fallback_headers(captured),
         )
         return
     if "text/event-stream" in captured.header("content-type").lower():
         _relay_stream(handler, captured, body, payload, model)
         return
     _relay_json(handler, captured, body, payload, model)
+
+
+def _captured_fallback_headers(captured: _CaptureHandler) -> dict[str, str]:
+    """Copy the fallback provider/model headers the chain sent."""
+    headers: dict[str, str] = {}
+    provider = captured.header("x-fallback-provider")
+    if provider:
+        headers["X-Fallback-Provider"] = provider
+    model = captured.header("x-fallback-model")
+    if model:
+        headers["X-Fallback-Model"] = model
+    return headers
 
 
 def _relay_stream(
@@ -115,16 +128,20 @@ def _relay_stream(
     payload: dict[str, object],
     model: str,
 ) -> None:
+    headers = _captured_fallback_headers(captured)
     if payload.get("stream"):
-        provider = captured.header("x-fallback-provider") or None
-        write_events(events_from_stream(body, model), handler, provider)
+        write_events(
+            events_from_stream(body, model),
+            handler,
+            headers.get("X-Fallback-Provider"),
+            headers.get("X-Fallback-Model"),
+        )
         return
-    provider = captured.header("x-fallback-provider") or None
     send_json(
         handler,
         200,
         message_from_stream(body, model),
-        headers={"X-Fallback-Provider": provider} if provider else None,
+        headers=headers or None,
     )
 
 
@@ -135,6 +152,7 @@ def _relay_json(
     payload: dict[str, object],
     model: str,
 ) -> None:
+    headers = _captured_fallback_headers(captured)
     try:
         response = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -145,15 +163,18 @@ def _relay_json(
         return
     message = message_from_response(response, model)
     if payload.get("stream"):
-        provider = captured.header("x-fallback-provider") or None
-        write_events(events_from_message(message), handler, provider)
+        write_events(
+            events_from_message(message),
+            handler,
+            headers.get("X-Fallback-Provider"),
+            headers.get("X-Fallback-Model"),
+        )
         return
-    provider = captured.header("x-fallback-provider") or None
     send_json(
         handler,
         200,
         message,
-        headers={"X-Fallback-Provider": provider} if provider else None,
+        headers=headers or None,
     )
 
 

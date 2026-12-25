@@ -233,6 +233,38 @@ class CliTests(unittest.TestCase):
         assert "-" in separator
         assert set(separator) <= {"-", " "}
 
+    def test_stats_prints_wrapped_current_model_name(self):
+        payload = {
+            "started_at": "2026-01-01T00:00:00Z",
+            "last_used_at": "2026-01-01T00:03:00Z",
+            "totals": {"total": 1, "succeeded": 1, "failed": 0},
+            "proxies": [
+                {
+                    "key": "k1",
+                    "name": "**model-b**",
+                    "model": "model-b",
+                    "provider": "opencode",
+                    "score": 52.5,
+                    "last_used_at": "2026-01-01T00:03:00Z",
+                    "requests": {"total": 1, "succeeded": 1, "failed": 0},
+                },
+            ],
+        }
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps(payload).encode()
+        with (
+            captured() as stdout,
+            mock.patch("src.ops.management._http_status", return_value=(200, None)),
+            mock.patch("src.ops.management.urlopen", return_value=response),
+        ):
+            rc = management.main(["stats"])
+
+        out = stdout.getvalue()
+        assert rc == 0, out
+        # The table shows the asterisk-wrapped name, not the raw model id.
+        assert "**model-b**" in out
+        assert "**model-b**  opencode" in out
+
     def test_stats_prints_sorted_proxy_models(self):
         payload = {
             "started_at": "2026-01-01T00:00:00Z",

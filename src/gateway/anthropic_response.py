@@ -137,7 +137,11 @@ def events_from_message(
 
 
 def send_error(
-    handler: object, status: int, message: str, retry_after: str | None = None
+    handler: object,
+    status: int,
+    message: str,
+    retry_after: str | None = None,
+    headers: Mapping[str, str] | None = None,
 ) -> None:
     """Write an Anthropic-shaped error response."""
     payload = {
@@ -151,6 +155,9 @@ def send_error(
     handler.send_header("Content-Length", str(len(encoded)))
     if retry_after:
         handler.send_header("Retry-After", retry_after)
+    if headers:
+        for name, value in headers.items():
+            handler.send_header(name, value)
     handler.end_headers()
     handler.wfile.write(encoded)
 
@@ -182,6 +189,7 @@ def write_events(
     events: list[tuple[str, dict[str, object]]],
     handler: object,
     provider: str | None = None,
+    model: str | None = None,
 ) -> None:
     """Stream translated events to the client as Anthropic SSE."""
     handler.send_response(200)
@@ -189,6 +197,8 @@ def write_events(
     handler.send_header("Cache-Control", "no-cache")
     if provider:
         handler.send_header("X-Fallback-Provider", provider)
+    if model is not None:
+        handler.send_header("X-Fallback-Model", model)
     handler.send_header("Connection", "close")
     handler.send_header("Transfer-Encoding", "chunked")
     handler.end_headers()

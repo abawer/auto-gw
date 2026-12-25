@@ -182,6 +182,7 @@ class _ForwardContext:
             self._note_retry(
                 {
                     "provider": result["provider"],
+                    "model": result.get("model"),
                     "status": 502,
                     "headers": {},
                     "body": b"",
@@ -238,7 +239,7 @@ class _ForwardContext:
         self, adapter: object, attempt_deadline: float
     ) -> dict[str, object] | None:
         try:
-            return adapter.execute(
+            result = adapter.execute(
                 self.payload,
                 self.handler.headers,
                 attempt_deadline,
@@ -248,6 +249,11 @@ class _ForwardContext:
         except Exception as error:
             self._unexpected_failure(adapter, error)
             return None
+        if isinstance(result, dict) and "model" not in result:
+            # The adapter knows the candidate model even when its result
+            # dict does not carry one.
+            result["model"] = adapter.model
+        return result
 
     def _unexpected_failure(self, adapter: object, error: Exception) -> None:
         print(
@@ -260,6 +266,7 @@ class _ForwardContext:
         result = {
             "kind": "retry",
             "provider": adapter.name,
+            "model": adapter.model,
             "status": 502,
             "headers": {"Content-Type": "application/json; charset=utf-8"},
             "body": b'{"error":{"message":"Fallback upstream request failed"}}',
@@ -324,6 +331,7 @@ class _ForwardContext:
                         "status": result["status"],
                         "headers": {"Content-Type": "application/json; charset=utf-8"},
                         "provider": result["provider"],
+                        "model": result.get("model"),
                         "body": reassembled,
                         "session_key": result.get("session_key"),
                         "store_signatures": result.get("store_signatures"),
@@ -339,6 +347,7 @@ class _ForwardContext:
                     "status": result["status"],
                     "headers": result["headers"],
                     "provider": result["provider"],
+                    "model": result.get("model"),
                     "body": body,
                     "session_key": result.get("session_key"),
                     "store_signatures": result.get("store_signatures"),
@@ -360,7 +369,12 @@ class _ForwardContext:
             )
         body = self._repair_tool_arguments(body, result["provider"], streaming)
         self.handler.send_response(result["status"])
-        self._send_headers(result["headers"], result["provider"], buffered=len(body))
+        self._send_headers(
+            result["headers"],
+            result["provider"],
+            result.get("model"),
+            buffered=len(body),
+        )
         self.handler.end_headers()
         self.handler.wfile.write(body)
 
@@ -382,11 +396,17 @@ class _ForwardContext:
         return repaired
 
     def _send_headers(
-        self, headers: Mapping[str, object], provider: str, buffered: int | None = None
+        self,
+        headers: Mapping[str, object],
+        provider: str,
+        model: str | None = None,
+        buffered: int | None = None,
     ) -> None:
         for header, value in headers.items():
             self.handler.send_header(header, value)
         self.handler.send_header("X-Fallback-Provider", provider)
+        if model is not None:
+            self.handler.send_header("X-Fallback-Model", str(model))
         if buffered is not None:
             self.handler.send_header("Content-Length", str(buffered))
 
@@ -409,6 +429,7 @@ class _ForwardContext:
                 "status": result["status"],
                 "headers": result["headers"],
                 "provider": result["provider"],
+                "model": result.get("model"),
                 "body": body,
             },
             streaming=True,
@@ -424,7 +445,9 @@ class _ForwardContext:
         try:
             if self._should_buffer_for_tool_repair(result):
                 return self._relay_repaired_stream(result, upstream, capture)
-            self._start_stream(status, result["headers"], result["provider"])
+            self._start_stream(
+                status, result["headers"], result["provider"], result.get("model")
+            )
             response_started = True
             if status not in (204, 304):
                 self._pump_stream(upstream, capture, result)
@@ -441,10 +464,14 @@ class _ForwardContext:
         return completed
 
     def _start_stream(
-        self, status: int, headers: Mapping[str, object], provider: str
+        self,
+        status: int,
+        headers: Mapping[str, object],
+        provider: str,
+        model: str | None = None,
     ) -> None:
         self.handler.send_response(status)
-        self._send_headers(headers, provider)
+        self._send_headers(headers, provider, model)
         self.handler.send_header("Connection", "close")
         if status not in (204, 304):
             self.handler.send_header("Transfer-Encoding", "chunked")
@@ -724,6 +751,8 @@ def _send_last_retryable(handler: object, result: dict[str, object]) -> None:
     for header, value in result["headers"].items():
         handler.send_header(header, value)
     handler.send_header("X-Fallback-Provider", result["provider"])
+    if result.get("model") is not None:
+        handler.send_header("X-Fallback-Model", str(result["model"]))
     handler.send_header("Content-Length", str(len(result["body"])))
     handler.end_headers()
     handler.wfile.write(result["body"])

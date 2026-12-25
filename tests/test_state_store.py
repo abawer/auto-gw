@@ -229,6 +229,22 @@ class StateStoreTests(unittest.TestCase):
         filtered = self.store.queue_rows(include_cooling=False)
         assert [row["name"] for row in filtered] == ["cold"]
 
+    def test_stats_snapshot_marks_current_model_name_with_asterisks(self):
+        self.store.reconcile([_opencode_config("m1"), _opencode_config("m2")])
+        snap = self.store.stats_snapshot()
+        current = self.store.select_candidates(limit=1)[0]
+        key = str(current["key"])
+        rows = {str(r["key"]): r for r in self.store.active_rows()}
+        expected = f"**{rows[key]['name']}**"
+        flat = [e for e in snap["proxies"] if str(e["key"]) == key]
+        assert len(flat) == 1
+        assert flat[0]["name"] == expected
+        grouped = [
+            e for p in snap["providers"] for e in p["models"] if str(e["key"]) == key
+        ]
+        assert len(grouped) == 1
+        assert grouped[0]["name"] == expected
+
     def test_stats_snapshot_shows_all_rows_including_unassigned(self):
         self.store.reconcile([_opencode_config("m1")])
         snap = self.store.stats_snapshot()

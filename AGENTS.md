@@ -152,9 +152,9 @@ Fallback order (port `8790`):
   Freebuff) use native upstream tool calling instead.
 - Thought signatures flush on new session or mid-session provider fallback,
   with Google's `skip_thought_signature_validator` marker as last resort.
-- The resolved provider is observable: `X-Fallback-Provider` header,
-  upstream `model` in the response body, `[gateway] served by …` log line,
-  and `GET /stats`.
+- The resolved provider and model are observable: `X-Fallback-Provider` and
+  `X-Fallback-Model` response headers, upstream `model` in the response
+  body, `[gateway] served by …` log line, and `GET /stats`.
 - The Anthropic surface (`/v1/messages`) is a translation layer over the same
   chain, not a second path. It must keep going through `forward()` so routing,
   rotation, cooldowns, stats, and the signature cache stay shared. Invariants:
