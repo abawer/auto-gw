@@ -21,61 +21,85 @@ Status: **implemented**. Endpoints live in `src/gateway/gateway_handler.py` and
 | `GET` | `/healthz` | Health check | `200 ok` |
 | `GET` | `/stats` | Usage stats and queue | JSON snapshot |
 | `GET` | `/candidate` | Current front provider/model | `{"name","provider","model"}` or `404` |
-| `POST` | `/cooldown` | Rotate away from current candidate | JSON with `cooled_down`/`successor` |
+| `POST` | `/cooldown` | Rotate away from current candidate | JSON with `cooled_down`/`next` |
 | `POST` | `/internal/bridge/call` | MCP tool bridge (loopback only) | JSON with `tool_calls`/`error` |
 
 #### `/stats` response
 
-`proxies` is a flat list (one entry per model, with `provider` and `score`);
-`providers` keeps the same models grouped per provider for compatibility.
-Models are sorted by blended `score` descending in both views.
+`proxies` is a flat list of full model entries (each carrying `provider` and
+the blended `score`) sorted by `score` descending; `providers` groups the same
+entries per provider, and each provider's `models` list is score-sorted too.
+The example shows one model; a real snapshot includes every discovered model.
 
 ```json
 {
   "started_at": "2026-12-25T08:06:39Z",
-  "last_used_at": "2026-12-25T08:07:19Z",
-  "totals": {"total": 8, "succeeded": 5, "failed": 3, "rotated": 0},
+  "last_used_at": null,
+  "totals": {"total": 0, "succeeded": 0, "failed": 0, "rotated": 0},
   "proxies": [
     {
+      "key": "ea9222762cf849a394b966afb91fd6dc",
       "name": "Solar-Pro-4",
-      "provider": "freebuff",
-      "score": 81.8,
-      "capability_score": 74,
+      "label": "freebuff-solar-pro-4",
+      "model": "Solar-Pro-4",
+      "active": true,
+      "position": 26,
+      "cooldown_until": 0.0,
+      "cooldown_remaining_ms": null,
+      "intentionally_rotated": false,
       "available": true,
-      "requests": {"total": 0, "succeeded": 0, "failed": 0}
-    },
-    {
-      "key": "3e6f2d10ea9541e4823b9bce237a1611d35",
-      "name": "upstage/solar-mini-4-5-free",
-      "model": "upstage/solar-mini-4-5-free",
-      "provider": "kilo",
-      "score": 68.7,
-      "capability_score": 66,
-      "available": true,
-      "position": 16,
-      "requests": {"total": 5, "succeeded": 5, "failed": 0},
-      "latency_ema_ms": 1234.5,
-      "latency_samples": 5,
-      "last_used_at": "2026-12-25T08:07:19Z",
-      "last_success_at": "2026-12-25T08:07:19Z",
+      "last_used_at": null,
+      "last_success_at": null,
       "last_failure_at": null,
-      "rotated": 0
+      "requests": {"total": 0, "succeeded": 0, "failed": 0},
+      "rotated": 0,
+      "latency_ema_ms": null,
+      "latency_samples": 0,
+      "capability_score": 74.0,
+      "score": 81.8,
+      "provider": "freebuff"
     }
   ],
   "providers": [
     {
-      "key": "kilo",
+      "key": "freebuff",
       "active": true,
-      "cooldown_until": 0,
+      "cooldown_until": 0.0,
+      "cooldown_remaining_ms": null,
       "intentionally_rotated": false,
-      "requests": {"total": 5, "succeeded": 5, "failed": 0},
+      "last_discovery_at": "2026-12-25T10:19:13Z",
+      "last_discovery_error": null,
+      "requests": {"total": 0, "succeeded": 0, "failed": 0, "rotated": 0},
       "models": [
-        {"model": "upstage/solar-mini-4-5-free", "provider": "kilo", "score": 68.7, "available": true}
+        {
+          "key": "ea9222762cf849a394b966afb91fd6dc",
+          "name": "Solar-Pro-4",
+          "label": "freebuff-solar-pro-4",
+          "model": "Solar-Pro-4",
+          "active": true,
+          "position": 26,
+          "cooldown_until": 0.0,
+          "cooldown_remaining_ms": null,
+          "intentionally_rotated": false,
+          "available": true,
+          "last_used_at": null,
+          "last_success_at": null,
+          "last_failure_at": null,
+          "requests": {"total": 0, "succeeded": 0, "failed": 0},
+          "rotated": 0,
+          "latency_ema_ms": null,
+          "latency_samples": 0,
+          "capability_score": 74.0,
+          "score": 81.8
+        }
       ]
     }
   ]
 }
 ```
+
+`./cli stats` renders the same flat `proxies` list as a table (model, provider,
+score, request counters, rotation count, last used).
 
 #### `/cooldown` request/response
 
@@ -86,7 +110,7 @@ Models are sorted by blended `score` descending in both views.
 // Response (200)
 {
   "cooled_down": {"name": "kilo-stealth", "model": "tinsel-alpha", "scope": "model"},
-  "successor": {"name": "codex", "model": "codex-code"}
+  "next": {"name": "codex", "model": "codex-code"}
 }
 ```
 
@@ -202,17 +226,17 @@ smoothed estimate (1/1 -> 69.3), and further successes raise it again.
   - Demotes current candidate to back of queue, sets `intentionally_rotated=1`
   - Promotes next candidate to front
   - Clears `intentionally_rotated` when another candidate succeeds
-  - Returns `cooled_down` (what was rotated) and `successor` (what's now front)
+  - Returns `cooled_down` (what was rotated) and `next` (what's now front)
 
 ### Stats
 
 - `score`: blended ranking score (see [Model scoring and ranking](#model-scoring-and-ranking));
   `capability_score` is the benchmark/spec component only
-- `attempts`, `successes`, `failures`: incremented on every request
+- `attempts`/`successes`/`failures` (exposed as `requests.total`/`succeeded`/`failed`): incremented on every request
 - `latency_ema_ms`: exponential moving average of successful response times
 - `last_used_at`/`last_success_at`/`last_failure_at`: ISO timestamps
 - `rotated`: count of times this model was rotated away by `/cooldown`
-- Unassigned models (lost provider mapping) appear under `"unassigned": []` in `/stats`
+- Unassigned models (lost provider mapping) appear as a `providers` entry with key `unassigned` and `active: false`
 
 ### Internal routes
 

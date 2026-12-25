@@ -212,8 +212,26 @@ class CliTests(unittest.TestCase):
 
         out = stdout.getvalue()
         assert rc == 0, out
-        assert "score=1 provider=opencode big-pickle" in out
-        assert "score=2 provider=kilo stealth/tinsel-alpha" in out
+        assert "MODEL" in out
+        assert "PROVIDER" in out
+        assert "LAST USED" in out
+        assert "stealth/tinsel-alpha" in out
+        assert "big-pickle" in out
+        assert "2.00" in out
+        assert "1.00" in out
+        assert "score=1 provider=opencode big-pickle" not in out
+        assert "score=2 provider=kilo stealth/tinsel-alpha" not in out
+        # Rows keep the payload's score-descending order.
+        assert out.index("stealth/tinsel-alpha") < out.index("big-pickle")
+        # The line under the header is a dash separator.
+        lines = out.splitlines()
+        header_index = next(
+            i for i, line in enumerate(lines) if line.startswith("MODEL")
+        )
+        separator = lines[header_index + 1]
+        assert separator
+        assert "-" in separator
+        assert set(separator) <= {"-", " "}
 
     def test_stats_prints_sorted_proxy_models(self):
         payload = {
@@ -248,10 +266,16 @@ class CliTests(unittest.TestCase):
 
         out = stdout.getvalue()
         assert rc == 0, out
-        assert "[opencode]" in out
+        assert "MODEL" in out
+        assert "PROVIDER" in out
         assert "big-pickle" in out
-        assert "rotated=0" in out
-        assert out.index("[opencode]") < out.index("[kilo]")
+        assert "stealth/tinsel-alpha" in out
+        assert "opencode" in out
+        assert "kilo" in out
+        # The grouped payload is flattened into one table; with no scores the
+        # input order is preserved.
+        assert out.index("big-pickle") < out.index("stealth/tinsel-alpha")
+        assert "rotated=0" not in out
 
     def test_next_cools_down_current_and_shows_next_model(self):
         payload = {

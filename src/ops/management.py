@@ -295,41 +295,94 @@ def _fetch_stats_payload(url: str) -> dict[str, object] | None:
         return None
 
 
-def _print_stats_proxies(proxies: Mapping[str, object] | list[object]) -> None:
-    if not proxies:
-        print("proxies: (none)")
-        return
-    if isinstance(proxies, list):
-        for model in proxies:
-            if not isinstance(model, dict):
+_STATS_TABLE_HEADERS = (
+    "MODEL",
+    "PROVIDER",
+    "SCORE",
+    "TOTAL",
+    "OK",
+    "FAILED",
+    "ROTATED",
+    "LAST USED",
+)
+_STATS_TABLE_NUMERIC_COLUMNS = frozenset({2, 3, 4, 5, 6})
+
+
+def _stats_score_text(value: object) -> str:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "-" if value is None else str(value)
+    return f"{float(value):.2f}"
+
+
+def _stats_count_text(value: object) -> str:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return "0"
+    return str(value)
+
+
+def _stats_rows(proxies: Mapping[str, object] | list[object]) -> list[tuple[str, ...]]:
+    entries: list[tuple[str, dict[str, object]]] = []
+    if isinstance(proxies, dict):
+        for provider, models in proxies.items():
+            if not isinstance(models, list):
                 continue
-            req = model.get("requests") or {}
-            print(
-                f"  score={model.get('score')} provider={model.get('provider')} "
-                f"{model.get('model')}: "
-                f"last_used_at={model.get('last_used_at')} "
-                f"total={req.get('total', 0)} "
-                f"succeeded={req.get('succeeded', 0)} "
-                f"failed={req.get('failed', 0)} "
-                f"rotated={model.get('rotated', 0)}",
-            )
+            for model in models:
+                if isinstance(model, dict):
+                    entries.append((str(provider), model))
+    else:
+        for model in proxies:
+            if isinstance(model, dict):
+                entries.append(("", model))
+    rows = []
+    for provider, model in entries:
+        raw_requests = model.get("requests")
+        requests = raw_requests if isinstance(raw_requests, dict) else {}
+        rows.append(
+            (
+                str(model.get("model") or model.get("name") or ""),
+                provider or str(model.get("provider") or ""),
+                _stats_score_text(model.get("score")),
+                _stats_count_text(requests.get("total")),
+                _stats_count_text(requests.get("succeeded")),
+                _stats_count_text(requests.get("failed")),
+                _stats_count_text(model.get("rotated")),
+                str(model.get("last_used_at") or "-"),
+            ),
+        )
+    return rows
+
+
+def _render_stats_row(cells: list[str], widths: list[int]) -> str:
+    rendered = []
+    for index, cell in enumerate(cells):
+        if index in _STATS_TABLE_NUMERIC_COLUMNS:
+            rendered.append(cell.rjust(widths[index]))
+        else:
+            rendered.append(cell.ljust(widths[index]))
+    return "  ".join(rendered).rstrip()
+
+
+def _print_stats_table(rows: list[tuple[str, ...]]) -> None:
+    widths = [len(header) for header in _STATS_TABLE_HEADERS]
+    for row in rows:
+        for index, cell in enumerate(row):
+            widths[index] = max(widths[index], len(cell))
+    headers = list(_STATS_TABLE_HEADERS)
+    print(_render_stats_row(headers, widths))
+    print("  ".join("-" * width for width in widths))
+    for row in rows:
+        print(_render_stats_row(list(row), widths))
+
+
+def _print_stats_proxies(proxies: Mapping[str, object] | list[object]) -> None:
+    rows = _stats_rows(proxies)
+    if not rows:
+        if isinstance(proxies, dict) and proxies:
+            print("(no models)")
+        else:
+            print("proxies: (none)")
         return
-    for provider, models in proxies.items():
-        print(f"[{provider}]")
-        if not models:
-            print("  (no models)")
-            continue
-        for model in models:
-            req = model.get("requests") or {}
-            print(
-                "  - "
-                f"{model.get('model')}: "
-                f"last_used_at={model.get('last_used_at')} "
-                f"total={req.get('total', 0)} "
-                f"succeeded={req.get('succeeded', 0)} "
-                f"failed={req.get('failed', 0)} "
-                f"rotated={model.get('rotated', 0)}",
-            )
+    _print_stats_table(rows)
 
 
 def cmd_stats(_args: argparse.Namespace) -> int:
@@ -347,7 +400,10 @@ def cmd_stats(_args: argparse.Namespace) -> int:
         f"succeeded={totals.get('succeeded', 0)} "
         f"failed={totals.get('failed', 0)}",
     )
-    _print_stats_proxies(payload.get("proxies") or {})
+    proxies = payload.get("proxies") or {}
+    if proxies:
+        print()
+    _print_stats_proxies(proxies)
     return 0
 
 
