@@ -171,7 +171,7 @@ class FatalStderrTests(unittest.TestCase):
                 file=sys.stderr,
                 flush=True,
             )
-            time.sleep(5)
+            time.sleep(30)
             """
         )
         with tempfile.TemporaryDirectory(prefix="gw-fatal-") as directory:
