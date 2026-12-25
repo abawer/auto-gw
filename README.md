@@ -243,9 +243,10 @@ This stack uses or builds from these upstream projects:
 - [Kilo AI Gateway](https://kilo.ai/docs/gateway) — keyless free-model API used
   as an external fallback provider.
 - [free-pi-cli](https://github.com/dennisonbertram/free-pi-cli) — free-pi CLI
-  and Pi coding-agent CLI used for the headless free-pi provider path (the
-  gateway ships its own provider-registration extension).
+  and Pi coding-agent CLI used **internally** as a headless provider backend.
+  The gateway spawns `pi --print --mode json --no-session` with a custom provider
+  registration extension to serve free-pi models.
 - [OpenCode CLI](https://github.com/opencode-ai/opencode) — official OpenCode CLI
-  for headless free-tier use (pinned in Dockerfile; self-update disabled).
-- [Codex CLI](https://github.com/codex-team/codex-cli) — official Codex CLI for
-  headless use (pinned; `check_for_update_on_startup = false` to prevent drift).
+  used **internally** for headless free-tier use (pinned; self-update disabled).
+- [Codex CLI](https://github.com/codex-team/codex-cli) — official Codex CLI used
+  **internally** for headless use (pinned; `check_for_update_on_startup = false` to prevent drift).
