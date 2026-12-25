@@ -146,7 +146,9 @@ def _stack(responder):
     upstream = ThreadingHTTPServer(("127.0.0.1", 0), UpstreamHandler)
     upstream.responder = responder
     upstream.calls = []
-    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    threading.Thread(
+        target=lambda: upstream.serve_forever(poll_interval=0.05), daemon=True
+    ).start()
     base = f"http://127.0.0.1:{upstream.server_port}/v1"
     gateway = FallbackServer(
         ("127.0.0.1", 0),
@@ -156,7 +158,9 @@ def _stack(responder):
         ],
         ["auto"],
     )
-    threading.Thread(target=gateway.serve_forever, daemon=True).start()
+    threading.Thread(
+        target=lambda: gateway.serve_forever(poll_interval=0.05), daemon=True
+    ).start()
     return upstream, gateway, f"http://127.0.0.1:{gateway.server_port}"
 
 

@@ -50,7 +50,10 @@ class McpServerTests(unittest.TestCase):
     def setUp(self):
         self.gateway = ThreadingHTTPServer(("127.0.0.1", 0), GatewayStub)
         self.gateway.calls = []
-        thread = threading.Thread(target=self.gateway.serve_forever, daemon=True)
+        thread = threading.Thread(
+            target=lambda: self.gateway.serve_forever(poll_interval=0.05),
+            daemon=True,
+        )
         thread.start()
         self.addCleanup(self.gateway.server_close)
         self.addCleanup(self.gateway.shutdown)

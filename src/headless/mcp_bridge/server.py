@@ -18,7 +18,7 @@ from pathlib import Path
 
 PROTOCOL_VERSION = "2025-06-18"
 DEFAULT_ENDPOINT = "http://127.0.0.1:8790"
-DEFAULT_HTTP_TIMEOUT_SECONDS = "630"
+DEFAULT_HTTP_TIMEOUT_SECONDS = 630
 WRITE_LOCK = threading.Lock()
 
 
@@ -33,7 +33,7 @@ def _send(message: dict[str, object]) -> None:
         sys.stdout.flush()
 
 
-def _settings() -> dict[str, str]:
+def _settings() -> dict[str, object]:
     return {
         "endpoint": (os.environ.get("GW_BRIDGE_ENDPOINT") or DEFAULT_ENDPOINT).rstrip(
             "/"
@@ -64,7 +64,7 @@ def _error_result(text: str) -> dict[str, object]:
 
 
 def _call_gateway(
-    settings: dict[str, str], name: str, arguments: object
+    settings: dict[str, object], name: str, arguments: object
 ) -> dict[str, object]:
     body = json.dumps(
         {
@@ -108,7 +108,7 @@ def _initialize(params: object) -> dict[str, object]:
     }
 
 
-def _handle(message: dict[str, object], settings: dict[str, str]) -> None:
+def _handle(message: dict[str, object], settings: dict[str, object]) -> None:
     method = message.get("method")
     msg_id = message.get("id")
     params = message.get("params")

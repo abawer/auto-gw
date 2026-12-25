@@ -62,7 +62,9 @@ class GatewayTestCase(unittest.TestCase):
             thread.join(timeout=2)
 
     def start_server(self, server):
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(
+            target=lambda: server.serve_forever(poll_interval=0.05), daemon=True
+        )
         thread.start()
         self.servers.append(server)
         self.threads.append(thread)

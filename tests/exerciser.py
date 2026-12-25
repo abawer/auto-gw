@@ -1016,7 +1016,9 @@ def _self_check(timeout: float) -> int:
     upstream = ThreadingHTTPServer(("127.0.0.1", 0), UpstreamHandler)
     upstream.responder = _local_stub()
     upstream.calls = []
-    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    threading.Thread(
+        target=lambda: upstream.serve_forever(poll_interval=0.05), daemon=True
+    ).start()
     base = f"http://127.0.0.1:{upstream.server_port}/v1"
     providers = [
         {"name": "stub-a", "baseUrl": base, "model": "stub-model-a"},
@@ -1029,7 +1031,9 @@ def _self_check(timeout: float) -> int:
         {"name": "stub-b", "baseUrl": base, "model": "stub-model-b"},
     ]
     gateway = FallbackServer(("127.0.0.1", 0), providers, ["auto"])
-    threading.Thread(target=gateway.serve_forever, daemon=True).start()
+    threading.Thread(
+        target=lambda: gateway.serve_forever(poll_interval=0.05), daemon=True
+    ).start()
     url = f"http://127.0.0.1:{gateway.server_port}"
     try:
         cases = run_coverage(

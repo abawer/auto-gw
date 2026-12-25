@@ -26,7 +26,7 @@ class FallbackServerTests(GatewayTestCase):
                 'message="stream error" small=false agent=build '
                 'error.error="AI_APICallError: Free usage limit reached."\\n\')\n'
                 "sys.stderr.flush()\n"
-                "time.sleep(60)\n",
+                "time.sleep(1)\n",
                 encoding="utf-8",
             )
             fake_cli.chmod(fake_cli.stat().st_mode | stat.S_IEXEC)
@@ -312,7 +312,7 @@ class FallbackServerTests(GatewayTestCase):
         with TemporaryDirectory() as directory:
             fake_cli = Path(directory) / "opencode"
             fake_cli.write_text(
-                f"#!{sys.executable}\nimport time\ntime.sleep(5)\n",
+                f"#!{sys.executable}\nimport time\ntime.sleep(1)\n",
                 encoding="utf-8",
             )
             fake_cli.chmod(fake_cli.stat().st_mode | stat.S_IEXEC)
@@ -367,7 +367,7 @@ class FallbackServerTests(GatewayTestCase):
         with TemporaryDirectory() as directory:
             fake_cli = Path(directory) / "codex"
             fake_cli.write_text(
-                f"#!{sys.executable}\nimport time\ntime.sleep(5)\n",
+                f"#!{sys.executable}\nimport time\ntime.sleep(1)\n",
                 encoding="utf-8",
             )
             fake_cli.chmod(fake_cli.stat().st_mode | stat.S_IEXEC)

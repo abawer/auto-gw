@@ -588,7 +588,7 @@ class ForwardingTests(GatewayTestCase):
             calls.append("slow")
             import time as _time
 
-            _time.sleep(2)
+            _time.sleep(0.5)
             return {"status": 200, "body": b"slow"}
 
         def fast(payload):
