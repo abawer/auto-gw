@@ -2,7 +2,10 @@
 
 Guidance for coding agents working in this repo. For user-facing docs
 (deployment, client setup), see [`README.md`](README.md) — keep it in sync
-when behavior changes.
+when behavior changes. Design detail lives in `docs/`: `system-diagram.md`,
+`request-flow.md`, `deployment-layout.md`, `mcp-tool-bridge.md`,
+`tool-argument-repair.md`, `tool-call-coverage.md`. Update the matching doc
+when architecture changes and keep the README a short pointer to it.
 
 ## Project
 
