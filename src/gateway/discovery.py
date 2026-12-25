@@ -7,6 +7,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 
+from src.gateway.model_rank import ModelRanker
 from src.gateway.state_store import StateStore
 from src.ops.config import (
     BLACKLIST_PATH,
@@ -15,6 +16,28 @@ from src.ops.config import (
 )
 
 DEFAULT_DISCOVERY_INTERVAL_MINUTES = 30.0
+
+_RANKER = ModelRanker()
+
+
+def _attach_capability_scores(
+    configs: list[dict[str, object]], ranker: ModelRanker
+) -> None:
+    for config in configs:
+        model = config.get("model")
+        if not isinstance(model, str) or not model:
+            continue
+        try:
+            scored = ranker.score(model)
+        except Exception as error:
+            print(
+                f"[discovery] cannot rank {model}: {error}",
+                flush=True,
+            )
+            continue
+        score = scored.get("capability_score")
+        if isinstance(score, (int, float)):
+            config["capabilityScore"] = float(score)
 
 
 def discovery_interval_seconds(environ: Mapping[str, str] | None = None) -> float:
@@ -40,6 +63,7 @@ def run_discovery(
     blacklist_path: str | None = None,
     reason: str = "manual",
     refresh_callback: Callable[..., object] | None = None,
+    ranker: ModelRanker | None = None,
 ) -> dict[str, object]:
     """Run one catalog discovery pass and reconcile it into the store.
 
@@ -56,6 +80,11 @@ def run_discovery(
         print(f"[discovery:{reason}] cannot read blacklist {path}: {error}", flush=True)
         return {"ok": False, "reason": reason, "error": str(error), "configs": []}
     configs, errors, attempted = configured_providers_with_status(blacklist, environ)
+    active_ranker = _RANKER if ranker is None else ranker
+    try:
+        _attach_capability_scores(configs, active_ranker)
+    except Exception as error:
+        print(f"[discovery:{reason}] model ranking unavailable: {error}", flush=True)
     summary = store.reconcile(
         configs,
         errors=errors,
@@ -95,6 +124,7 @@ class DiscoveryScheduler(threading.Thread):
         environ: Mapping[str, str] | None = None,
         blacklist_path: str | None = None,
         refresh_callback: Callable[..., object] | None = None,
+        ranker: ModelRanker | None = None,
     ) -> None:
         super().__init__(daemon=True, name="gateway-discovery")
         self.store = store
@@ -102,6 +132,7 @@ class DiscoveryScheduler(threading.Thread):
         self.environ = os.environ if environ is None else environ
         self.blacklist_path = blacklist_path
         self.refresh_callback = refresh_callback
+        self.ranker = _RANKER if ranker is None else ranker
         self._stop_event = threading.Event()
         self._last_summary: dict[str, object] | None = None
 
@@ -118,6 +149,7 @@ class DiscoveryScheduler(threading.Thread):
                 blacklist_path=self.blacklist_path,
                 reason="interval",
                 refresh_callback=self.refresh_callback,
+                ranker=self.ranker,
             )
             return self._last_summary
         except Exception:

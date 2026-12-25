@@ -46,7 +46,9 @@ CREATE TABLE IF NOT EXISTS models (
   last_success_at TEXT,
   last_failure_at TEXT,
   label TEXT,
-  config TEXT
+  config TEXT,
+  capability_score REAL,
+  score REAL
 );
 CREATE INDEX IF NOT EXISTS idx_models_provider ON models(provider_key);
 CREATE INDEX IF NOT EXISTS idx_models_position ON models(position);
@@ -62,6 +64,7 @@ SELECT m.key, m.name, m.label, m.position, m.cooldown_until, m.intentionally_rot
        m.attempts, m.successes, m.failures, m.rotated,
        m.latency_ema_ms, m.latency_samples,
        m.last_used_at, m.last_success_at, m.last_failure_at,
+       m.capability_score, m.score,
        p.key AS provider_key, p.position AS provider_position,
        p.active AS provider_active, p.cooldown_until AS provider_cooldown_until,
        p.intentionally_rotated AS provider_intentionally_rotated,
@@ -70,11 +73,12 @@ FROM models AS m
 JOIN providers AS p ON p.key = m.provider_key
 """
 
-# Smoothed success ratio (prior 0.5, weight 5) -> latency EMA with min samples
-# -> queue position. Indexed filters run first; the small candidate set is
-# sorted in memory by these mutable stats columns.
+# Blended score (capability 70% + smoothed reliability 30%) -> queue position.
+# Indexed filters run first; the small candidate set is sorted in memory by
+# these mutable stats columns.
 _SELECTION_ORDER = """
 ORDER BY
+  COALESCE(m.score, -1.0) DESC,
   (m.successes + ? * ?) / (m.attempts + ?) DESC,
   CASE WHEN m.latency_samples >= ? AND m.latency_ema_ms IS NOT NULL THEN 0 ELSE 1 END,
   COALESCE(m.latency_ema_ms, 1.0e12) ASC,
@@ -97,6 +101,42 @@ def _counter(row: Mapping[str, object]) -> dict[str, int]:
 def _remaining_ms(until: float, now: float) -> float | None:
     remaining = (until - now) * 1000
     return round(remaining, 1) if remaining > 0 else None
+
+
+def _compute_model_score(
+    capability_score: object,
+    attempts: int,
+    successes: int,
+) -> float:
+    """Blend benchmark capability with observed reliability into a 0..100 score.
+
+    Mirrors the example route score: 70% capability, 30% smoothed success
+    ratio (prior 0.5, weight 5). Unscored/legacy models get a neutral
+    capability of 50 so the score is never None.
+    """
+    cap = (
+        float(capability_score) if isinstance(capability_score, (int, float)) else 50.0
+    )
+    rel = (successes + SUCCESS_PRIOR * SUCCESS_PRIOR_WEIGHT) / (
+        attempts + SUCCESS_PRIOR_WEIGHT
+    )
+    return round(0.70 * cap + 0.30 * rel * 100.0, 2)
+
+
+def _refresh_model_score(conn: sqlite3.Connection, key: str) -> float | None:
+    row = conn.execute(
+        "SELECT capability_score, attempts, successes FROM models WHERE key = ?",
+        (key,),
+    ).fetchone()
+    if row is None:
+        return None
+    score = _compute_model_score(
+        row["capability_score"],
+        int(row["attempts"]),
+        int(row["successes"]),
+    )
+    conn.execute("UPDATE models SET score = ? WHERE key = ?", (score, key))
+    return score
 
 
 _SECRET_CONFIG_FIELDS = frozenset({"apiKey"})
@@ -155,15 +195,24 @@ def _reconcile_models(
         if key is None:
             key = _reuse_or_create_model(conn, family, config, name, next_position)
             next_position += 1
+        capability_score = config.get("capabilityScore")
         conn.execute(
-            "UPDATE models SET provider_key = ?, config = ?, label = ? WHERE key = ?",
+            """
+            UPDATE models
+            SET provider_key = ?, config = ?, label = ?, capability_score = ?
+            WHERE key = ?
+            """,
             (
                 family,
                 json.dumps(_persisted_config(config)),
                 str(config.get("name") or ""),
+                float(capability_score)
+                if isinstance(capability_score, (int, float))
+                else None,
                 key,
             ),
         )
+        _refresh_model_score(conn, key)
     # Models that vanished from this provider stay as unassigned rows.
     if existing:
         conn.executemany(
@@ -186,13 +235,24 @@ def _reuse_or_create_model(
         (name,),
     ).fetchone()
     key = row["key"] if row is not None else uuid.uuid4().hex
+    capability_score = config.get("capabilityScore")
     conn.execute(
         """
         INSERT INTO models
-          (key, provider_key, name, label, position, attempts, successes, failures)
-        VALUES (?, ?, ?, ?, ?, 0, 0, 0)
+          (key, provider_key, name, label, position, attempts, successes, failures,
+           capability_score)
+        VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?)
         """,
-        (key, family, name, str(config.get("name") or ""), position),
+        (
+            key,
+            family,
+            name,
+            str(config.get("name") or ""),
+            position,
+            float(capability_score)
+            if isinstance(capability_score, (int, float))
+            else None,
+        ),
     )
     return key
 
@@ -233,7 +293,25 @@ def _snapshot_model(
         "rotated": row["rotated"],
         "latency_ema_ms": row["latency_ema_ms"],
         "latency_samples": row["latency_samples"],
+        "capability_score": row["capability_score"],
+        "score": row["score"]
+        if row["score"] is not None
+        else _compute_model_score(
+            row["capability_score"],
+            int(row["attempts"]),
+            int(row["successes"]),
+        ),
     }
+
+
+def _score_sort_key(item: Mapping[str, object]) -> tuple[float, str, str]:
+    """Sort key putting higher scored models first, then recent, then name."""
+    score = item.get("score")
+    return (
+        -1.0 if not isinstance(score, (int, float)) else -float(score),
+        str(item.get("last_used_at") or ""),
+        str(item.get("name") or ""),
+    )
 
 
 def _sum_snapshot_entries(
@@ -563,84 +641,13 @@ class StateStore:
         provider after a catalog change (shown under an ``unassigned`` group).
         """
         providers, models, membership = self._rows_for_snapshot()
-        now = self._epoch()
-        keys_by_provider: dict[str, list[str]] = {p["key"]: [] for p in providers}
-        mapped_keys: set[str] = set()
-        for row in membership:
-            keys_by_provider.setdefault(row["provider_key"], []).append(
-                row["model_key"]
-            )
-            mapped_keys.add(row["model_key"])
-        model_by_key = {m["key"]: m for m in models}
-        unassigned = [m for m in models if m["key"] not in mapped_keys]
-
-        provider_items: list[dict[str, object]] = []
-        totals = _empty_counter()
-        totals["rotated"] = 0
-        last_used_at = None
-        for provider in providers:
-            entries = [
-                _snapshot_model(model_by_key[key], provider, now)
-                for key in keys_by_provider.get(provider["key"], [])
-                if key in model_by_key
-            ]
-            requests, used = _sum_snapshot_entries(entries, totals)
-            if used and (last_used_at is None or used > last_used_at):
-                last_used_at = used
-            provider_cooldown = _remaining_ms(float(provider["cooldown_until"]), now)
-            provider_items.append(
-                {
-                    "key": provider["key"],
-                    "active": bool(provider["active"]),
-                    "cooldown_until": provider["cooldown_until"],
-                    "cooldown_remaining_ms": provider_cooldown,
-                    "intentionally_rotated": bool(provider["intentionally_rotated"]),
-                    "last_discovery_at": provider["last_discovery_at"],
-                    "last_discovery_error": provider["last_discovery_error"],
-                    "requests": requests,
-                    "models": entries,
-                }
-            )
-        unassigned_entries = [_snapshot_model(m, None, now) for m in unassigned]
-        if unassigned_entries:
-            requests, used = _sum_snapshot_entries(unassigned_entries, totals)
-            if used and (last_used_at is None or used > last_used_at):
-                last_used_at = used
-            provider_items.append(
-                {
-                    "key": "unassigned",
-                    "active": False,
-                    "cooldown_until": 0,
-                    "cooldown_remaining_ms": None,
-                    "intentionally_rotated": False,
-                    "last_discovery_at": None,
-                    "last_discovery_error": None,
-                    "requests": requests,
-                    "models": unassigned_entries,
-                }
-            )
-
-        provider_items.sort(key=lambda item: item["key"])
-        provider_items.sort(
-            key=lambda item: max(
-                (m["last_used_at"] or "" for m in item["models"]), default=""
-            ),
-            reverse=True,
+        return _build_snapshot(
+            providers,
+            models,
+            membership,
+            self._epoch(),
+            self._started_at,
         )
-        provider_items.sort(
-            key=lambda item: 0 if any(m["last_used_at"] for m in item["models"]) else 1
-        )
-        proxies = {
-            item["key"]: sorted(item["models"], key=_recent_model)
-            for item in provider_items
-        }
-        return {
-            "started_at": self._started_at,
-            "last_used_at": last_used_at,
-            "totals": totals,
-            "proxies": proxies,
-            "providers": provider_items,
-        }
 
     def record_outcome(
         self,
@@ -961,3 +968,101 @@ def init_store(db_path: str | None = None) -> StateStore:
     global _STORE
     _STORE = StateStore(db_path or DEFAULT_STATE_DB_PATH)
     return _STORE
+
+
+def _build_snapshot(
+    providers: list[dict[str, object]],
+    models: list[dict[str, object]],
+    membership: list[dict[str, object]],
+    now: float,
+    started_at: str,
+) -> dict[str, object]:
+    """Assemble the stats view from raw rows (used by :meth:`stats_snapshot`).
+
+    ``proxies`` is a flat list of model entries (each carrying ``provider`` and
+    the blended ``score``) sorted highest-score first, so callers can rank or
+    pick a single model without walking provider groups. ``providers`` keeps
+    the grouped view, also sorted by score within each group.
+    """
+    keys_by_provider: dict[str, list[str]] = {str(p["key"]): [] for p in providers}
+    mapped_keys: set[str] = set()
+    for row in membership:
+        keys_by_provider.setdefault(str(row["provider_key"]), []).append(
+            str(row["model_key"])
+        )
+        mapped_keys.add(str(row["model_key"]))
+    model_by_key = {str(m["key"]): m for m in models}
+    unassigned = [m for m in models if str(m["key"]) not in mapped_keys]
+
+    provider_items: list[dict[str, object]] = []
+    totals = _empty_counter()
+    totals["rotated"] = 0
+    last_used_at: str | None = None
+    for provider in providers:
+        entries = [
+            _snapshot_model(model_by_key[key], provider, now)
+            for key in keys_by_provider.get(str(provider["key"]), [])
+            if key in model_by_key
+        ]
+        entries.sort(key=_score_sort_key)
+        requests, used = _sum_snapshot_entries(entries, totals)
+        if used and (last_used_at is None or used > last_used_at):
+            last_used_at = used
+        provider_cooldown = _remaining_ms(float(provider["cooldown_until"]), now)
+        provider_items.append(
+            {
+                "key": provider["key"],
+                "active": bool(provider["active"]),
+                "cooldown_until": provider["cooldown_until"],
+                "cooldown_remaining_ms": provider_cooldown,
+                "intentionally_rotated": bool(provider["intentionally_rotated"]),
+                "last_discovery_at": provider["last_discovery_at"],
+                "last_discovery_error": provider["last_discovery_error"],
+                "requests": requests,
+                "models": entries,
+            }
+        )
+    unassigned_entries = [_snapshot_model(m, None, now) for m in unassigned]
+    if unassigned_entries:
+        requests, used = _sum_snapshot_entries(unassigned_entries, totals)
+        if used and (last_used_at is None or used > last_used_at):
+            last_used_at = used
+        provider_items.append(
+            {
+                "key": "unassigned",
+                "active": False,
+                "cooldown_until": 0,
+                "cooldown_remaining_ms": None,
+                "intentionally_rotated": False,
+                "last_discovery_at": None,
+                "last_discovery_error": None,
+                "requests": requests,
+                "models": unassigned_entries,
+            }
+        )
+
+    provider_items.sort(key=lambda item: str(item["key"]))
+    provider_items.sort(
+        key=lambda item: max(
+            (str(m.get("last_used_at") or "") for m in item["models"]), default=""
+        ),
+        reverse=True,
+    )
+    provider_items.sort(
+        key=lambda item: 0 if any(m.get("last_used_at") for m in item["models"]) else 1
+    )
+    # Flatten every model with its provider, ranked by blended score (then
+    # recency, then name) for the ``proxies`` view.
+    flat_models = [
+        {**entry, "provider": item["key"]}
+        for item in provider_items
+        for entry in item["models"]
+    ]
+    flat_models.sort(key=_score_sort_key)
+    return {
+        "started_at": started_at,
+        "last_used_at": last_used_at,
+        "totals": totals,
+        "proxies": flat_models,
+        "providers": provider_items,
+    }

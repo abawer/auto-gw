@@ -726,7 +726,11 @@ class AnthropicMessagesEndpointTests(GatewayTestCase):
         error = json.loads(body)
         assert error["type"] == "error"
         assert error["error"]["type"] == "rate_limit_error"
-        assert error["error"]["message"] == "quota"
+        # The gateway suppresses the upstream body once every candidate is
+        # exhausted, so the client sees the gateway-generated message instead
+        # of the provider's "quota".
+        assert error["error"]["message"] == "All providers are temporarily unavailable"
+        assert b"quota" not in body
 
     def test_rejects_unknown_model_when_gateway_serves_many(self):
         _, gateway_url = self.start_gateway(

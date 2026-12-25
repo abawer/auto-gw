@@ -75,6 +75,8 @@ retryable error the gateway itself rotates: the failing candidate is demoted to
 the back of the queue and the request walks on to the next candidate, whose
 success promotes it to front.
 
+When every candidate fails with a rotation-causing error (401/402/403/408/425/429/502/503/504/507), the gateway suppresses the upstream body and returns its own message with the same status (`All providers are temporarily unavailable`, or `Provider request rejected`), so clients never see provider internals the gateway already rotated past. Non-rotation errors (for example a 400 about the request itself) are relayed verbatim, since the gateway cannot fix those.
+
 The gateway sets `reasoning_effort` to at least `medium` on forwarded requests
 (preserving higher client values such as `high`).
 
@@ -114,6 +116,56 @@ A failed/notProbed family keeps its last-known-good models; unknown models are
 deactivated, and model rows that lose their provider mapping stay in the
 database (shown under the `unassigned` group in `/stats`).
 
+## Model scoring and selection
+
+Discovery scores each model's capability from keyless benchmark feeds, then the
+gateway blends it with observed reliability and stores the result in
+`models.score`. Selection and `/stats` ordering both use that score.
+
+```text
+discovery (catalog)                request path
+-----------------                  -----------
+models.dev/OpenRouter/             client -> /v1/chat/completions
+LCB/ALL-Bench/EvalPlus                     |
+       |                                  v
+   capability_score           forwarding: walk candidates in order
+       |                          (score desc, skip cooling/flagged)
+       v                                  |
+blend with success ratio                  v
+score = .70*cap + .30*rel*100        first 2xx serves the request
+       |                                  |
+       +--------> models.score <-------- outcome recorded
+                       |                    (score refreshed)
+                       v
+              /stats sorted by score
+```
+
+Exemplar — `/candidate` and the top of `/stats` after a mix of outcomes:
+
+```json
+// GET /candidate
+{"name": "kilo-upstage-solar-mini-4-5-free", "provider": "kilo", "model": "upstage/solar-mini-4-5-free"}
+
+// GET /stats -> proxies[0..2] (flat, sorted by score desc)
+{"model": "upstage/solar-mini-4-5-free", "provider": "kilo", "score": 69.95, "capability_score": 66, "available": true, "requests": {"total": 5, "succeeded": 5, "failed": 0}}
+{"model": "Solar-Pro-4", "provider": "freebuff", "score": 66.8, "capability_score": 74, "available": true, "requests": {"total": 0, "succeeded": 0, "failed": 0}}
+{"model": "flint-v1.1-free", "provider": "opencode", "score": 66.1, "capability_score": 73, "available": false, "requests": {"total": 0, "succeeded": 0, "failed": 0}}
+```
+
+The top entry is the highest blended score among available models; cooling,
+intentional rotation, and provider-family cooldowns exclude a model from the
+front even if its raw score is high. A zero-attempt model sits at the 0.5
+success prior, so reliability can lift a lower-capability model above a
+higher-capability never-used one.
+
+Edge — when the top-scored model is cooling, `/candidate` returns the next
+available model instead:
+
+```json
+// Solar-Pro-4 has cooldown_until in the future; /candidate skips it
+{"name": "kilo-upstage-solar-mini-4-5-free", "provider": "kilo", "model": "upstage/solar-mini-4-5-free"}
+```
+
 ## Which model served a request?
 
 OpenAI-compatible clients show the requested `fallback/auto` (or `auto`). The
@@ -134,10 +186,12 @@ gateway reports the resolved provider and upstream model in a few places:
 - `GET /stats` (and `./cli stats`) returns counters (`total`, `succeeded`,
   `failed`) plus `last_used_at` / `last_success_at` / `last_failure_at`,
   `latency_ema_ms` and `latency_samples` (response time is recorded for
-  successful requests only), `rotated` counters, and the current queue
-  ordering. Stats live in an in-memory SQLite database (see
-  [Gateway state and discovery](#gateway-state-and-discovery)) and reset when
-  the gateway restarts.
+  successful requests only), `rotated` counters, the blended `score` (see
+  [Model scoring and selection](#model-scoring-and-selection)), and the
+  queue ordering. `proxies` is a flat list with a `provider` field; `providers`
+  groups the same models per provider. Stats live in an in-memory SQLite
+  database (see [Gateway state and discovery](#gateway-state-and-discovery))
+  and reset when the gateway restarts.
 - `GET /candidate` returns the current front provider/model
   (`{"name", "provider", "model"}`) without rotating the queue; `404` when no
   providers are configured.

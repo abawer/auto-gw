@@ -291,9 +291,24 @@ def _fetch_stats_payload(url: str) -> dict[str, object] | None:
         return None
 
 
-def _print_stats_proxies(proxies: Mapping[str, object]) -> None:
+def _print_stats_proxies(proxies: Mapping[str, object] | list[object]) -> None:
     if not proxies:
         print("proxies: (none)")
+        return
+    if isinstance(proxies, list):
+        for model in proxies:
+            if not isinstance(model, dict):
+                continue
+            req = model.get("requests") or {}
+            print(
+                f"  score={model.get('score')} provider={model.get('provider')} "
+                f"{model.get('model')}: "
+                f"last_used_at={model.get('last_used_at')} "
+                f"total={req.get('total', 0)} "
+                f"succeeded={req.get('succeeded', 0)} "
+                f"failed={req.get('failed', 0)} "
+                f"rotated={model.get('rotated', 0)}",
+            )
         return
     for provider, models in proxies.items():
         print(f"[{provider}]")

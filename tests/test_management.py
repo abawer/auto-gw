@@ -179,6 +179,42 @@ class CliTests(unittest.TestCase):
         assert rc == 1
         assert "FAIL" in out
 
+    def test_stats_prints_flat_proxy_models_with_score(self):
+        payload = {
+            "started_at": "2026-01-01T00:00:00Z",
+            "last_used_at": "2026-01-01T00:03:00Z",
+            "totals": {"total": 2, "succeeded": 2, "failed": 0},
+            "proxies": [
+                {
+                    "provider": "kilo",
+                    "model": "stealth/tinsel-alpha",
+                    "score": 2,
+                    "last_used_at": "2026-01-01T00:02:00Z",
+                    "requests": {"total": 1, "succeeded": 1, "failed": 0},
+                },
+                {
+                    "provider": "opencode",
+                    "model": "big-pickle",
+                    "score": 1,
+                    "last_used_at": "2026-01-01T00:03:00Z",
+                    "requests": {"total": 1, "succeeded": 1, "failed": 0},
+                },
+            ],
+        }
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps(payload).encode()
+        with (
+            captured() as stdout,
+            mock.patch("src.ops.management._http_status", return_value=(200, None)),
+            mock.patch("src.ops.management.urlopen", return_value=response),
+        ):
+            rc = management.main(["stats"])
+
+        out = stdout.getvalue()
+        assert rc == 0, out
+        assert "score=1 provider=opencode big-pickle" in out
+        assert "score=2 provider=kilo stealth/tinsel-alpha" in out
+
     def test_stats_prints_sorted_proxy_models(self):
         payload = {
             "started_at": "2026-01-01T00:00:00Z",

@@ -356,8 +356,22 @@ Running bare (`python3 -m src.gateway.serve`) needs the env config and
   which provider served each case from gateway observability; record unavailable
   or unconfigured combinations as skipped rather than passed. Keep this coverage
   current when clients, API surfaces, provider paths, or tool handling change.
-- Update `README.md` when endpoints, env vars, fallback order, or CLI
-  commands change; keep this file accurate when architecture changes.
+- Keep `README.md` operational: quickstart, `./cli` commands, client
+  configuration, env vars, and troubleshooting. Do not use it for architecture
+  prose or flow/schema detail — link to `docs/` for those.
+- Documentation guidelines (applies to `docs/` and any README section that
+  explains behavior):
+  - Describe flows and schemas with diagrams and concrete exemplars, not
+    prose. Use a small ASCII/Mermaid diagram for a flow, and a real
+    request/response, SQL DDL, or CLI transcript for a schema/contract.
+  - Text should be concise: one idea per paragraph, no restated context or
+    filler. Prefer a table/list when the content is enumerable.
+  - Every behavioral doc should include a copy-pasteable exemplar for the
+    happy path and the main failure/edge case (fallback, cooldown,
+    tool-result continuation, ranking/selection).
+  - Keep exemplars in sync with code: when endpoints, schemas, env vars,
+    fallback order, or CLI commands change, update the matching doc's
+    diagram/exemplar and the README operational sections in the same change.
 
 ## Repo hygiene
 

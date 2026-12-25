@@ -26,34 +26,54 @@ Status: **implemented**. Endpoints live in `src/gateway/gateway_handler.py` and
 
 #### `/stats` response
 
+`proxies` is a flat list (one entry per model, with `provider` and `score`);
+`providers` keeps the same models grouped per provider for compatibility.
+Models are sorted by blended `score` descending in both views.
+
 ```json
 {
-  "total": 123,
-  "succeeded": 100,
-  "failed": 23,
-  "providers": {
-    "kilo": {
-      "total": 50,
-      "succeeded": 40,
-      "failed": 10,
-      "models": {
-        "kilo-stealth-tinsel-alpha": {
-          "total": 30,
-          "succeeded": 25,
-          "failed": 5,
-          "latency_ema_ms": 850.5,
-          "latency_samples": 10,
-          "last_used_at": "2024-06-01T12:00:00Z",
-          "last_success_at": "2024-06-01T12:00:00Z",
-          "last_failure_at": "2024-06-01T11:30:00Z",
-          "rotated": 2
-        }
-      },
-      "cooldown_until": 0,
-      "intentionally_rotated": false
+  "started_at": "2026-12-25T08:06:39Z",
+  "last_used_at": "2026-12-25T08:07:19Z",
+  "totals": {"total": 8, "succeeded": 5, "failed": 3, "rotated": 0},
+  "proxies": [
+    {
+      "key": "3e6f2d10ea9541e4823b9bce237a1611d35",
+      "name": "upstage/solar-mini-4-5-free",
+      "model": "upstage/solar-mini-4-5-free",
+      "provider": "kilo",
+      "score": 69.95,
+      "capability_score": 66,
+      "available": true,
+      "position": 16,
+      "requests": {"total": 5, "succeeded": 5, "failed": 0},
+      "latency_ema_ms": 1234.5,
+      "latency_samples": 5,
+      "last_used_at": "2026-12-25T08:07:19Z",
+      "last_success_at": "2026-12-25T08:07:19Z",
+      "last_failure_at": null,
+      "rotated": 0
+    },
+    {
+      "name": "Solar-Pro-4",
+      "provider": "freebuff",
+      "score": 66.8,
+      "capability_score": 74,
+      "available": true,
+      "requests": {"total": 0, "succeeded": 0, "failed": 0}
     }
-  },
-  "unassigned": []
+  ],
+  "providers": [
+    {
+      "key": "kilo",
+      "active": true,
+      "cooldown_until": 0,
+      "intentionally_rotated": false,
+      "requests": {"total": 5, "succeeded": 5, "failed": 0},
+      "models": [
+        {"model": "upstage/solar-mini-4-5-free", "provider": "kilo", "score": 69.95, "available": true}
+      ]
+    }
+  ]
 }
 ```
 
@@ -108,14 +128,42 @@ CREATE TABLE models (
   last_success_at TEXT,                   -- ISO timestamp of last success
   last_failure_at TEXT,                   -- ISO timestamp of last failure
   label TEXT,                             -- optional display label
-  config TEXT                             -- JSON for provider-specific config
+  config TEXT,                            -- JSON for provider-specific config
+  capability_score REAL,                  -- benchmark/spec capability (0..100)
+  score REAL                              -- blended ranking score (see below)
 );
 
 CREATE INDEX idx_models_provider ON models(provider_key);
 CREATE INDEX idx_models_position ON models(position);
 ```
 
-## Key behaviors
+## Model scoring and ranking
+
+Discovery assigns each model a capability score from keyless benchmark feeds
+(`models.dev`, OpenRouter, LiveCodeBench, ALL-Bench, EvalPlus), cached for 24h
+with a spec-based prior when no benchmark matches. The gateway blends that with
+observed reliability and stores the result in `models.score`:
+
+```
+score = round(0.70 * capability_score + 0.30 * rel * 100, 2)
+rel   = (successes + 0.5 * 5) / (attempts + 5)
+```
+
+`score` is never null (unscored rows use a neutral capability of 50). It is
+recomputed on reconciliation and after every recorded outcome. Selection orders
+by `score` descending while excluding cooling/intentionally-rotated models, so
+the top-ranked *available* model is picked. `/stats` sorts both `proxies` and
+each provider's `models` by `score` descending.
+
+Exemplar — two models, same capability, different observed reliability:
+
+| model | capability | attempts | successes | score | available |
+|-------|-----------|----------|-----------|-------|-----------|
+| upstage/solar-mini-4-5-free | 66 | 5 | 5 | 69.95 | true |
+| Solar-Pro-4 | 74 | 0 | 0 | 66.8 | true |
+
+The served model wins on reliability even though the other has higher raw
+capability; a zero-attempt model sits at the 0.5 prior.
 
 ### Discovery and state rebuild
 
@@ -142,6 +190,8 @@ CREATE INDEX idx_models_position ON models(position);
 
 ### Stats
 
+- `score`: blended ranking score (see [Model scoring and ranking](#model-scoring-and-ranking));
+  `capability_score` is the benchmark/spec component only
 - `attempts`, `successes`, `failures`: incremented on every request
 - `latency_ema_ms`: exponential moving average of successful response times
 - `last_used_at`/`last_success_at`/`last_failure_at`: ISO timestamps

@@ -431,6 +431,82 @@ class ForwardingTests(GatewayTestCase):
         assert len(first.calls) == 1
         assert len(backup.calls) == 1
 
+    def test_exhausted_rotation_causing_errors_do_not_leak_upstream_body(self):
+        # Every candidate is rate-limited; the gateway has rotated past them all.
+        # The client must get a recognizable 429 but NOT the upstream body.
+        seen = []
+
+        def rate_limited(payload):
+            seen.append(payload.get("model"))
+            return {"status": 429, "body": b'{"error":"secret-upstream-detail"}'}
+
+        limited_url, _ = self.start_upstream(rate_limited)
+        _, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "limited-a",
+                    "baseUrl": limited_url + "/v1",
+                    "model": "a",
+                    "retryStatuses": [429],
+                },
+                {
+                    "name": "limited-b",
+                    "baseUrl": limited_url + "/v1",
+                    "model": "b",
+                    "retryStatuses": [429],
+                },
+            ]
+        )
+        status, headers, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "auto", "messages": []},
+        )
+        assert status == 429
+        assert seen == ["a", "b"]
+        # Gateway-generated message, not the provider's secret body.
+        payload = json.loads(body)
+        assert (
+            payload["error"]["message"] == "All providers are temporarily unavailable"
+        )
+        assert b"secret-upstream-detail" not in body
+        assert headers.get("X-Fallback-Provider") == "limited-b"
+
+    def test_exhausted_non_rotation_error_is_relayed_verbatim(self):
+        # A 400 that a provider returns about the request itself is not
+        # rotation-causing, so the gateway surfaces it as-is.
+        first_url, _ = self.start_upstream(
+            lambda payload: {"status": 400, "body": b'{"error":"bad request detail"}'}
+        )
+        backup_url, _ = self.start_upstream(
+            lambda payload: {"status": 400, "body": b'{"error":"bad request detail"}'}
+        )
+        _, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "bad-a",
+                    "baseUrl": first_url + "/v1",
+                    "model": "a",
+                    "retryStatuses": [400],
+                },
+                {
+                    "name": "bad-b",
+                    "baseUrl": backup_url + "/v1",
+                    "model": "b",
+                    "retryStatuses": [400],
+                },
+            ]
+        )
+        status, headers, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "auto", "messages": []},
+        )
+        assert status == 400
+        # 400 is not in the rotation-causing set, so the upstream body is kept.
+        assert json.loads(body) == {"error": "bad request detail"}
+        assert headers.get("X-Fallback-Provider") == "bad-b"
+
     def test_non_stream_request_with_sse_upstream_returns_json_completion(self):
         sse = (
             b'data: {"id":"g1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"Hello"},"finish_reason":null}]}\n\n'

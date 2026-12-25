@@ -33,11 +33,16 @@ class DiscoveryIntervalTests(unittest.TestCase):
             discovery_interval_seconds({"DISCOVERY_INTERVAL_MINUTES": "abc"})
 
 
+class _FakeRanker:
+    def score(self, model):
+        return {"model": model, "capability_score": 77.0, "source": "test"}
+
+
 class DiscoveryTests(unittest.TestCase):
     def setUp(self):
         self.store = StateStore(":memory:")
 
-    def _run(self, configs=None, errors=None, attempted=None):
+    def _run(self, configs=None, errors=None, attempted=None, ranker=None):
         with (
             mock.patch(
                 "src.gateway.discovery.read_blacklist",
@@ -52,7 +57,9 @@ class DiscoveryTests(unittest.TestCase):
                 ),
             ),
         ):
-            return run_discovery(self.store, environ={}, reason="startup")
+            return run_discovery(
+                self.store, environ={}, reason="startup", ranker=ranker
+            )
 
     def test_run_discovery_reconciles_configs(self):
         configs = [{"name": "opencode-a", "model": "a", "baseUrl": "http://x/v1"}]
@@ -62,6 +69,15 @@ class DiscoveryTests(unittest.TestCase):
         rows = self.store.active_rows()
         assert len(rows) == 1
         assert rows[0]["name"] == "a"
+
+    def test_run_discovery_attaches_capability_scores(self):
+        configs = [{"name": "opencode-a", "model": "a", "baseUrl": "http://x/v1"}]
+        summary = self._run(
+            configs=configs, attempted=["opencode"], ranker=_FakeRanker()
+        )
+        assert summary["ok"]
+        row = self.store.active_rows()[0]
+        assert row["capability_score"] == 77.0
 
     def test_run_discovery_records_family_errors_without_wipe(self):
         configs = [{"name": "opencode-a", "model": "a", "baseUrl": "http://x/v1"}]

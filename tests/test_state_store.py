@@ -20,6 +20,11 @@ class StateStoreTests(unittest.TestCase):
         assert len(rows) == 1
         assert rows[0]["name"] == "m1"
 
+    def test_reconcile_stores_capability_score(self):
+        self.store.reconcile([{**_opencode_config("m1"), "capabilityScore": 77.5}])
+        row = self.store.active_rows()[0]
+        assert row["capability_score"] == 77.5
+
     def test_reconcile_preserves_keys_stats_and_cooldowns(self):
         self.store.reconcile([_opencode_config("m1")])
         key = self.store.key_for("opencode", "m1")
@@ -68,6 +73,31 @@ class StateStoreTests(unittest.TestCase):
         self.store.record_outcome(key2, "success", latency_ms=3.0)
         rows = self.store.select_candidates()
         assert [r["name"] for r in rows] == ["m2", "m1", "m3"]
+
+    def test_stats_snapshot_flattened_proxies_ranked_by_capability_score(self):
+        configs = [
+            {**_opencode_config("low"), "capabilityScore": 40.0},
+            {**_opencode_config("high"), "capabilityScore": 90.0},
+        ]
+        self.store.reconcile(configs)
+        snap = self.store.stats_snapshot()
+        flat = snap["proxies"]
+        assert isinstance(flat, list)
+        assert [entry["provider"] for entry in flat] == ["opencode", "opencode"]
+        assert [entry["model"] for entry in flat] == ["high", "low"]
+        # Blended score: 70% capability + 30% smoothed success (prior 0.5).
+        assert [entry["score"] for entry in flat] == [78.0, 43.0]
+        assert flat[0]["capability_score"] == 90.0
+
+    def test_select_candidates_prefers_higher_capability_score_when_tied(self):
+        configs = [
+            {**_opencode_config("low"), "capabilityScore": 40.0},
+            {**_opencode_config("high"), "capabilityScore": 90.0},
+            {**_opencode_config("mid"), "capabilityScore": 70.0},
+        ]
+        self.store.reconcile(configs)
+        rows = self.store.select_candidates()
+        assert [r["name"] for r in rows] == ["high", "mid", "low"]
 
     def test_record_outcome_failure_and_success_latency_ema(self):
         self.store.reconcile([_opencode_config("m1")])

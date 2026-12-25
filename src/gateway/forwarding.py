@@ -186,6 +186,7 @@ class _ForwardContext:
                     "headers": {},
                     "body": b"",
                     "network_error": True,
+                    "gateway_generated": True,
                 }
             )
             self._demote(adapter)
@@ -263,6 +264,7 @@ class _ForwardContext:
             "headers": {"Content-Type": "application/json; charset=utf-8"},
             "body": b'{"error":{"message":"Fallback upstream request failed"}}',
             "network_error": False,
+            "gateway_generated": True,
         }
         self._note_retry(result)
         self._demote(adapter)
@@ -678,8 +680,47 @@ def _merge_tool_call(
             function["arguments"] = function.get("arguments", "") + name["arguments"]
 
 
+# Statuses the gateway treats as rotation-causing: it rotates past them when it
+# can, so the client should never receive the raw upstream body for them.
+ROTATION_CAUSING_STATUSES = frozenset(
+    {401, 402, 403, 408, 425, 429, 502, 503, 504, 507}
+)
+
+
+def _rotation_causing(status: int) -> bool:
+    return status in ROTATION_CAUSING_STATUSES
+
+
 def _send_last_retryable(handler: object, result: dict[str, object]) -> None:
-    handler.send_response(result["status"])
+    """Send the final failure once every candidate is exhausted.
+
+    Rotation-causing upstream errors are suppressed: the gateway already rotated
+    past every candidate, so echoing the provider body leaks internals the
+    gateway chose to abstract away. The recognizable status is kept (clients
+    still see rate limiting) and only the body is replaced with a
+    gateway-generated error; non-rotation errors (e.g. a 400 the provider
+    returned about the request itself) are relayed verbatim because the gateway
+    cannot fix those.
+    """
+    status = int(result["status"])
+    headers = dict(result.get("headers") or {})
+    if not result.get("gateway_generated") and _rotation_causing(status):
+        retained = {k: v for k, v in headers.items() if k.lower() == "retry-after"}
+        message = (
+            "All providers are temporarily unavailable"
+            if status in (429, 408, 503, 504, 507)
+            else "Provider request rejected"
+        )
+        headers = {"Content-Type": "application/json; charset=utf-8", **retained}
+        result = {
+            **result,
+            "status": status,
+            "headers": headers,
+            "body": json.dumps(
+                {"error": {"message": message}}, separators=(",", ":")
+            ).encode("utf-8"),
+        }
+    handler.send_response(status)
     for header, value in result["headers"].items():
         handler.send_header(header, value)
     handler.send_header("X-Fallback-Provider", result["provider"])

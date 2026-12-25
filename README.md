@@ -16,14 +16,13 @@ implemented in Python (stdlib only).
 
 ## How it works
 
-The gateway advertises one model, `auto`, and tries provider families in
-order — OpenCode (API or headless CLI), Codex CLI, free-pi, Kilo, Z.AI, Gemini,
-Freebuff — rotating away from failures and reporting which candidate answered.
-Requests with client `tools` on headless providers are relayed through a stdio
-MCP bridge so the client executes the calls itself.
+Clients use one model, `auto`; the gateway tries provider families in order
+and rotates on failures. Headless tool requests go through a stdio MCP bridge
+so the client executes the calls itself. Flows, schemas, and diagrams live in
+`docs/`; this page stays operational.
 
-- Diagram and components: [`docs/system-diagram.md`](docs/system-diagram.md)
-- Provider chain, retries, rotation, `thought_signature`, `/stats`:
+- System components and diagram: [`docs/system-diagram.md`](docs/system-diagram.md)
+- Provider chain, scoring/selection, retries, rotation, `/stats`:
   [`docs/request-flow.md`](docs/request-flow.md)
 - Deployment layout, sign-in seeding, pinning, `./cli next`:
   [`docs/deployment-layout.md`](docs/deployment-layout.md)
@@ -33,6 +32,22 @@ MCP bridge so the client executes the calls itself.
   [`docs/tool-argument-repair.md`](docs/tool-argument-repair.md)
 - Tool-call coverage with `tests/exerciser.py`:
   [`docs/tool-call-coverage.md`](docs/tool-call-coverage.md)
+
+## Monitoring
+
+`./cli stats` prints each model with its blended `score` (capability + observed
+reliability), provider, and counters. `/stats` returns the same data as a flat
+`proxies` list (with a `provider` field) sorted by `score` descending.
+
+```sh
+./cli stats
+# ...
+#   score=69.95 provider=kilo upstage/solar-mini-4-5-free: ... total=5 succeeded=5 failed=0
+#   score=66.8 provider=freebuff Solar-Pro-4: ... total=0 succeeded=0 failed=0
+```
+
+Use `GET /candidate` for the current front provider/model, and
+`X-Fallback-Provider` on a response to see which provider served it.
 
 ## Client configuration
 

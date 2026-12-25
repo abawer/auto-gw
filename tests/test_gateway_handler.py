@@ -107,8 +107,18 @@ class GatewayHandlerTests(GatewayTestCase):
         stats = json.loads(body)
         assert "started_at" in stats
         assert "last_used_at" in stats
-        assert next(iter(stats["proxies"])) == "opencode"
-        model_stats = stats["proxies"]["opencode"][0]
+        flat = stats["proxies"]
+        if isinstance(flat, list):
+            model_stats = next(
+                entry for entry in flat if entry.get("model") == "model-a"
+            )
+            assert model_stats["provider"] == "opencode"
+            assert isinstance(model_stats["score"], (int, float))
+            scores = [entry["score"] for entry in flat]
+            assert scores == sorted(scores, reverse=True)
+        else:
+            assert next(iter(flat)) == "opencode"
+            model_stats = flat["opencode"][0]
         assert model_stats["model"] == "model-a"
         assert model_stats["requests"]["succeeded"] == 1
         assert model_stats["last_used_at"] is not None
@@ -164,7 +174,11 @@ class GatewayHandlerTests(GatewayTestCase):
         status, _, stats_body = self.request(gateway_url, "/stats")
         assert status == 200
         stats = json.loads(stats_body)
-        by_model = {m["model"]: m for m in stats["proxies"]["opencode"]}
+        proxies = stats["proxies"]
+        if isinstance(proxies, dict):
+            by_model = {m["model"]: m for m in proxies["opencode"]}
+        else:
+            by_model = {m["model"]: m for m in proxies}
         assert by_model["first-model"]["rotated"] == 1
         assert by_model["second-model"]["requests"]["succeeded"] == 1
         # The successor's success lands the rotation: flags are cleared. The
@@ -278,7 +292,11 @@ class GatewayHandlerTests(GatewayTestCase):
         assert not any(p.intentionally_rotated for p in server.provider_snapshot())
         assert not any(p.in_cooldown() for p in server.provider_snapshot())
         stats = server.store.stats_snapshot()
-        models = {m["model"]: m for m in stats["proxies"]["opencode"]}
+        proxies = stats["proxies"]
+        if isinstance(proxies, dict):
+            models = {m["model"]: m for m in proxies["opencode"]}
+        else:
+            models = {m["model"]: m for m in proxies}
         assert models["first-model"]["rotated"] == 0
 
     def test_repeated_cooldown_walks_the_list_without_intervening_request(self):
@@ -460,7 +478,12 @@ class GatewayHandlerTests(GatewayTestCase):
             {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
         )
         assert status == 429
-        assert b"limited" in body
+        # The gateway suppresses the upstream 429 body once every candidate is
+        # exhausted; the client still sees the status but not the provider text.
+        assert b"limited" not in body
+        assert json.loads(body)["error"]["message"] == (
+            "All providers are temporarily unavailable"
+        )
         assert len(calls["first"].calls) == 0
         assert len(calls["second"].calls) == 1
         assert len(calls["third"].calls) == 1

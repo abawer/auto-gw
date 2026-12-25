@@ -620,15 +620,30 @@ def resolve_base_url(explicit: str | None) -> str:
     return gateway_url_from_management() or f"http://127.0.0.1:{DEFAULT_PORT}"
 
 
+def _stats_models(stats: dict[str, object]) -> list[tuple[str, dict[str, object]]]:
+    proxies = stats.get("proxies") or {}
+    if isinstance(proxies, list):
+        return [
+            (str(entry.get("provider") or ""), entry)
+            for entry in proxies
+            if isinstance(entry, dict)
+        ]
+    return [
+        (str(provider), entry)
+        for provider, models in proxies.items()
+        for entry in (models or [])
+        if isinstance(entry, dict)
+    ]
+
+
 def fetch_targets(client: HttpClient) -> list[tuple[str, str]]:
     """Every (provider, model) the gateway reports in GET /stats."""
     stats = client.get("/stats")
     targets: list[tuple[str, str]] = []
-    for provider, models in (stats.get("proxies") or {}).items():
-        for entry in models or []:
-            model = entry.get("model")
-            if isinstance(model, str) and model:
-                targets.append((str(provider), model))
+    for provider, entry in _stats_models(stats):
+        model = entry.get("model")
+        if isinstance(model, str) and model:
+            targets.append((provider, model))
     return targets
 
 
@@ -660,15 +675,14 @@ def stats_counters(client: HttpClient) -> dict[str, tuple[int, int]]:
     """model -> (succeeded, failed) from GET /stats; empty when unavailable."""
     stats = client.get("/stats")
     counters: dict[str, tuple[int, int]] = {}
-    for models in (stats.get("proxies") or {}).values():
-        for entry in models or []:
-            model = entry.get("model")
-            requests = entry.get("requests") or {}
-            if isinstance(model, str) and model:
-                counters[model] = (
-                    int(requests.get("succeeded") or 0),
-                    int(requests.get("failed") or 0),
-                )
+    for _provider, entry in _stats_models(stats):
+        model = entry.get("model")
+        requests = entry.get("requests") or {}
+        if isinstance(model, str) and model:
+            counters[model] = (
+                int(requests.get("succeeded") or 0),
+                int(requests.get("failed") or 0),
+            )
     return counters
 
 
