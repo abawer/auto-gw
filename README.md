@@ -27,6 +27,7 @@ MCP bridge so the client executes the calls itself.
   [`docs/request-flow.md`](docs/request-flow.md)
 - Deployment layout, sign-in seeding, pinning, `./cli next`:
   [`docs/deployment-layout.md`](docs/deployment-layout.md)
+- API endpoints and database schema: [`docs/api-and-schema.md`](docs/api-and-schema.md)
 - MCP tool bridge: [`docs/mcp-tool-bridge.md`](docs/mcp-tool-bridge.md)
 - Tool argument repair:
   [`docs/tool-argument-repair.md`](docs/tool-argument-repair.md)
