@@ -177,7 +177,7 @@ gateway blends that with observed reliability and stores the result in
 `models.score`:
 
 ```
-score = round(0.70 * capability_score + 0.30 * rel * 100 - 0.10 * latency_ema_ms, 2)
+score = round(0.70 * capability_score + 0.30 * rel * 100, 2)
 rel   = (successes + 0.5 * 5) / (attempts + 5)
 ```
 
