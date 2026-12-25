@@ -24,6 +24,7 @@ from tests.exerciser import (
     HttpClient,
     Sandbox,
     ToolError,
+    _judge,
     _local_stub,
     drive_anthropic,
     drive_openai,
@@ -362,6 +363,20 @@ class ReportedCaseTests(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             assert report(cases) == 0
         assert "passed 1 · failed 0 · skipped 1" in output.getvalue()
+
+    def test_judge_accepts_character_spaced_shell_output(self):
+        sandbox = Sandbox()
+        try:
+            run_tool(sandbox, "create_file", {"path": FILE_NAME, "content": FINAL_TEXT})
+            case = Case(
+                client="openai",
+                intended="model",
+                status=FAIL,
+                shell_output="4 note.txt\n0000000 b   e   t   a\n0000004",
+            )
+            assert _judge(case, sandbox).status == PASSED
+        finally:
+            shutil.rmtree(sandbox.root, ignore_errors=True)
 
 
 if __name__ == "__main__":

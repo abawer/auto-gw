@@ -118,7 +118,7 @@ cooldown; they lower the model's `score` via `record_outcome`.
 
 State lives in SQLite at `/data/gateway-state.db` inside the gateway container
 (the `gateway-db` volume, see [`deployment-layout.md`](deployment-layout.md)),
-with the `schema_version` column stamped to `SCHEMA_VERSION` (`1`). If the
+with the `schema_version` column stamped to `SCHEMA_VERSION` (`2`). If the
 database exists but has a missing/mismatched version or lacks the expected
 `models`/`providers` columns, it is wiped automatically (dropped and rebuilt)
 and a warning is logged — no migrations. Set `GATEWAY_STATE_DB=:memory:` to
@@ -147,6 +147,7 @@ CREATE TABLE models (
   name TEXT NOT NULL,                     -- human-readable name
   position INTEGER NOT NULL DEFAULT 0,     -- queue order (score tiebreaker)
   intentionally_rotated INTEGER NOT NULL DEFAULT 0, -- flagged by POST /cooldown
+  rotation_head INTEGER NOT NULL DEFAULT 0, -- successor served first after /cooldown
   attempts INTEGER NOT NULL DEFAULT 0,     -- total requests to this model
   successes INTEGER NOT NULL DEFAULT 0,   -- successful requests
   failures INTEGER NOT NULL DEFAULT 0,    -- failed requests
@@ -189,11 +190,13 @@ estimate. It is recomputed on reconciliation and after every recorded outcome
 score.
 
 The score is also the serving order (`StateStore.queue_rows`, used by
-`provider_snapshot()`): `intentionally_rotated` first, then `score` descending,
-then the smoothed success ratio, latency, and `position`. A request therefore
-tries the top-ranked available model instead of a sticky queue head, while
-`position` only breaks score ties. `/cooldown`-flagged candidates are walked
-last; failures need no cooldown because they already sink `score`.
+`provider_snapshot()`): `rotation_head` first, then `intentionally_rotated`,
+`score` descending, smoothed success ratio, latency, and `position`. A request
+tries the top-ranked available model, except that `/cooldown` marks its
+successor as `rotation_head` so that successor is next even if an older
+higher-scoring model exists. `position` only breaks score ties; flagged
+candidates are walked last. Failures need no cooldown because they already
+sink `score`.
 `/stats` sorts both `proxies` and each provider's `models` by `score` descending.
 
 Exemplar — a proven lower-capability model and an untested higher-capability
@@ -234,11 +237,18 @@ After m1 fails: m1 0/1, score 61.5
 ### Rotation
 
 - `POST /cooldown` with scope `model` or `provider`:
-  - Rotates away from the candidate a request would try now (highest score)
+  - Rotates away from the rotation head, or the highest-scoring eligible model
+  - Walks the score-ordered list and wraps around at the end
+  - Sets `rotation_head=1` on the successor, so it is served on the next request
   - Flags the demoted candidate `intentionally_rotated=1`, served last
-  - The successor is ranked first on the next request
-  - Clears `intentionally_rotated` when another candidate succeeds
+  - Clears flags and the head when another candidate succeeds (or the head fails)
   - Returns `cooled_down` (what was rotated) and `next` (what's now front)
+
+```sh
+./cli next   # cooled_down Solar-Pro-4 (81.8), next DeepSeek-V4.1-Flash (78.2)
+./cli next   # cooled_down DeepSeek-V4.1-Flash, next glm-4.7-flash (76.9)
+./cli next   # cooled_down glm-4.7-flash, next Solar-Pro-4  # wrapped
+```
 
 ### Stats
 

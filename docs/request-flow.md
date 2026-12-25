@@ -161,8 +161,9 @@ The blended score *is* the trial heuristic: 70% of it is benchmark capability,
 so an untested high-capability model outranks a proven low-capability one and
 is actually attempted, and 30% is the smoothed success ratio, so a model that
 keeps failing sinks on its own counters. Stored `position` only breaks score
-ties and backs `/cooldown`, which flags the demoted candidate so it is served
-last until another candidate succeeds.
+ties. `/cooldown` flags the demoted candidate (served last) and marks its
+successor as `rotation_head`, so the successor is served next even when an
+older higher-scoring candidate outranks it.
 
 A model with a known capability and no recorded attempts uses rel 1.0
 (optimistic) in that blend; the first outcome switches it to the smoothed
@@ -188,16 +189,19 @@ highest-capability untested model outranks a lower-capability proven one;
 its first outcome moves it to the smoothed estimate (1/1 -> 69.3 for
 Solar-Pro-4), and further successes raise it again.
 
-Edge — when the top-scored model is intentionally rotated away, `/candidate`
-returns the next available model instead:
+Edge — repeated `./cli next` walks score order and wraps. Each rotation marks
+the successor as the rotation head, so `/candidate` returns it regardless of
+the older candidates' scores:
 
 ```sh
-./cli next   # POST /cooldown flags Solar-Pro-4 as intentionally_rotated
+./cli next   # cooled_down Solar-Pro-4, next DeepSeek-V4.1-Flash
+./cli next   # cooled_down DeepSeek-V4.1-Flash, next glm-4.7-flash
+./cli next   # cooled_down glm-4.7-flash, next Solar-Pro-4  # wrapped
 ```
 
 ```json
-// GET /candidate now skips the rotated-away Solar-Pro-4
-{"name": "kilo-upstage-solar-mini-4-5-free", "provider": "kilo", "model": "upstage/solar-mini-4-5-free"}
+// GET /candidate after the first rotation
+{"name": "freebuff-deepseek-v4-1-flash", "provider": "freebuff", "model": "DeepSeek-V4.1-Flash"}
 ```
 
 ## Which model served a request?

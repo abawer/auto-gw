@@ -7,7 +7,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,7 +28,7 @@ DEFAULT_STATE_DB_PATH = "/data/gateway-state.db"
 # read. A file-backed DB whose schema version does not match is wiped
 # automatically (with a warning) instead of refusing to start or running
 # migrations.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 _SCHEMA = """
@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS models (
   name TEXT NOT NULL,
   position INTEGER NOT NULL DEFAULT 0,
   intentionally_rotated INTEGER NOT NULL DEFAULT 0,
+  rotation_head INTEGER NOT NULL DEFAULT 0,
   attempts INTEGER NOT NULL DEFAULT 0,
   successes INTEGER NOT NULL DEFAULT 0,
   failures INTEGER NOT NULL DEFAULT 0,
@@ -71,7 +72,7 @@ CREATE INDEX IF NOT EXISTS idx_providers_filter
 # indexed FK is the single join key for selection and stats.
 _MODEL_SELECT = """
 SELECT m.key, m.name, m.label, m.position, m.intentionally_rotated,
-       m.attempts, m.successes, m.failures, m.rotated,
+       m.rotation_head, m.attempts, m.successes, m.failures, m.rotated,
        m.latency_ema_ms, m.latency_samples,
        m.last_used_at, m.last_success_at, m.last_failure_at,
        m.capability_score, m.score,
@@ -87,6 +88,7 @@ JOIN providers AS p ON p.key = m.provider_key
 # these mutable stats columns.
 _SELECTION_ORDER = """
 ORDER BY
+  m.rotation_head DESC,
   COALESCE(m.score, -1.0) DESC,
   (m.successes + ? * ?) / (m.attempts + ?) DESC,
   CASE WHEN m.latency_samples >= ? AND m.latency_ema_ms IS NOT NULL THEN 0 ELSE 1 END,
@@ -98,11 +100,28 @@ ORDER BY
 # (named parameters so the queue filter and the ranking stay one query), but
 # the fallback queue position is only a tiebreaker: score decides what is
 # tried. A candidate demoted by ``POST /cooldown`` is flagged and stays behind
-# the un-flagged ones until a success clears the flags, so manual rotation
-# still steers the next request.
+# the un-flagged ones until a success clears the flags. The rotation head is
+# served first even when its score is lower, so ``next`` actually steers the
+# next request.
 _QUEUE_ORDER = """
 ORDER BY
+  m.rotation_head DESC,
   m.intentionally_rotated ASC,
+  COALESCE(m.score, -1.0) DESC,
+  (m.successes + :prior * :prior_weight) / (m.attempts + :prior_weight) DESC,
+  CASE
+    WHEN m.latency_samples >= :latency_samples AND m.latency_ema_ms IS NOT NULL
+    THEN 0 ELSE 1
+  END,
+  COALESCE(m.latency_ema_ms, 1.0e12) ASC,
+  m.position ASC
+"""
+
+# Pure ranking for the rotation walk: no rotation flags or head marker, so
+# repeated ``POST /cooldown`` advances through the same score order a request
+# would use. Named parameters keep it shared with the queue query below.
+_ROTATION_ORDER = """
+ORDER BY
   COALESCE(m.score, -1.0) DESC,
   (m.successes + :prior * :prior_weight) / (m.attempts + :prior_weight) DESC,
   CASE
@@ -301,6 +320,7 @@ def _snapshot_model(
         "active": active,
         "position": row["position"],
         "intentionally_rotated": bool(row["intentionally_rotated"]),
+        "rotation_head": bool(row["rotation_head"]),
         "available": bool(
             active
             and provider is not None
@@ -466,7 +486,14 @@ class StateStore:
             }
             for table in ("models", "providers")
         }
-        model_required = {"key", "name", "provider_key", "attempts", "score"}
+        model_required = {
+            "key",
+            "name",
+            "provider_key",
+            "attempts",
+            "score",
+            "rotation_head",
+        }
         provider_required = {"key", "active"}
         return bool(model_required <= columns.get("models", set())) and bool(
             provider_required <= columns.get("providers", set())
@@ -907,7 +934,9 @@ class StateStore:
             provider_key = self._provider_key(conn, key)
             if provider_key is None:
                 return False
-            conn.execute("UPDATE models SET intentionally_rotated = 0")
+            conn.execute(
+                "UPDATE models SET intentionally_rotated = 0, rotation_head = 0"
+            )
             conn.execute("UPDATE providers SET intentionally_rotated = 0")
             current = [
                 (r["provider_key"], r["key"])
@@ -931,6 +960,7 @@ class StateStore:
             provider_key = self._provider_key(conn, key)
             if provider_key is None:
                 return False
+            conn.execute("UPDATE models SET rotation_head = 0 WHERE key = ?", (key,))
             current = [
                 dict(r)
                 for r in conn.execute(
@@ -992,39 +1022,74 @@ class StateStore:
         query = f"{_MODEL_SELECT} WHERE {' AND '.join(clauses)} {_QUEUE_ORDER}"
         return [dict(row) for row in conn.execute(query, params)]
 
+    def _rotation_rows(self, conn: sqlite3.Connection) -> list[dict[str, object]]:
+        """Active models in pure score order, ignoring rotation state."""
+        params: dict[str, object] = {
+            "prior": SUCCESS_PRIOR,
+            "prior_weight": SUCCESS_PRIOR_WEIGHT,
+            "latency_samples": LATENCY_MIN_SAMPLES,
+        }
+        query = f"{_MODEL_SELECT} WHERE p.active = 1 {_ROTATION_ORDER}"
+        return [dict(row) for row in conn.execute(query, params)]
+
+    @staticmethod
+    def _is_flagged(row: Mapping[str, object]) -> bool:
+        return bool(
+            row["intentionally_rotated"] or row["provider_intentionally_rotated"]
+        )
+
+    def _rotation_front(
+        self, rows: Sequence[Mapping[str, object]]
+    ) -> dict[str, object] | None:
+        head = next((row for row in rows if row["rotation_head"]), None)
+        if head is not None and not self._is_flagged(head):
+            return dict(head)
+        return next((dict(row) for row in rows if not self._is_flagged(row)), None)
+
+    def _rotation_successor(
+        self,
+        rows: Sequence[Mapping[str, object]],
+        front: Mapping[str, object],
+        scope: str,
+    ) -> dict[str, object] | None:
+        index = next(
+            (i for i, row in enumerate(rows) if row["key"] == front["key"]), None
+        )
+        if index is None:
+            return None
+
+        def usable(row: Mapping[str, object]) -> bool:
+            if scope == "provider" and row["provider_key"] == front["provider_key"]:
+                return False
+            return row["key"] != front["key"]
+
+        after = rows[index + 1 :]
+        successor = next(
+            (row for row in after if usable(row) and not self._is_flagged(row)), None
+        )
+        if successor is None and not self._is_flagged(front):
+            successor = next((row for row in rows if usable(row)), None)
+        return dict(successor) if successor is not None else None
+
     def rotate_front(
         self, scope: str = "model"
     ) -> tuple[dict[str, object] | None, dict[str, object] | None]:
         """Intentionally rotate away from the candidate that would serve now.
 
-        The front is the highest-ranked eligible model, matching what a request
-        would try. Manual rotation never revives a previously rotated-away
-        model: the demoted candidates are
-        flagged (skipped until another rotation or a success clears flags) and
-        moved to the back of the queue, so they stay behind the active
-        candidates and are reached last if the request path falls that far.
+        The walk follows the blended-score order. A rotation head marker keeps
+        the chosen successor first on the next request even when an older,
+        higher-scoring candidate outranks it; earlier flags are cleared so
+        fallback can still reach those candidates.
         """
         with self._transaction() as conn:
-            rows = self._queue_rows(conn, include_flagged=True)
-            eligible = [
-                row
-                for row in rows
-                if not row["intentionally_rotated"]
-                and not row["provider_intentionally_rotated"]
-            ]
-            if not eligible:
-                return None, None
-            front = eligible[0]
-            successor = next(
-                (
-                    row
-                    for row in eligible[1:]
-                    if scope != "provider"
-                    or row["provider_key"] != front["provider_key"]
-                ),
-                None,
+            rows = self._rotation_rows(conn)
+            front = self._rotation_front(rows)
+            successor = (
+                self._rotation_successor(rows, front, scope)
+                if front is not None
+                else None
             )
-            if successor is None:
+            if front is None or successor is None:
                 return None, None
             demoted = [
                 row
@@ -1035,8 +1100,9 @@ class StateStore:
                 )
             ]
             demoted_keys = {row["key"] for row in demoted}
-            eligible_keys = {row["key"] for row in eligible}
-            conn.execute("UPDATE models SET intentionally_rotated = 0")
+            conn.execute(
+                "UPDATE models SET intentionally_rotated = 0, rotation_head = 0"
+            )
             conn.execute("UPDATE providers SET intentionally_rotated = 0")
             for entry in demoted:
                 conn.execute(
@@ -1049,17 +1115,19 @@ class StateStore:
                     "UPDATE providers SET intentionally_rotated = 1 WHERE key = ?",
                     (front["provider_key"],),
                 )
-            remaining = [
-                row
-                for row in eligible
-                if row["key"] != successor["key"] and row["key"] not in demoted_keys
+            conn.execute(
+                "UPDATE models SET rotation_head = 1 WHERE key = ?",
+                (successor["key"],),
+            )
+            ordered = [
+                successor,
+                *[
+                    row
+                    for row in rows
+                    if row["key"] not in demoted_keys | {successor["key"]}
+                ],
+                *demoted,
             ]
-            flagged_others = [
-                row
-                for row in rows
-                if row["key"] not in eligible_keys and row["key"] not in demoted_keys
-            ]
-            ordered = [successor, *remaining, *flagged_others, *demoted]
             self._reorder(
                 conn,
                 [(row["provider_key"], row["key"]) for row in ordered],

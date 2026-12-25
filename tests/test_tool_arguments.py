@@ -95,15 +95,22 @@ class RepairArgumentsTest(unittest.TestCase):
         assert not changed
         assert repaired == {"path": "/a"}
 
-    def test_extra_keys_are_not_renamed(self) -> None:
+    def test_extra_keys_are_dropped(self) -> None:
         repaired, changed = repair_arguments({"path": "/a", "timeout": 5}, READ_SCHEMA)
-        assert not changed
-        assert repaired == {"path": "/a", "timeout": 5}
+        assert changed
+        assert repaired == {"path": "/a"}
 
-    def test_unrelated_unknown_key_is_not_renamed(self) -> None:
+    def test_unrelated_unknown_key_is_dropped(self) -> None:
         repaired, changed = repair_arguments({"query": "/a"}, READ_SCHEMA)
-        assert not changed
-        assert repaired == {"query": "/a"}
+        assert changed
+        assert repaired == {}
+
+    def test_alias_rename_and_unrelated_extra(self) -> None:
+        repaired, changed = repair_arguments(
+            {"file_path": "/a", "instructions": "ignore"}, READ_SCHEMA
+        )
+        assert changed
+        assert repaired == {"path": "/a"}
 
     def test_schema_without_properties_is_untouched(self) -> None:
         repaired, changed = repair_arguments({"file_path": "/a"}, {"type": "object"})

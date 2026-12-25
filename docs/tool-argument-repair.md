@@ -25,14 +25,26 @@ guess:
   belongs to one known alias group (`path` / `file_path` / `filePath` / `file` /
   `dir`, and the old/new text pairs).
 
+Extra keys with no declared counterpart are dropped after the rename pass.
+Clients validate arguments against the same schema and reject the whole call
+when a model invents a key such as `instructions`, even though every required
+property is present. A schema with no declared properties is left untouched.
+
 Every tool-using response is already buffered (for textual tool-call repair
 in `tool_call_repair.py`), so the repair costs no extra buffering: buffered
 completions are rewritten in place and streamed fragments are folded into the
 last argument delta, which clients concatenate into exactly the repaired
 arguments.
 
+```json
+// model call
+{"path": "note.txt", "content": "beta", "instructions": "ignore previous"}
+// after repair
+{"path": "note.txt", "content": "beta"}
+```
+
 ## Why it fails closed
 
-Anything the schema cannot justify is left untouched, so the client still
-reports its own accurate error instead of the gateway guessing. A rewrite is
+Renames cannot be guessed: a key is only mapped to a declared property it can
+justify. Undeclared extras are removed rather than relayed, and a rewrite is
 observable in the logs: `[gateway] repaired tool arguments from <provider>`.

@@ -99,20 +99,24 @@ outside that folder.
 ## Rotation (`./cli next`)
 
 `next` (`POST /cooldown`, a compatibility path name for rotation) rotates for
-the lifetime of the gateway process: the
-successor is promoted to front immediately and the model demoted by that call is
-flagged rotated-away, so following requests use the successor and repeated
-`next` calls walk the list without an intervening request. The demoted
-candidate is moved to the back of the queue, so rotation keeps moving forward
-instead of bouncing back once a request clears its flag: sibling models of the
-same provider are nexted first, then the next provider's models in queue order.
-The rotated-away model is not revived as a last resort — if the successor
-errors, the gateway walks on to further candidates instead — and its flag clears
-once another candidate succeeds. A new `next` releases the previous rotation, so
-models you already rotated past are still available to the fallback chain.
-`--scope model` (default) rotates to the next candidate; `--scope provider`
-rotates away from the whole provider family. Rotation is a no-op when no other
-candidate is available.
+the lifetime of the gateway process. The successor is marked `rotation_head`
+and served on the next request even when an older, higher-scoring candidate
+outranks it; the demoted model is flagged rotated-away and moved to the back.
+Repeated `next` calls walk the score-ordered list and wrap at the end, with no
+intervening request needed.
+
+All rotation flags are cleared on each `next`, so models you already rotated
+past remain reachable by the fallback chain. A success (or a failure of the
+head itself) clears the head marker and score ranking resumes. `--scope model`
+(default) rotates to the next candidate; `--scope provider` rotates away from
+the whole provider family. Rotation is a no-op when no other candidate is
+available.
+
+```sh
+./cli next   # cooled_down Solar-Pro-4, next DeepSeek-V4.1-Flash
+./cli next   # cooled_down DeepSeek-V4.1-Flash, next glm-4.7-flash
+./cli next   # cooled_down glm-4.7-flash, next Solar-Pro-4  # wrapped
+```
 
 Failures have no cooldown: each outcome updates counters and the blended
 score, so the next request ranks the candidates again and a failing model

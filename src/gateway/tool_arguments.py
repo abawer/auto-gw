@@ -10,8 +10,10 @@ instead of asking again (OpenCode v2: ``Invalid arguments for tool "read":
 Repair is driven by the request's tool schemas, never by a guess at the
 model's intent: an unrecognised key is renamed only when the schema declares a
 property it is missing, and only when the two names are the same word modulo
-case/separators or belong to one known alias group. Anything else is left
-alone so the client still reports its own, accurate error.
+case/separators or belong to one known alias group. Extra keys with no declared
+counterpart are dropped, because clients validate arguments against that same
+schema and reject the whole call otherwise. A schema with no declared
+properties is left untouched.
 """
 
 from __future__ import annotations
@@ -115,16 +117,20 @@ def _plan_renames(
 def repair_arguments(
     arguments: Mapping[str, object], schema: Mapping[str, object]
 ) -> tuple[dict[str, object], bool]:
-    """Rename mismatched argument keys of one call, preserving their order."""
+    """Rename or drop undeclared argument keys, preserving their order."""
     if not isinstance(arguments, Mapping) or not isinstance(schema, Mapping):
         return dict(arguments) if isinstance(arguments, Mapping) else {}, False
-    renames = _plan_renames(arguments, schema)
-    if not renames:
+    declared = _properties(schema)
+    if not declared:
         return dict(arguments), False
+    renames = _plan_renames(arguments, schema)
     repaired: dict[str, object] = {}
     for key, value in arguments.items():
-        repaired[renames.get(key, key)] = value
-    return repaired, True
+        target = renames.get(key, key)
+        if target in declared:
+            repaired[target] = value
+    changed = bool(renames) or len(repaired) != len(arguments)
+    return repaired, changed
 
 
 def repair_arguments_json(text: object, schema: object) -> tuple[object, bool]:

@@ -85,13 +85,13 @@ Fallback order (port `8790`):
 - Failures have no cooldown: every outcome updates counters and recomputes
   the blended `score`, so the next request re-ranks candidates and a failing
   model sinks behind its siblings without a separate timer or scope.
-- Serving order is the blended `score`, not the stored queue head
-  (`StateStore.queue_rows`: `intentionally_rotated` first, then
+- Serving order is the blended `score`, with a rotation override
+  (`StateStore.queue_rows`: `rotation_head` first, then `intentionally_rotated`,
   `COALESCE(score,-1) DESC`, smoothed success ratio, latency, position).
   Capability is 70% of the score, so an untested high-capability model is
   actually tried before a proven low-capability one; `position` only breaks
-  score ties and backs `/cooldown`, which flags the demoted candidate so it is
-  served last. Both success and failure outcomes refresh the stored score
+  score ties. `/cooldown` sets `rotation_head` on its successor and flags the
+  demoted candidate so it is served last. Both success and failure outcomes refresh the stored score
   (`_refresh_model_score`), otherwise a failing untested model would keep its
   optimistic score and be retried forever.
 - State persists on the `gateway-db` Docker volume at `/data/gateway-state.db`
@@ -102,16 +102,14 @@ Fallback order (port `8790`):
   is the explicit opt-out for ephemeral deployments.
 - `./cli next` (`POST /cooldown`, a compatibility path name for intentional
   rotation, default scope `model`) rotates away from the
-  candidate a request would try now (the highest-ranked eligible model):
-  the successor is ranked first on the next request and the candidate demoted
-  by that call is flagged `intentionally_rotated` — served last until the next
-  rotation or another candidate succeeds. The demoted candidate is moved to
-  the back of the queue, so repeated `next` calls walk forward instead of
-  bouncing back once a request clears the flag: sibling models of the same
-  provider first, then the next provider's models. `provider` scope demotes
-  the whole family. An earlier rotation is released when `next` rotates
-  again, so fallback can still reach it. Skipped candidates stay behind the
-  active ones. Repeated `next` walks the list; no successor means no-op.
+  candidate a request would try now (the rotation head or highest-ranked
+  eligible model): the successor is marked `rotation_head=1`, so it is tried
+  next even when an older, higher-scoring candidate outranks it. The candidate
+  demoted by that call is flagged `intentionally_rotated` — served last until
+  the next rotation or another candidate succeeds — and moved to the back of
+  the queue. `provider` scope demotes the whole family. All flags are cleared
+  on each rotation, so earlier rotated models stay reachable by fallback.
+  Repeated `next` walks score order and wraps; no successor means no-op.
   A restart rebuilds the queue from discovery and clears the rotation.
 - Headless prompts travel on the CLI's **stdin**, never in argv
   (`src/headless/prompt.py`). Linux caps a single argv element at
@@ -130,7 +128,10 @@ Fallback order (port `8790`):
   or pi surface (`path`) gets renamed back, so the client does not reject the
   call (`Invalid arguments for tool "read": - path: Missing key`). Renames are
   limited to a missing declared property and a name that matches modulo
-  case/separators or in a known alias group; everything else is left alone.
+  case/separators or in a known alias group; undeclared keys with no
+  counterpart are dropped, so a model's extra `instructions` argument does not
+  get rejected by the client either. Schemas with no declared properties are
+  left untouched.
 - `reasoning_effort` is floored at `medium`; higher client values are kept.
 - MCP bridge invariants (headless providers — OpenCode CLI, Codex CLI, Pi):
   the CLI owns history after seeding, so a changed client history prefix or

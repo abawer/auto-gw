@@ -164,6 +164,40 @@ class StateStoreTests(unittest.TestCase):
         assert rows["m1"]["rotated"] == 1
         assert not rows["m2"]["intentionally_rotated"]
 
+    def test_repeated_rotation_walks_score_order_and_serves_successor(self):
+        self.store.reconcile(
+            [
+                {**_opencode_config("hot"), "capabilityScore": 90.0},
+                {**_opencode_config("mid"), "capabilityScore": 70.0},
+                {**_opencode_config("cold"), "capabilityScore": 40.0},
+            ]
+        )
+        successors = []
+        for _ in range(4):
+            demoted, successor = self.store.rotate_front("model")
+            assert demoted is not None
+            assert successor is not None
+            successors.append(successor["name"])
+            front = self.store.select_candidates(limit=1)[0]
+            assert front["key"] == successor["key"]
+        assert successors == ["mid", "cold", "hot", "mid"]
+
+    def test_rotation_head_clears_on_success_and_failure(self):
+        self.store.reconcile([_opencode_config("m1"), _opencode_config("m2")])
+        _, successor = self.store.rotate_front("model")
+        rows = {r["name"]: r for r in self.store.active_rows(include_flagged=True)}
+        assert rows[successor["name"]]["rotation_head"]
+        self.store.record_outcome(successor["key"], "success")
+        self.store.promote(successor["key"])
+        rows = {r["name"]: r for r in self.store.active_rows(include_flagged=True)}
+        assert not any(r["rotation_head"] for r in rows.values())
+
+        _, successor = self.store.rotate_front("model")
+        self.store.record_outcome(successor["key"], "failure")
+        self.store.demote(successor["key"])
+        rows = {r["name"]: r for r in self.store.active_rows(include_flagged=True)}
+        assert not any(r["rotation_head"] for r in rows.values())
+
     def test_queue_rows_ranks_untested_high_capability_first(self):
         self.store.reconcile(
             [

@@ -542,7 +542,10 @@ def _judge(case: Case, sandbox: Sandbox) -> Case:
         return _fail(case, f"file ended as {content!r}")
     if not case.shell_output:
         return _fail(case, "file edited but the shell tool never ran")
-    if FINAL_TEXT not in case.shell_output:
+    # `od -c` and similar readers print the content one character at a time;
+    # whitespace in their output is not a missing read-back.
+    shell_text = re.sub(r"\s+", "", case.shell_output)
+    if FINAL_TEXT not in shell_text:
         return _fail(
             case, f"shell output lacks {FINAL_TEXT!r}: {case.shell_output[:80]}"
         )
