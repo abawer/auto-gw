@@ -242,12 +242,17 @@ class CoverageSelfCheckTests(unittest.TestCase):
                 HttpClient(url, 20), ["openai", "anthropic"], 20, rounds=2, settle=0.05
             )
             assert cases
-            assert all(case.status == FAIL for case in cases)
+            # Serving follows the blended score, so a model that keeps
+            # answering 200 is tried first even between rounds; the walk then
+            # reports a fallen-back candidate as SKIP (never a pass).
+            assert all(case.status in (FAIL, SKIP) for case in cases)
+            assert any(case.status == FAIL for case in cases)
             assert "no file created" in cases[0].detail
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 assert report(cases) == 1
-            assert f"failed {len(cases)}" in output.getvalue()
+            failed = [case for case in cases if case.status == FAIL]
+            assert f"failed {len(failed)}" in output.getvalue()
         finally:
             gateway.shutdown()
             gateway.server_close()

@@ -131,7 +131,7 @@ opt out of persistence (state resets on restart); `./cli purge` removes the
 CREATE TABLE providers (
   key TEXT PRIMARY KEY,                    -- "kilo", "codex", etc.
   active INTEGER NOT NULL DEFAULT 1,       -- 1=active, 0=failed/notProbed
-  position INTEGER NOT NULL DEFAULT 0,     -- fallback order
+  position INTEGER NOT NULL DEFAULT 0,     -- queue order (score tiebreaker)
   cooldown_until REAL NOT NULL DEFAULT 0, -- Unix timestamp for family cooldown
   intentionally_rotated INTEGER NOT NULL DEFAULT 0, -- flagged by POST /cooldown
   last_discovery_at TEXT,                 -- ISO timestamp of last successful catalog fetch
@@ -146,7 +146,7 @@ CREATE TABLE models (
   key TEXT PRIMARY KEY,                    -- "kilo-stealth-tinsel-alpha"
   provider_key TEXT REFERENCES providers(key) ON DELETE SET NULL,
   name TEXT NOT NULL,                     -- human-readable name
-  position INTEGER NOT NULL DEFAULT 0,     -- fallback order within provider
+  position INTEGER NOT NULL DEFAULT 0,     -- queue order (score tiebreaker)
   cooldown_until REAL NOT NULL DEFAULT 0, -- Unix timestamp for model cooldown
   intentionally_rotated INTEGER NOT NULL DEFAULT 0, -- flagged by POST /cooldown
   attempts INTEGER NOT NULL DEFAULT 0,     -- total requests to this model
@@ -186,11 +186,18 @@ rel   = (successes + 0.5 * 5) / (attempts + 5)
 with a known capability and no recorded attempts is scored optimistically
 (reliability 1.0), so the best untested model is tried before a
 lower-capability proven one; its first outcome moves it to the normal smoothed
-estimate. It is recomputed on reconciliation and after every recorded outcome.
-Selection orders by `score` descending while excluding
-cooling/intentionally-rotated models, so the top-ranked *available* model is
-picked. `/stats` sorts both `proxies` and each provider's `models` by `score`
-descending.
+estimate. It is recomputed on reconciliation and after every recorded outcome
+(success *and* failure), so a failing untested model cannot keep its optimistic
+score.
+
+The score is also the serving order (`StateStore.queue_rows`, used by
+`provider_snapshot()`): `intentionally_rotated` first, then `score` descending,
+then the smoothed success ratio, latency, and `position`. A request therefore
+tries the top-ranked available model instead of a sticky queue head, while
+`position` only breaks score ties. Candidates in a failure cooldown and
+`/cooldown`-flagged ones are walked last (cooldowns are skipped outright), so
+the highest-ranked *available* model is attempted first. `/stats` sorts both
+`proxies` and each provider's `models` by `score` descending.
 
 Exemplar — a proven lower-capability model and an untested higher-capability
 model:
@@ -223,8 +230,9 @@ smoothed estimate (1/1 -> 69.3), and further successes raise it again.
 ### Rotation
 
 - `POST /cooldown` with scope `model` or `provider`:
-  - Demotes current candidate to back of queue, sets `intentionally_rotated=1`
-  - Promotes next candidate to front
+  - Rotates away from the candidate a request would try now (highest score)
+  - Flags the demoted candidate `intentionally_rotated=1`, served last
+  - The successor is ranked first on the next request
   - Clears `intentionally_rotated` when another candidate succeeds
   - Returns `cooled_down` (what was rotated) and `next` (what's now front)
 

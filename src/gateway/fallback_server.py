@@ -159,8 +159,15 @@ class FallbackServer(ThreadingHTTPServer):
         )
 
     def provider_snapshot(self) -> list[ProviderAdapter]:
+        """Candidates in fallback order: blended score first, then the queue.
+
+        Ranking, not a sticky queue head, decides what is tried: a proven
+        model and an untested one are compared on the same score. Position
+        order (promote/demote/rotate) only breaks ties, so a successful model
+        that loses on score is still reachable through ``/cooldown``.
+        """
         with self.providers_lock:
-            rows = self.store.active_rows(include_cooling=True, include_flagged=True)
+            rows = self.store.queue_rows(include_cooling=True, include_flagged=True)
             snapshot = [
                 self.adapters[row["key"]] for row in rows if row["key"] in self.adapters
             ]
@@ -196,7 +203,7 @@ class FallbackServer(ThreadingHTTPServer):
         self.store.record_outcome(adapter.key, outcome, latency_ms=latency_ms)
 
     def promote_adapter(self, adapter: ProviderAdapter) -> None:
-        """Promote a successful model to the front by identity, under the store lock."""
+        """Record a success in the queue (scores already rank the next request)."""
         if adapter.key is None:
             return
         if self.store.promote(adapter.key):

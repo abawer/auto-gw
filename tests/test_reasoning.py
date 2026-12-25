@@ -63,6 +63,8 @@ class ReasoningGatewayTests(GatewayTestCase):
             ("high", "high"),
             ("xhigh", "xhigh"),
         ]:
+            seen_first = len(first.calls)
+            seen_second = len(second.calls)
             payload = {"model": "auto", "messages": [{"role": "user", "content": "hi"}]}
             if requested is not None:
                 payload["reasoning_effort"] = requested
@@ -70,8 +72,12 @@ class ReasoningGatewayTests(GatewayTestCase):
                 gateway_url + "/v1", "/chat/completions", payload
             )
             assert status == 200
-            assert first.calls[-1][1]["reasoning_effort"] == expected
-            assert second.calls[-1][1]["reasoning_effort"] == expected
+            # Serving follows the blended score, so the 429 site is retried
+            # only until it ranks below the healthy one; whatever was attempted
+            # carries the shaped effort.
+            attempts = first.calls[seen_first:] + second.calls[seen_second:]
+            assert attempts
+            assert all(call[1]["reasoning_effort"] == expected for call in attempts)
 
 
 if __name__ == "__main__":

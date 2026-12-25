@@ -97,6 +97,25 @@ ORDER BY
   p.position ASC, m.position ASC
 """
 
+# Serving order. Same blended score and smoothed ratio as ``_SELECTION_ORDER``
+# (named parameters so the queue filter and the ranking stay one query), but
+# the fallback queue position is only a tiebreaker: score decides what is
+# tried. A candidate demoted by ``POST /cooldown`` is flagged and stays behind
+# the un-flagged ones until a success clears the flags, so manual rotation
+# still steers the next request.
+_QUEUE_ORDER = """
+ORDER BY
+  m.intentionally_rotated ASC,
+  COALESCE(m.score, -1.0) DESC,
+  (m.successes + :prior * :prior_weight) / (m.attempts + :prior_weight) DESC,
+  CASE
+    WHEN m.latency_samples >= :latency_samples AND m.latency_ema_ms IS NOT NULL
+    THEN 0 ELSE 1
+  END,
+  COALESCE(m.latency_ema_ms, 1.0e12) ASC,
+  m.position ASC
+"""
+
 
 def _empty_counter() -> dict[str, int]:
     return {"total": 0, "succeeded": 0, "failed": 0}
@@ -854,6 +873,10 @@ class StateStore:
                     """,
                     (now, key),
                 )
+                # Failures lower the smoothed success ratio, so they must move
+                # the blended score too; otherwise a model that keeps failing
+                # would keep the optimistic untested score and be retried.
+                _refresh_model_score(conn, key)
 
     def in_cooldown(self, key: str, *, now: float | None = None) -> bool:
         epoch = self._epoch(now)
@@ -1004,35 +1027,65 @@ class StateStore:
             self._reorder(conn, ordered)
         return True
 
+    def queue_rows(
+        self,
+        *,
+        include_cooling: bool = True,
+        include_flagged: bool = True,
+        now: float | None = None,
+    ) -> list[dict[str, object]]:
+        """Candidates in serving order: blended score, then the queue position.
+
+        The blended score already carries capability (70%) and observed
+        reliability (30%), so ranking on it is the trial heuristic: an untested
+        high-capability model outranks a proven low-capability one, and a model
+        that keeps failing sinks on its own counters. Position (promote/demote/
+        rotate) breaks score ties only.
+        """
+        with self._lock:
+            return self._queue_rows(
+                self._conn,
+                include_cooling=include_cooling,
+                include_flagged=include_flagged,
+                now=now,
+            )
+
     def _queue_rows(
         self,
         conn: sqlite3.Connection,
         *,
         include_cooling: bool = True,
         include_flagged: bool = True,
+        now: float | None = None,
     ) -> list[dict[str, object]]:
         clauses = ["p.active = 1"]
-        params: list[object] = []
+        params: dict[str, object] = {
+            "prior": SUCCESS_PRIOR,
+            "prior_weight": SUCCESS_PRIOR_WEIGHT,
+            "latency_samples": LATENCY_MIN_SAMPLES,
+        }
         if not include_cooling:
-            epoch = self._epoch()
-            clauses.append("m.cooldown_until <= ?")
-            clauses.append("p.cooldown_until <= ?")
-            params.extend([epoch, epoch])
+            epoch = self._epoch(now)
+            clauses.append("m.cooldown_until <= :epoch")
+            clauses.append("p.cooldown_until <= :epoch")
+            params["epoch"] = epoch
         if not include_flagged:
             clauses.append("m.intentionally_rotated = 0")
             clauses.append("p.intentionally_rotated = 0")
-        query = f"{_MODEL_SELECT} WHERE {' AND '.join(clauses)} ORDER BY m.position ASC"
+        query = f"{_MODEL_SELECT} WHERE {' AND '.join(clauses)} {_QUEUE_ORDER}"
         return [dict(row) for row in conn.execute(query, params)]
 
     def rotate_front(
         self, scope: str = "model"
     ) -> tuple[dict[str, object] | None, dict[str, object] | None]:
-        """Intentionally rotate away from the front candidate.
+        """Intentionally rotate away from the candidate that would serve now.
 
-        Manual rotation overrides transient cooldowns but never revives a
-        previously rotated-away model. Demoted candidates are moved to the back
-        and flagged; the successor is promoted to front immediately. Ordering
-        follows the current queue (position), not success ranking.
+        The front is the highest-ranked eligible model, matching what a request
+        would try. Manual rotation overrides transient cooldowns but never
+        revives a previously rotated-away model: the demoted candidates are
+        flagged (skipped until another rotation or a success clears flags) and
+        moved to the back of the queue, so they stay behind the active
+        candidates and are reached last if the request path falls that far.
         """
         with self._transaction() as conn:
             rows = self._queue_rows(conn, include_cooling=True, include_flagged=True)

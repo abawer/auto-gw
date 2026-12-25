@@ -147,6 +147,88 @@ class StateStoreTests(unittest.TestCase):
         assert rows["m1"]["rotated"] == 1
         assert not rows["m2"]["intentionally_rotated"]
 
+    def test_queue_rows_ranks_untested_high_capability_first(self):
+        self.store.reconcile(
+            [
+                {**_opencode_config("proven"), "capabilityScore": 60.0},
+                {**_opencode_config("untested"), "capabilityScore": 90.0},
+            ]
+        )
+        proven = self.store.key_for("opencode", "proven")
+        for _ in range(20):
+            self.store.record_outcome(proven, "success", latency_ms=100.0)
+        names = [row["name"] for row in self.store.queue_rows()]
+        # Proven low capability vs untested high capability: the score blend
+        # (not the sticky queue head) decides what is tried first.
+        assert names == ["untested", "proven"]
+
+    def test_queue_rows_sinks_a_failing_model_behind_the_proven_one(self):
+        self.store.reconcile(
+            [
+                {**_opencode_config("flaky"), "capabilityScore": 70.0},
+                {**_opencode_config("proven"), "capabilityScore": 60.0},
+            ]
+        )
+        flaky = self.store.key_for("opencode", "flaky")
+        proven = self.store.key_for("opencode", "proven")
+        for _ in range(10):
+            self.store.record_outcome(flaky, "failure")
+        for _ in range(10):
+            self.store.record_outcome(proven, "success", latency_ms=100.0)
+        # Failures move the stored score (0.7*70 + 0.3*(2.5/15)*100 = 54) below
+        # the proven model (0.7*60 + 0.3*(12.5/15)*100 = 67).
+        names = [row["name"] for row in self.store.queue_rows()]
+        assert names == ["proven", "flaky"]
+        # Capability is 70% of the score, so a much higher-capability model
+        # still outranks a proven one after a bad streak.
+        self.store.reconcile(
+            [
+                {**_opencode_config("flaky"), "capabilityScore": 95.0},
+                {**_opencode_config("proven"), "capabilityScore": 60.0},
+            ]
+        )
+        names = [row["name"] for row in self.store.queue_rows()]
+        assert names == ["flaky", "proven"]
+
+    def test_queue_rows_breaks_score_ties_by_position(self):
+        self.store.reconcile(
+            [
+                {**_opencode_config("m1"), "capabilityScore": 70.0},
+                {**_opencode_config("m2"), "capabilityScore": 70.0},
+                {**_opencode_config("m3"), "capabilityScore": 70.0},
+            ]
+        )
+        self.store.promote(self.store.key_for("opencode", "m2"))
+        names = [row["name"] for row in self.store.queue_rows()]
+        assert names == ["m2", "m1", "m3"]
+
+    def test_queue_rows_keeps_rotated_candidate_behind_unflagged_ones(self):
+        self.store.reconcile(
+            [
+                {**_opencode_config("big"), "capabilityScore": 90.0},
+                {**_opencode_config("small"), "capabilityScore": 40.0},
+            ]
+        )
+        demoted, successor = self.store.rotate_front("model")
+        assert demoted["name"] == "big"
+        assert successor["name"] == "small"
+        names = [row["name"] for row in self.store.queue_rows()]
+        # Manual rotation still steers: the flagged model is served last even
+        # though its blended score is higher.
+        assert names == ["small", "big"]
+
+    def test_queue_rows_can_exclude_cooling_candidates(self):
+        self.store.reconcile(
+            [
+                {**_opencode_config("hot"), "capabilityScore": 90.0},
+                {**_opencode_config("cold"), "capabilityScore": 40.0},
+            ]
+        )
+        self.store.cool_down(self.store.key_for("opencode", "hot"), "model", 60)
+        assert [row["name"] for row in self.store.queue_rows()] == ["hot", "cold"]
+        filtered = self.store.queue_rows(include_cooling=False)
+        assert [row["name"] for row in filtered] == ["cold"]
+
     def test_stats_snapshot_shows_all_rows_including_unassigned(self):
         self.store.reconcile([_opencode_config("m1")])
         snap = self.store.stats_snapshot()

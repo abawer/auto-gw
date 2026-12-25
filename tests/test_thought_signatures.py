@@ -98,18 +98,20 @@ class ThoughtSignatureCacheTests(unittest.TestCase):
 
 class ThoughtSignatureGatewayTests(GatewayTestCase):
     def _front_provider(self, gateway_server, adapter, attempts=100):
-        """Force `adapter` to the front, re-applying until the order sticks.
+        """Make `adapter` the candidate the next request tries.
 
-        Promotion is bookkeeping the relay performs after the response reaches
-        the client, so a re-order made too early is undone by the previous
-        request's late promotion. Re-applying the order and confirming it after
-        a short pause leaves no such promotion pending.
+        Serving order is the blended score, so promoting a lower-ranked model
+        would be re-ranked straight back. Rotating (`/cooldown` model scope)
+        flags the current front as skipped, which is how a client steers the
+        gateway to a specific provider.
         """
         for _ in range(attempts):
-            gateway_server.promote_adapter(adapter)
-            time.sleep(0.02)
             if gateway_server.provider_snapshot()[0] is adapter:
                 return True
+            _, successor = gateway_server.rotate_front("model")
+            if successor is None:
+                return False
+            time.sleep(0.02)
         return False
 
     def test_caches_and_restores_google_thought_signatures_for_json_and_sse(self):

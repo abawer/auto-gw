@@ -73,7 +73,8 @@ unavailable-model, payment, and unprocessable-entity (422) errors are
 retryable, so the gateway continues to the next candidate/provider. On a
 retryable error the gateway itself rotates: the failing candidate is demoted to
 the back of the queue and the request walks on to the next candidate, whose
-success promotes it to front.
+success promotes it there; the next request is ordered by the blended score
+(see [Model scoring and selection](#model-scoring-and-selection)).
 
 When every candidate fails with a rotation-causing error (401/402/403/408/425/429/502/503/504/507), the gateway suppresses the upstream body and returns its own message with the same status (`All providers are temporarily unavailable`, or `Provider request rejected`), so clients never see provider internals the gateway already rotated past. Non-rotation errors (for example a 400 about the request itself) are relayed verbatim, since the gateway cannot fix those.
 
@@ -141,17 +142,24 @@ discovery (catalog)                request path
 models.dev/OpenRouter/             client -> /v1/chat/completions
 LCB/ALL-Bench/EvalPlus                     |
        |                                  v
-   capability_score           forwarding: walk candidates in order
-       |                          (score desc, skip cooling/flagged)
-       v                                  |
-blend with success ratio                  v
-score = .70*cap + .30*rel*100        first 2xx serves the request
-       |                                  |
-       +--------> models.score <-------- outcome recorded
-                       |                    (score refreshed)
-                       v
-              /stats sorted by score
+   capability_score           forwarding: walk candidates by queue_rows()
+       |                      (flagged last, then score desc, ratio, latency,
+       v                       position; skip cooling/flagged)
+blend with success ratio                  |
+score = .70*cap + .30*rel*100             v
+       |                            first 2xx serves the request
+       +--------> models.score <----------+
+                       |            outcome recorded (success or failure)
+                       v                    refreshes the score
+              /stats sorted by score  -> next request re-ranks
 ```
+
+The blended score *is* the trial heuristic: 70% of it is benchmark capability,
+so an untested high-capability model outranks a proven low-capability one and
+is actually attempted, and 30% is the smoothed success ratio, so a model that
+keeps failing sinks on its own counters. Stored `position` only breaks score
+ties and backs `/cooldown`, which flags the demoted candidate so it is served
+last until another candidate succeeds.
 
 A model with a known capability and no recorded attempts uses rel 1.0
 (optimistic) in that blend; the first outcome switches it to the smoothed
@@ -211,6 +219,6 @@ gateway reports the resolved provider and upstream model in a few places:
   groups the same models per provider. Stats are backed by the SQLite file on
   the `gateway-db` volume (see [Gateway state and discovery](#gateway-state-and-discovery))
   and survive restarts/redeploys.
-- `GET /candidate` returns the current front provider/model
-  (`{"name", "provider", "model"}`) without rotating the queue; `404` when no
-  providers are configured.
+- `GET /candidate` returns the model a request would try now — the
+  highest-ranked eligible model — as `{"name", "provider", "model"}` without
+  rotating anything; `404` when no providers are configured.

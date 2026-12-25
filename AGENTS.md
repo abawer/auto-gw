@@ -85,16 +85,25 @@ Fallback order (port `8790`):
   sibling model can remediate them (free-pi CLI 503s are model-scoped too).
   Other headless 5xx cool the provider family; HTTP 5xx without quota signals
   get no cooldown.
+- Serving order is the blended `score`, not the stored queue head
+  (`StateStore.queue_rows`: `intentionally_rotated` first, then
+  `COALESCE(score,-1) DESC`, smoothed success ratio, latency, position).
+  Capability is 70% of the score, so an untested high-capability model is
+  actually tried before a proven low-capability one; `position` only breaks
+  score ties and backs `/cooldown`, which flags the demoted candidate so it is
+  served last. Both success and failure outcomes refresh the stored score
+  (`_refresh_model_score`), otherwise a failing untested model would keep its
+  optimistic score and be retried forever.
 - State persists on the `gateway-db` Docker volume at `/data/gateway-state.db`
   (`SCHEMA_VERSION` marker in `schema_version`); discovery refreshes it at
   startup and every interval. A file whose version or columns this build does
   not understand is wiped automatically (logged with a warning) — there are no
   migrations — and `./cli purge` removes the volume. `GATEWAY_STATE_DB=:memory:`
   is the explicit opt-out for ephemeral deployments.
-- `./cli next` (`POST /cooldown`, default scope `model`) rotates for the life
-  of the process:
-  the successor is promoted to front immediately and the candidate demoted
-  by that call is flagged `intentionally_rotated` — skipped until the next
+- `./cli next` (`POST /cooldown`, default scope `model`) rotates away from the
+  candidate a request would try now (the highest-ranked eligible model):
+  the successor is ranked first on the next request and the candidate demoted
+  by that call is flagged `intentionally_rotated` — served last until the next
   rotation or another candidate succeeds. The demoted candidate is moved to
   the back of the queue, so repeated `next` calls walk forward instead of
   bouncing back once a request clears the flag: sibling models of the same

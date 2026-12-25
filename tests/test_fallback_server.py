@@ -516,6 +516,63 @@ class FallbackServerTests(GatewayTestCase):
         finally:
             server.server_close()
 
+    def test_request_tries_the_highest_scored_model_not_the_queue_head(self):
+        low_url, low = self.start_upstream(
+            lambda _payload: {"status": 200, "body": b'{"ok":"low"}'}
+        )
+        high_url, high = self.start_upstream(
+            lambda _payload: {"status": 200, "body": b'{"ok":"high"}'}
+        )
+        _, gateway_url = self.start_gateway(
+            [
+                {
+                    "name": "opencode-low",
+                    "baseUrl": low_url + "/v1",
+                    "model": "low",
+                    "capabilityScore": 40.0,
+                },
+                {
+                    "name": "opencode-high",
+                    "baseUrl": high_url + "/v1",
+                    "model": "high",
+                    "capabilityScore": 90.0,
+                },
+            ]
+        )
+        status, headers, body = self.request(
+            gateway_url + "/v1",
+            "/chat/completions",
+            {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert status == 200
+        assert body == b'{"ok":"high"}'
+        # The first entry in the queue is not sticky: the blended score decides
+        # which model a request tries first.
+        assert headers.get("X-Fallback-Provider") == "opencode-high"
+        assert len(high.calls) == 1
+        assert len(low.calls) == 0
+
+    def test_serving_order_follows_recorded_outcomes(self):
+        providers = [
+            {
+                "name": f"opencode-{model}",
+                "baseUrl": "http://127.0.0.1:1/v1",
+                "model": model,
+                "capabilityScore": score,
+            }
+            for model, score in (("good", 60.0), ("bad", 70.0))
+        ]
+        server = FallbackServer(("127.0.0.1", 0), providers, ["auto"])
+        try:
+            assert [p.model for p in server.provider_snapshot()] == ["bad", "good"]
+            bad = server.provider_snapshot()[0]
+            for _ in range(20):
+                server.record_outcome(bad, "failure")
+            # The failing model sinks below the proven one on its own counters.
+            assert [p.model for p in server.provider_snapshot()] == ["good", "bad"]
+        finally:
+            server.server_close()
+
     def test_rotation_still_advances_after_a_fully_failed_request(self):
         providers = [
             {
