@@ -305,8 +305,6 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
                     "model": "gemini-3.5-flash-lite",
                     "addMissingGoogleThoughtSignatures": True,
                     "retryStatuses": [429],
-                    # Isolate signature-flush behavior from provider cooldown.
-                    "providerCooldownSeconds": 0,
                 },
                 {
                     "name": "freebuff",
@@ -441,7 +439,10 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
             a for a in gateway_server.provider_snapshot() if a.name == "google-native"
         ).signature_cache
         native_cache.put("hdr:session-alpha", {"call_old": "sig_old"})
-        status, _, _ = self.request(
+        # A newer success on the backup can outrank the native model again;
+        # steer the next request back to native before checking its cache.
+        assert self._front_provider(gateway_server, native_adapter)
+        status, headers, _ = self.request(
             gateway_url + "/v1",
             "/chat/completions",
             {
@@ -451,6 +452,7 @@ class ThoughtSignatureGatewayTests(GatewayTestCase):
             extra_headers=session_headers,
         )
         assert status == 200
+        assert headers.get("X-Fallback-Provider") == "google-native"
         assert "call_old" not in native_cache.get_session_signatures(
             "hdr:session-alpha"
         )

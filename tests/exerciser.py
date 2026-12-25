@@ -5,7 +5,8 @@ Drives the gateway's two client types — OpenAI-compatible
 `/v1/chat/completions` (pi, OpenCode) and Anthropic `/v1/messages`
 (Claude Code) — through one tool flow against every provider the gateway
 reports in `GET /stats`, rotating the queue with `POST /cooldown`
-(`./cli next`) between rounds. The flow is create a file, edit it, then read it
+(`./cli next`, intentional rotation only) between rounds. The flow is create a
+file, edit it, then read it
 back with the shell tool.
 
 Tool calls are executed by this harness, the way a client executes them, and

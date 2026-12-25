@@ -106,10 +106,7 @@ class FallbackServer(ThreadingHTTPServer):
     def _build_adapters(self, configs: list[dict[str, object]]) -> None:
         with self.providers_lock:
             live = {
-                row["key"]: row
-                for row in self.store.active_rows(
-                    include_cooling=True, include_flagged=True
-                )
+                row["key"]: row for row in self.store.active_rows(include_flagged=True)
             }
             for config in configs:
                 family = self._family(config)
@@ -167,7 +164,7 @@ class FallbackServer(ThreadingHTTPServer):
         that loses on score is still reachable through ``/cooldown``.
         """
         with self.providers_lock:
-            rows = self.store.queue_rows(include_cooling=True, include_flagged=True)
+            rows = self.store.queue_rows(include_flagged=True)
             snapshot = [
                 self.adapters[row["key"]] for row in rows if row["key"] in self.adapters
             ]
@@ -254,9 +251,7 @@ class FallbackServer(ThreadingHTTPServer):
 
     def _refresh_flags(self) -> None:
         with self.providers_lock:
-            for row in self.store.active_rows(
-                include_cooling=True, include_flagged=True
-            ):
+            for row in self.store.active_rows(include_flagged=True):
                 adapter = self.adapters.get(row["key"])
                 if adapter is not None:
                     adapter.intentionally_rotated = bool(row["intentionally_rotated"])

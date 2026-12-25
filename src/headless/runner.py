@@ -6,7 +6,6 @@ from src.headless.messages import content_text
 
 DEFAULT_HEADLESS_TIMEOUT_SECONDS = 45.0
 DEFAULT_HEADLESS_BUDGET_SECONDS = 25.0
-DEFAULT_HEADLESS_COOLDOWN_SECONDS = 300.0
 
 
 def _message_text(message: Mapping[str, object]) -> str | None:

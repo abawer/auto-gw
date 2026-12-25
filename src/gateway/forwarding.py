@@ -115,7 +115,7 @@ def write_chunk(handler: object, data: bytes) -> None:
 
 
 class _ForwardContext:
-    """Per-request fallback state: attempt deadlines, deferred cooldowns, capture."""
+    """Per-request fallback state: attempt deadlines, deferred rotation, capture."""
 
     def __init__(
         self, handler: object, server: object, payload: dict[str, object]
@@ -131,7 +131,6 @@ class _ForwardContext:
         self.headless_deadline = None
         self.last_retryable = None
         self.deferred = []
-        self._cooldown_logged = set()
         self.skipped_budget_logged = False
         self.session_id = handler.headers.get("X-OpenCode-Session") or str(uuid.uuid4())
         self.session_key = request_session_key(handler.headers, payload)
@@ -568,7 +567,7 @@ class _ForwardContext:
             if time.monotonic() >= self.deadline:
                 break
             # Intentionally rotated-away adapters are never revived as a
-            # last resort; failure-cooled ones still are.
+            # last resort.
             if getattr(adapter, "intentionally_rotated", False):
                 continue
             if self.run_attempt(index, adapter):
@@ -762,14 +761,7 @@ def forward(handler: object, server: object, payload: dict[str, object]) -> None
     """Try providers in server order, promoting the first 2xx responder to index 0."""
     context = _ForwardContext(handler, server, payload)
     for index, adapter in enumerate(context.snapshot):
-        if adapter.in_cooldown() or getattr(adapter, "intentionally_rotated", False):
-            if adapter.family not in context._cooldown_logged:
-                print(
-                    f"[fallback] skipping in-cooldown candidates for "
-                    f"provider family {adapter.family} ({adapter.name}/{adapter.model})",
-                    flush=True,
-                )
-                context._cooldown_logged.add(adapter.family)
+        if getattr(adapter, "intentionally_rotated", False):
             context.deferred.append((index, adapter))
             continue
         if context.run_attempt(index, adapter):

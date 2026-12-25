@@ -24,7 +24,7 @@ one model, `auto`; the server owns provider routing and credentials.
 | `src/gateway/anthropic_request.py` | Anthropic Messages request → gateway chat payload (system, tool_use/tool_result, tools, images, thinking) |
 | `src/gateway/anthropic_response.py` | OpenAI response → Anthropic message / SSE events, plus Anthropic-shaped errors |
 | `src/gateway/forwarding.py` | Fallback chain; streamed/chunked response relay |
-| `src/providers/adapter.py` | Upstream provider calls and retry/cooldown policy |
+| `src/providers/adapter.py` | Upstream provider calls and retry policy |
 | `src/ops/config.py` | Env + blacklist validation; provider/model selection (OpenCode, Codex, FreePi, Kilo, Gemini, Freebuff) |
 | `src/providers/opencode.py` | OpenCode free chat/tool-capable model discovery (fetched once at startup) |
 | `src/providers/freebuff.py` | Freebuff proxy free-model discovery (fetched once at startup) |
@@ -44,7 +44,7 @@ one model, `auto`; the server owns provider routing and credentials.
 | `src/gateway/tool_call_repair.py`, `src/gateway/tool_arguments.py` | Textual tool-call fence repair; schema-driven tool argument-key repair |
 | `tests/exerciser.py` | Client-surface × provider tool-call coverage (create + edit + shell run; live or `--self-check`) |
 | `src/gateway/reasoning.py` | `reasoning_effort` floor |
-| `src/gateway/state_store.py` | SQLite provider/model state on the `gateway-db` volume (membership on `models.provider_key`): counters, response-time stats, cooldowns, rotation, blended `score`; selection and stats queries |
+| `src/gateway/state_store.py` | SQLite provider/model state on the `gateway-db` volume (membership on `models.provider_key`): counters, response-time stats, rotation, blended `score`; selection and stats queries |
 | `src/gateway/discovery.py` | Startup + interval discovery (`DISCOVERY_INTERVAL_MINUTES`, default 30) and the `Event.wait` scheduler |
 | `src/gateway/gateway_errors.py` | `GatewayRequestError` |
 | `src/ops/management.py`, `src/ops/deploy.py` | `./cli deploy\|check\|logs\|stats\|next\|purge`; provisioning and secrets bootstrap |
@@ -82,11 +82,9 @@ Fallback order (port `8790`):
   error the gateway itself rotates: the failing candidate is demoted to the
   back of the queue and the first 2xx responder is promoted to front (by
   identity, not snapshot index).
-- Failure cooldown scope: quota/rate-limit/auth failures cool the whole
-  provider family; 400/404/409/422 and 503 cool only the failing model, so a
-  sibling model can remediate them (free-pi CLI 503s are model-scoped too).
-  Other headless 5xx cool the provider family; HTTP 5xx without quota signals
-  get no cooldown.
+- Failures have no cooldown: every outcome updates counters and recomputes
+  the blended `score`, so the next request re-ranks candidates and a failing
+  model sinks behind its siblings without a separate timer or scope.
 - Serving order is the blended `score`, not the stored queue head
   (`StateStore.queue_rows`: `intentionally_rotated` first, then
   `COALESCE(score,-1) DESC`, smoothed success ratio, latency, position).
@@ -102,7 +100,8 @@ Fallback order (port `8790`):
   not understand is wiped automatically (logged with a warning) — there are no
   migrations — and `./cli purge` removes the volume. `GATEWAY_STATE_DB=:memory:`
   is the explicit opt-out for ephemeral deployments.
-- `./cli next` (`POST /cooldown`, default scope `model`) rotates away from the
+- `./cli next` (`POST /cooldown`, a compatibility path name for intentional
+  rotation, default scope `model`) rotates away from the
   candidate a request would try now (the highest-ranked eligible model):
   the successor is ranked first on the next request and the candidate demoted
   by that call is flagged `intentionally_rotated` — served last until the next
@@ -112,8 +111,7 @@ Fallback order (port `8790`):
   provider first, then the next provider's models. `provider` scope demotes
   the whole family. An earlier rotation is released when `next` rotates
   again, so fallback can still reach it. Skipped candidates stay behind the
-  active ones. Transient failure cooldowns do not block `next`: it walks the
-  queue order. Repeated `next` walks the list; no successor means no-op.
+  active ones. Repeated `next` walks the list; no successor means no-op.
   A restart rebuilds the queue from discovery and clears the rotation.
 - Headless prompts travel on the CLI's **stdin**, never in argv
   (`src/headless/prompt.py`). Linux caps a single argv element at
@@ -159,7 +157,7 @@ Fallback order (port `8790`):
   body, `[gateway] served by …` log line, and `GET /stats`.
 - The Anthropic surface (`/v1/messages`) is a translation layer over the same
   chain, not a second path. It must keep going through `forward()` so routing,
-  rotation, cooldowns, stats, and the signature cache stay shared. Invariants:
+  rotation, stats, and the signature cache stay shared. Invariants:
   tool-call IDs are passed through unchanged (the MCP bridge matches parked
   calls by ID), responses are buffered before translation (tool-call repair
   already buffers every tool-using stream), a single-model gateway routes any
@@ -382,8 +380,8 @@ Running bare (`python3 -m src.gateway.serve`) needs the env config and
   - Text should be concise: one idea per paragraph, no restated context or
     filler. Prefer a table/list when the content is enumerable.
   - Every behavioral doc should include a copy-pasteable exemplar for the
-    happy path and the main failure/edge case (fallback, cooldown,
-    tool-result continuation, ranking/selection).
+    happy path and the main failure/edge case (fallback, reranking after a
+    failure, tool-result continuation, ranking/selection).
   - Keep exemplars in sync with code: when endpoints, schemas, env vars,
     fallback order, or CLI commands change, update the matching doc's
     diagram/exemplar and the README operational sections in the same change.

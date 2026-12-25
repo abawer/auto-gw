@@ -44,7 +44,6 @@ class ReasoningGatewayTests(GatewayTestCase):
                     "retryStatuses": [429],
                     # A 429 now cools the provider down; disable it here so this
                     # test isolates reasoning-effort shaping on both providers.
-                    "providerCooldownSeconds": 0,
                 },
                 {"name": "second", "baseUrl": second_url + "/v1", "model": "m2"},
             ]

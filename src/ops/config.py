@@ -164,7 +164,6 @@ def _kilo_provider(base_url: str, model: str, api_key: str | None) -> dict[str, 
     provider = {
         "name": f"kilo-{_provider_slug(model)}",
         "providerFamily": "kilo",
-        "providerCooldownSeconds": 60,
         "baseUrl": base_url,
         "model": model,
         "retryStatuses": list(KILO_RETRY_STATUSES),
@@ -217,7 +216,6 @@ def _open_code_provider(
     provider = {
         "name": f"opencode-{model}",
         "providerFamily": "opencode",
-        "providerCooldownSeconds": 300,
         "baseUrl": base_url,
         "model": model,
         "opencodeHeadless": not bool(api_key),
@@ -288,7 +286,6 @@ def _codex_provider(
     return {
         "name": f"codex-{_provider_slug(model)}",
         "providerFamily": "codex",
-        "providerCooldownSeconds": 300,
         "model": model,
         "codexHeadless": True,
         "codexCommand": command,
@@ -401,7 +398,6 @@ def _freepi_provider(
     configured: dict[str, object] = {
         "name": f"freepi-{_provider_slug(name_model)}",
         "providerFamily": "freepi",
-        "providerCooldownSeconds": 300,
         "model": model,
         "freepiHeadless": True,
         "freepiCommand": command,
@@ -451,7 +447,6 @@ def _zai_provider(base_url: str, model: str, zai_api_key: str) -> dict[str, obje
     return {
         "name": f"zai-{_provider_slug(model)}",
         "providerFamily": "zai",
-        "providerCooldownSeconds": 60,
         "baseUrl": base_url,
         "model": model,
         "apiKey": zai_api_key,
@@ -485,7 +480,6 @@ def _google_provider(gemini_api_key: str | None) -> dict[str, object]:
     return {
         "name": "google-native",
         "providerFamily": "google-native",
-        "providerCooldownSeconds": 60,
         "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
         "model": "gemini-3.5-flash-lite",
         "apiKey": gemini_api_key,
@@ -517,7 +511,6 @@ def _freebuff_provider(
     return {
         "name": f"freebuff-{_provider_slug(model)}",
         "providerFamily": "freebuff",
-        "providerCooldownSeconds": 60,
         "baseUrl": base_url,
         "model": model,
         "apiKey": freebuff_api_key,

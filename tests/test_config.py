@@ -241,7 +241,7 @@ class ConfigTests(unittest.TestCase):
         assert 402 in providers[0]["retryStatuses"]
         kilo = next(p for p in providers if p["name"].startswith("kilo-"))
         assert kilo["providerFamily"] == "kilo"
-        assert kilo["providerCooldownSeconds"] == 60
+        assert "providerCooldownSeconds" not in kilo
         assert kilo["baseUrl"] == "https://ai-gateway.kilo.ai/api/v1"
         assert "apiKey" not in kilo
         assert 422 in kilo["retryStatuses"]
@@ -402,7 +402,7 @@ class ConfigTests(unittest.TestCase):
         assert zai["name"] == "zai-glm-4-7-flash"
         assert zai["baseUrl"] == "https://api.z.ai/api/paas/v4"
         assert zai["apiKey"] == "test-zai-key"
-        assert zai["providerCooldownSeconds"] == 60
+        assert "providerCooldownSeconds" not in zai
         assert zai["retryStatuses"] == [
             400,
             401,

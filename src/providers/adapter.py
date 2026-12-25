@@ -37,7 +37,6 @@ from src.headless.opencode.runner import extract_fatal_stderr_error
 from src.headless.opencode.runner import parse_json_output as opencode_parse_json_output
 from src.headless.prompt import prompt_stdin
 from src.headless.runner import (
-    DEFAULT_HEADLESS_COOLDOWN_SECONDS,
     DEFAULT_HEADLESS_TIMEOUT_SECONDS,
     classify_headless_error,
     render_prompt_for_headless,
@@ -45,128 +44,29 @@ from src.headless.runner import (
 from src.providers.codex import DEFAULT_CODEX_COMMAND
 
 STREAM_READ_TIMEOUT_SECONDS = 60
-DEFAULT_PROVIDER_COOLDOWN_SECONDS = 60.0
-PROVIDER_COOLDOWN_MARKERS = (
-    "rate limit",
-    "usage limit",
-    "limit reached",
-    "quota",
-    "too many requests",
-)
-
-
-def cooldown_scope(
-    status: int, body: object = b"", headless: bool = False
-) -> str | None:
-    """Classify a retryable failure as provider-wide, model-only, or none.
-
-    Quota/rate-limit/auth failures are scoped to the whole provider family:
-    on free tiers one model hitting 429 means its siblings will too.
-    Model-missing/bad-model/conflict/unprocessable and 503 service-unavailable
-    failures stay scoped to that single model: on free-pi a 503 is remediated
-    by switching to a sibling model, so siblings must stay usable.
-    """
-    if isinstance(body, (bytes, bytearray)):
-        text = body.decode("utf-8", errors="replace").lower()
-    else:
-        text = str(body or "").lower()
-    if status == 429 or any(marker in text for marker in PROVIDER_COOLDOWN_MARKERS):
-        return "provider"
-    if status in (401, 402, 403):
-        return "provider"
-    if status in (400, 404, 409, 422, 428, 503):
-        return "model"
-    if headless and status >= 500:
-        return "provider"
-    return None
 
 
 class Provider:
     """Shared state for one provider family (one upstream account/endpoint).
 
-    A provider owns everything that must not be duplicated per model:
-    provider-wide and per-model cooldowns, and the Gemini thought-signature
-    cache. Model candidates (:class:`ProviderAdapter`) delegate to it.
+    The Gemini thought-signature cache is shared by every model of a family.
+    Model candidates (:class:`ProviderAdapter`) delegate to it.
     """
 
     def __init__(
         self,
         family: str,
-        cooldown_seconds: float,
         signature_cache: ThoughtSignatureCache | None,
     ) -> None:
         self.family = family
-        self.cooldown_seconds = float(cooldown_seconds)
         self.signature_cache = signature_cache
-        self._lock = threading.Lock()
-        self._provider_cooldown_until = 0.0
-        self._model_cooldown_until = {}
 
     @classmethod
     def from_config(cls, config: Mapping[str, object]) -> Provider:
         family = config.get("providerFamily") or provider_family(
             config.get("name", "provider")
         )
-        return cls(
-            family,
-            _provider_cooldown_seconds(config, family),
-            ThoughtSignatureCache.from_config(config),
-        )
-
-    def in_cooldown(self, model: str | None = None) -> bool:
-        if self.cooldown_seconds <= 0:
-            return False
-        now = time.monotonic()
-        with self._lock:
-            if now < self._provider_cooldown_until:
-                return True
-            return model is not None and now < self._model_cooldown_until.get(
-                model, 0.0
-            )
-
-    def mark_cooldown(
-        self, scope: str | None = "provider", model: str | None = None
-    ) -> None:
-        if self.cooldown_seconds <= 0 or scope is None:
-            return
-        until = time.monotonic() + self.cooldown_seconds
-        with self._lock:
-            if scope == "provider":
-                self._provider_cooldown_until = until
-            elif model is not None:
-                self._model_cooldown_until[model] = until
-
-    def clear_cooldown(self, model: str | None = None) -> None:
-        with self._lock:
-            self._provider_cooldown_until = 0.0
-            if model is not None:
-                self._model_cooldown_until.pop(model, None)
-
-
-def _provider_cooldown_seconds(config: Mapping[str, object], family: str) -> float:
-    configured = config.get("providerCooldownSeconds")
-    if configured is None:
-        configured = config.get("headlessCooldownSeconds")
-    if configured is not None:
-        return float(configured)
-    env_value = os.environ.get("PROVIDER_COOLDOWN_SECONDS")
-    if env_value is not None:
-        return float(env_value)
-    if (
-        config.get("opencodeHeadless")
-        or config.get("codexHeadless")
-        or family in {"opencode", "codex"}
-    ):
-        env_name = (
-            "CODEX_HEADLESS_COOLDOWN_SECONDS"
-            if config.get("codexHeadless") or family == "codex"
-            else "OPENCODE_HEADLESS_COOLDOWN_SECONDS"
-        )
-        headless = os.environ.get(env_name)
-        return float(
-            DEFAULT_HEADLESS_COOLDOWN_SECONDS if headless is None else headless
-        )
-    return DEFAULT_PROVIDER_COOLDOWN_SECONDS
+        return cls(family, ThoughtSignatureCache.from_config(config))
 
 
 def _header(headers: object, name: str) -> object:
@@ -193,9 +93,9 @@ def _retry_response(
 class ProviderAdapter:
     """One schedulable model candidate within a provider.
 
-    Transport/auth/execution config lives here per model, but shared
-    provider state (cooldowns, Gemini signature cache) is delegated to
-    :class:`Provider`, so sibling models under one family share it.
+    Transport/auth/execution config lives here per model, but the shared
+    Gemini signature cache is delegated to :class:`Provider`, so sibling
+    models under one family share it.
     """
 
     def __init__(
@@ -213,9 +113,9 @@ class ProviderAdapter:
         self.family = self.provider.family
         self.store = store
         self.key = key
-        # Set by intentional rotation (POST /cooldown) only, never by a
-        # failure cooldown: forwarding skips flagged adapters and never
-        # revives them as a last resort until another adapter succeeds.
+        # Set by intentional rotation (POST /cooldown) only. Forwarding skips
+        # flagged adapters and never revives them as a last resort until
+        # another adapter succeeds.
         self.intentionally_rotated = False
         self._load_identity()
         self._load_behavior()
@@ -256,7 +156,6 @@ class ProviderAdapter:
         self.freepi_provider = self.config.get("freepiProvider")
         self.bridge_max_retries = self._bridge_retry_setting()
         self.headless_timeout_seconds = self._timeout_setting()
-        self.headless_cooldown_seconds = self.provider.cooldown_seconds
 
     @property
     def headless(self) -> bool:
@@ -299,34 +198,6 @@ class ProviderAdapter:
         if self.store is not None:
             self.key = self.store.key_for(self.family, self.model)
         return self.key
-
-    def in_cooldown(self) -> bool:
-        key = self._store_key()
-        if self.store is not None and key is not None:
-            return self.store.in_cooldown(key)
-        return self.provider.in_cooldown(self.model)
-
-    def mark_cooldown(self, scope: str = "provider") -> None:
-        key = self._store_key()
-        if self.store is not None and key is not None:
-            self.store.cool_down(key, scope, self.provider.cooldown_seconds)
-            return
-        self.provider.mark_cooldown(scope, self.model)
-
-    def clear_cooldown(self) -> None:
-        key = self._store_key()
-        if self.store is not None and key is not None:
-            self.store.clear_cooldown(key)
-            return
-        self.provider.clear_cooldown(self.model)
-
-    def _apply_cooldown(
-        self, status: int, body: object = b"", headless: bool = False
-    ) -> str | None:
-        scope = cooldown_scope(status, body, headless=headless)
-        if scope is not None:
-            self.mark_cooldown(scope)
-        return scope
 
     def _build_body(
         self, payload: Mapping[str, object], session_key: str
@@ -403,9 +274,6 @@ class ProviderAdapter:
             if not self.retry_on_network_error:
                 raise
             return _retry_response(self.name, 502, network_error=True)
-        # Transient network/5xx HTTP failures other than 503 intentionally get
-        # no cooldown: cooldown_scope() returns None for them outside
-        # quota/auth signals.
         print(f"[fallback] {self.name} returned HTTP {upstream.status}", flush=True)
         if upstream.status in self.retry_statuses:
             return self._retry_result(upstream)
@@ -432,7 +300,6 @@ class ProviderAdapter:
     def _retry_result(self, upstream: object) -> dict[str, object]:
         body = upstream.read()
         upstream.close()
-        self._apply_cooldown(upstream.status, body)
         return _retry_response(
             self.name,
             upstream.status,
@@ -444,8 +311,6 @@ class ProviderAdapter:
         self, upstream: object, session_key: str, used_cached: bool
     ) -> dict[str, object]:
         status = upstream.status
-        if 200 <= status < 300:
-            self.clear_cooldown()
         self._sync_signature_cache(status, session_key, used_cached)
         capture = None
         if self.signature_cache is not None and 200 <= status < 300:
@@ -525,7 +390,6 @@ class ProviderAdapter:
             )
         except ToolBridgeError as error:
             return self._bridge_failure(error)
-        self.clear_cooldown()
         return self._completion_result(
             decision.text, list(decision.tool_calls), body, session_key
         )
@@ -536,7 +400,6 @@ class ProviderAdapter:
         status = classify_headless_error(str(error))
         if status not in self.retry_statuses:
             status = 502
-        self._apply_cooldown(status, str(error), headless=True)
         return _retry_response(
             self.name,
             status,
@@ -585,7 +448,6 @@ class ProviderAdapter:
     ) -> dict[str, object]:
         if not self.retry_on_network_error and error is not None:
             raise error
-        self.mark_cooldown()
         return _retry_response(self.name, 502, network_error=True)
 
     def _run_process(
@@ -714,7 +576,6 @@ class ProviderAdapter:
         text, error_message = parser(output["stdout"])
         if output["early_error"] or output["returncode"] != 0 or not text:
             return self._headless_failure(output, error_message)
-        self.clear_cooldown()
         return self._headless_success(text, body, session_key)
 
     def _headless_failure(
@@ -730,7 +591,6 @@ class ProviderAdapter:
         )
         headers = {"Content-Type": "application/json; charset=utf-8"}
         if status in self.retry_statuses:
-            self._apply_cooldown(status, combined, headless=True)
             return _retry_response(
                 self.name, status, self._error_body(message), headers
             )

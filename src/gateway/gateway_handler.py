@@ -76,7 +76,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             {"name": front.name, "provider": front.family, "model": front.model},
         )
 
-    def _cooldown(self) -> None:
+    def _rotate(self) -> None:
         payload = self._read_payload()
         if payload is None:
             return
@@ -84,7 +84,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if scope not in ("provider", "model"):
             send_json(self, 400, {"error": {"message": "Invalid cooldown scope"}})
             return
-        rows = self.server.store.active_rows(include_cooling=True, include_flagged=True)
+        rows = self.server.store.active_rows(include_flagged=True)
         if not rows:
             send_json(self, 400, {"error": {"message": "No providers configured"}})
             return
@@ -113,7 +113,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
         if path == "/cooldown":
-            self._cooldown()
+            self._rotate()
             return
         if path == "/v1/messages":
             self._anthropic(serve_messages)

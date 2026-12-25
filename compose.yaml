@@ -69,7 +69,7 @@ volumes:
   freebuff-proxy-data:
     name: freebuff-proxy-data
     external: true
-  # Gateway state (scores, counters, cooldowns, rotations) lives on its own
+  # Gateway state (scores, counters, rotations) lives on its own
   # volume so restarts/redeploys keep it; `./cli purge` removes it.
   gateway-db:
     name: gateway-db

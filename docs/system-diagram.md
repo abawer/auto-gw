@@ -15,7 +15,7 @@ flowchart LR
   end
 
   subgraph Server["Gateway container :8790"]
-    GW["Fallback gateway<br/>/v1/chat/completions + /v1/messages<br/>routing, rotation, cooldowns, stats"]
+    GW["Fallback gateway<br/>/v1/chat/completions + /v1/messages<br/>routing, rotation, scoring, stats"]
     BL["blacklist.json<br/>read-only model filter"]
     BRIDGE["MCP tool bridge<br/>POST /internal/bridge/call<br/>loopback only"]
   end

@@ -18,7 +18,7 @@ from urllib.request import Request, urlopen
 
 MAIN_CONTAINER = "model-fallback-gateway"
 COMPOSE_SERVICES = ("gateway", "freebuff-proxy")
-# Durable gateway state (scores, counters, cooldowns) lives on this volume;
+# Durable gateway state (scores, counters, rotations) lives on this volume;
 # purge removes it so a purge starts with a clean slate.
 STATE_VOLUME = "gateway-db"
 HEALTH_ENDPOINTS = (

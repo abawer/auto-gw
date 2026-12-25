@@ -135,14 +135,12 @@ class GatewayHandlerTests(GatewayTestCase):
                 {
                     "name": "opencode-first",
                     "providerFamily": "opencode",
-                    "providerCooldownSeconds": 60,
                     "baseUrl": first_url + "/v1",
                     "model": "first-model",
                 },
                 {
                     "name": "opencode-second",
                     "providerFamily": "opencode",
-                    "providerCooldownSeconds": 60,
                     "baseUrl": second_url + "/v1",
                     "model": "second-model",
                 },
@@ -260,22 +258,19 @@ class GatewayHandlerTests(GatewayTestCase):
                 {
                     "name": "opencode-first",
                     "providerFamily": "opencode",
-                    "providerCooldownSeconds": 60,
                     "baseUrl": "http://127.0.0.1:1/v1",
                     "model": "first-model",
                 },
                 {
                     "name": "opencode-second",
                     "providerFamily": "opencode",
-                    "providerCooldownSeconds": 60,
                     "baseUrl": "http://127.0.0.1:1/v1",
                     "model": "second-model",
                 },
             ]
         )
-        # Provider scope would cool the whole family, so there is no
-        # successor in another family: rotation is a no-op (twice), with
-        # no state change and no rotated stat recorded.
+        # Provider scope has no successor outside this family, so rotation
+        # is a no-op (twice), with no state change and no rotated stat.
         for _ in range(2):
             status, _, body = self.request(
                 gateway_url, "/cooldown", {"scope": "provider"}
@@ -290,7 +285,6 @@ class GatewayHandlerTests(GatewayTestCase):
             "second-model",
         ]
         assert not any(p.intentionally_rotated for p in server.provider_snapshot())
-        assert not any(p.in_cooldown() for p in server.provider_snapshot())
         stats = server.store.stats_snapshot()
         proxies = stats["proxies"]
         if isinstance(proxies, dict):
@@ -304,7 +298,6 @@ class GatewayHandlerTests(GatewayTestCase):
             [
                 {
                     "name": f"p-{model}",
-                    "providerCooldownSeconds": 60,
                     "baseUrl": "http://127.0.0.1:1/v1",
                     "model": model,
                 }
@@ -335,7 +328,7 @@ class GatewayHandlerTests(GatewayTestCase):
         assert by_model["m2"].intentionally_rotated
         assert not by_model["m3"].intentionally_rotated
 
-    def test_manual_rotation_clears_successor_failure_cooldown(self):
+    def test_manual_rotation_selects_successor(self):
         first_url, first = self.start_upstream(
             lambda _body: {"status": 200, "body": b'{"ok":"first"}'}
         )
@@ -345,38 +338,30 @@ class GatewayHandlerTests(GatewayTestCase):
         third_url, third = self.start_upstream(
             lambda _body: {"status": 200, "body": b'{"ok":"third"}'}
         )
-        server, gateway_url = self.start_gateway(
+        _, gateway_url = self.start_gateway(
             [
                 {
                     "name": "opencode-first",
                     "providerFamily": "opencode",
-                    "providerCooldownSeconds": 300,
                     "baseUrl": first_url + "/v1",
                     "model": "first-model",
                 },
                 {
                     "name": "freepi-second",
                     "providerFamily": "freepi",
-                    "providerCooldownSeconds": 300,
                     "baseUrl": second_url + "/v1",
                     "model": "second-model",
                 },
                 {
                     "name": "kilo-third",
                     "providerFamily": "kilo",
-                    "providerCooldownSeconds": 300,
                     "baseUrl": third_url + "/v1",
                     "model": "third-model",
                 },
             ]
         )
-        # The successor is still cooling from an earlier failure when the
-        # user rotates to it; the manual rotation must win.
-        server.provider_snapshot()[1].mark_cooldown("provider")
-
         status, _, _ = self.request(gateway_url, "/cooldown", {"scope": "model"})
         assert status == 200
-        assert not server.provider_snapshot()[0].in_cooldown()
 
         status, headers, body = self.request(
             gateway_url + "/v1",
@@ -404,21 +389,18 @@ class GatewayHandlerTests(GatewayTestCase):
             [
                 {
                     "name": "first",
-                    "providerCooldownSeconds": 60,
                     "baseUrl": first_url + "/v1",
                     "model": "first-model",
                     "retryStatuses": [429],
                 },
                 {
                     "name": "second",
-                    "providerCooldownSeconds": 60,
                     "baseUrl": second_url + "/v1",
                     "model": "second-model",
                     "retryStatuses": [429],
                 },
                 {
                     "name": "third",
-                    "providerCooldownSeconds": 60,
                     "baseUrl": third_url + "/v1",
                     "model": "third-model",
                 },
@@ -461,7 +443,6 @@ class GatewayHandlerTests(GatewayTestCase):
             [
                 {
                     "name": name,
-                    "providerCooldownSeconds": 60,
                     "baseUrl": urls[name] + "/v1",
                     "model": f"{name}-model",
                     "retryStatuses": [429],

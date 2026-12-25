@@ -98,7 +98,8 @@ outside that folder.
 
 ## Rotation (`./cli next`)
 
-`next` (`POST /cooldown`) rotates for the lifetime of the gateway process: the
+`next` (`POST /cooldown`, a compatibility path name for rotation) rotates for
+the lifetime of the gateway process: the
 successor is promoted to front immediately and the model demoted by that call is
 flagged rotated-away, so following requests use the successor and repeated
 `next` calls walk the list without an intervening request. The demoted
@@ -108,14 +109,11 @@ same provider are nexted first, then the next provider's models in queue order.
 The rotated-away model is not revived as a last resort — if the successor
 errors, the gateway walks on to further candidates instead — and its flag clears
 once another candidate succeeds. A new `next` releases the previous rotation, so
-models you already rotated past are still available to the fallback chain. A
-failure cooldown does not block `next`; it always advances in queue order, and
-rotating to a candidate clears its failure cooldown so the next request actually
-tries it instead of skipping to whatever sits behind it. `--scope model`
-(default) rotates to the next candidate; `--scope provider` rotates away from
-the whole provider family. Rotation is a no-op when no other candidate is
-available.
+models you already rotated past are still available to the fallback chain.
+`--scope model` (default) rotates to the next candidate; `--scope provider`
+rotates away from the whole provider family. Rotation is a no-op when no other
+candidate is available.
 
-Failure cooldowns are separate: quota/rate-limit/auth errors cool the whole
-provider family, while 400/404/409/422 and 503 (including 503s from the free-pi
-CLI) cool only the failing model, so a sibling model can serve the next request.
+Failures have no cooldown: each outcome updates counters and the blended
+score, so the next request ranks the candidates again and a failing model
+falls behind its siblings.

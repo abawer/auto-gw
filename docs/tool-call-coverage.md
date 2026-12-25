@@ -9,7 +9,8 @@ after changes to clients, API surfaces, provider paths, or tool handling.
 `/v1/chat/completions` and Anthropic `/v1/messages`) through one tool flow —
 create a file, edit it, then read it back with the shell — against every
 provider the gateway reports in `GET /stats`, reading the current front with
-`GET /candidate` and rotating the queue with `POST /cooldown` between rounds.
+`GET /candidate` and rotating the queue with `POST /cooldown` (intentional
+rotation, not a failure cooldown) between rounds.
 Tool calls are executed by the harness, exactly where a client would execute
 them.
 

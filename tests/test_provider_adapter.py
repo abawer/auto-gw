@@ -5,7 +5,7 @@ from unittest import mock
 
 from src.gateway.tool_bridge import BridgeDecision, ToolBridgeError
 from src.headless.freepi.runner import DEFAULT_EXTENSION
-from src.providers.adapter import Provider, ProviderAdapter, cooldown_scope
+from src.providers.adapter import Provider, ProviderAdapter
 from tests.gateway_support import capture_prompt_stdin, fake_popen
 
 
@@ -404,62 +404,12 @@ class ProviderAdapterTests(unittest.TestCase):
         )
         assert not adapter.headless
 
-    def test_headless_adapter_marks_and_clears_cooldown(self):
-        adapter = ProviderAdapter(
-            {
-                "name": "opencode",
-                "model": "m1",
-                "opencodeHeadless": True,
-                "headlessCooldownSeconds": 60,
-            }
-        )
-
-        assert not adapter.in_cooldown()
-        adapter.mark_cooldown()
-        assert adapter.in_cooldown()
-        adapter.clear_cooldown()
-        assert not adapter.in_cooldown()
-
-    def test_http_providers_also_honor_cooldown(self):
-        adapter = ProviderAdapter(
-            {
-                "name": "http",
-                "baseUrl": "http://127.0.0.1:1/v1",
-                "model": "m1",
-                "providerCooldownSeconds": 60,
-            }
-        )
-
-        adapter.mark_cooldown()
-
-        assert adapter.in_cooldown()
-        adapter.clear_cooldown()
-        assert not adapter.in_cooldown()
-
-    def test_cooldown_scope_classification(self):
-        assert cooldown_scope(429) == "provider"
-        assert cooldown_scope(403, b'{"error":"quota exceeded"}') == "provider"
-        assert cooldown_scope(400, b"usage limit reached") == "provider"
-        assert cooldown_scope(401) == "provider"
-        assert cooldown_scope(402) == "provider"
-        assert cooldown_scope(404) == "model"
-        assert cooldown_scope(400, b"bad model id") == "model"
-        assert cooldown_scope(409) == "model"
-        assert cooldown_scope(428) == "model"
-        assert cooldown_scope(422) == "model"
-        assert cooldown_scope(422, b"unprocessable entity") == "model"
-        assert cooldown_scope(502) is None
-        assert cooldown_scope(503) == "model"
-        assert cooldown_scope(503, headless=True) == "model"
-        assert cooldown_scope(503, b'{"error":"quota exceeded"}') == "provider"
-        assert cooldown_scope(502, headless=True) == "provider"
-
-    def test_sibling_models_share_provider_cooldown_but_not_model_cooldown(self):
+    def test_provider_state_is_only_the_shared_signature_cache(self):
         provider = Provider.from_config(
             {
                 "name": "kilo-a",
                 "providerFamily": "kilo",
-                "providerCooldownSeconds": 60,
+                "addMissingGoogleThoughtSignatures": True,
             }
         )
         first = ProviderAdapter(
@@ -472,15 +422,9 @@ class ProviderAdapterTests(unittest.TestCase):
         )
         assert first.provider is sibling.provider
         assert first.family == "kilo"
-
-        first.mark_cooldown("model")
-        assert first.in_cooldown()
-        assert not sibling.in_cooldown()
-
-        first.clear_cooldown()
-        first.mark_cooldown("provider")
-        assert first.in_cooldown()
-        assert sibling.in_cooldown()
+        assert first.signature_cache is sibling.signature_cache
+        assert not hasattr(first, "in_cooldown")
+        assert not hasattr(provider, "mark_cooldown")
 
 
 if __name__ == "__main__":

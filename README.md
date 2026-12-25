@@ -145,7 +145,7 @@ discovered from their catalogs; there are no `*_MODELS` pin lists to maintain
 Discovery runs at startup and then every `DISCOVERY_INTERVAL_MINUTES` (default
 30); see
 [`docs/request-flow.md`](docs/request-flow.md) for the chain, retry, rotation
-and cooldown rules.
+and score-based failure handling.
 
 ### Provider variables
 

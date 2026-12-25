@@ -1,9 +1,9 @@
 # Request flow and routing — design
 
 Status: **implemented**. Routing lives in `src/gateway/forwarding.py` (fallback
-chain, streamed relay), `src/providers/adapter.py` (upstream calls, retry and
-cooldown policy), `src/ops/config.py` (env validation, provider selection),
-`src/gateway/state_store.py` (counters, cooldowns, rotation),
+chain, streamed relay), `src/providers/adapter.py` (upstream calls and retry
+policy), `src/ops/config.py` (env validation, provider selection),
+`src/gateway/state_store.py` (counters, scoring, rotation),
 `src/gateway/discovery.py` (startup + interval discovery), and
 `src/gateway/reasoning.py` / `src/gateway/thought_signatures.py` for the two
 request-shaping rules below.
@@ -99,7 +99,7 @@ may log prompts; do not send confidential data.
 
 ## Gateway state and discovery
 
-Provider/model identity, counters, response times, cooldowns, and rotation
+Provider/model identity, counters, response times, scores, and rotation
 flags live in SQLite (`src/gateway/state_store.py`, stdlib only) in a file
 mounted on its own Docker volume:
 
@@ -147,7 +147,7 @@ LCB/ALL-Bench/EvalPlus                     |
        |                                  v
    capability_score           forwarding: walk candidates by queue_rows()
        |                      (flagged last, then score desc, ratio, latency,
-       v                       position; skip cooling/flagged)
+       v                       position)
 blend with success ratio                  |
 score = .70*cap + .30*rel*100             v
        |                            first 2xx serves the request
@@ -180,19 +180,23 @@ Exemplar — `/candidate` and the top of `/stats` after a mix of outcomes:
 {"model": "upstage/solar-mini-4-5-free", "provider": "kilo", "score": 68.7, "capability_score": 66, "available": true, "requests": {"total": 5, "succeeded": 5, "failed": 0}}
 ```
 
-The top entry is the highest blended score among available models; cooling,
-intentional rotation, and provider-family cooldowns exclude a model from the
-front even if its raw score is high. A model with a known capability and no
+The top entry is the highest blended score among available models; intentional
+rotation excludes a model from the front even if its raw score is high.
+Failures need no cooldown because they already lower `score`. A model with a known capability and no
 recorded attempts is scored optimistically (reliability 1.0), so the
 highest-capability untested model outranks a lower-capability proven one;
 its first outcome moves it to the smoothed estimate (1/1 -> 69.3 for
 Solar-Pro-4), and further successes raise it again.
 
-Edge — when the top-scored model is cooling, `/candidate` returns the next
-available model instead:
+Edge — when the top-scored model is intentionally rotated away, `/candidate`
+returns the next available model instead:
+
+```sh
+./cli next   # POST /cooldown flags Solar-Pro-4 as intentionally_rotated
+```
 
 ```json
-// Solar-Pro-4 has cooldown_until in the future; /candidate skips it
+// GET /candidate now skips the rotated-away Solar-Pro-4
 {"name": "kilo-upstage-solar-mini-4-5-free", "provider": "kilo", "model": "upstage/solar-mini-4-5-free"}
 ```
 

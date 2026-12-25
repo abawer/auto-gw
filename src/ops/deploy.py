@@ -688,7 +688,7 @@ def ensure_docker_volumes() -> None:
     """Create the persistent data volumes that back the deployed services.
 
     `freebuff-proxy-data` holds the Freebuff proxy catalog; `gateway-db`
-    holds gateway state (scores, counters, cooldowns) on /data inside the
+    holds gateway state (scores, counters, rotations) on /data inside the
     gateway container. Both are required before `compose up`, otherwise the
     gateway would start without a state volume.
     """

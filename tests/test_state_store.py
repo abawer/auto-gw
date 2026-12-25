@@ -30,16 +30,14 @@ class StateStoreTests(unittest.TestCase):
         row = self.store.active_rows()[0]
         assert row["capability_score"] == 77.5
 
-    def test_reconcile_preserves_keys_stats_and_cooldowns(self):
+    def test_reconcile_preserves_keys_and_stats(self):
         self.store.reconcile([_opencode_config("m1")])
         key = self.store.key_for("opencode", "m1")
         self.store.record_outcome(key, "success", latency_ms=10.0)
-        self.store.cool_down(key, "model", 60)
         self.store.reconcile([_opencode_config("m1")])
         rows = {r["name"]: r for r in self.store.active_rows(include_flagged=True)}
         assert rows["m1"]["attempts"] == 1
         assert rows["m1"]["latency_samples"] == 1
-        assert self.store.in_cooldown(key)
 
     def test_reconcile_keeps_family_untouched_on_error(self):
         self.store.reconcile([_opencode_config("m1")])
@@ -149,9 +147,7 @@ class StateStoreTests(unittest.TestCase):
         self.store.record_outcome(key, "failure")
         self.store.record_outcome(key, "success", latency_ms=50.0)
         self.store.record_outcome(key, "success", latency_ms=70.0)
-        row = self.store.select_candidates(include_cooling=True, include_flagged=True)[
-            0
-        ]
+        row = self.store.select_candidates(include_flagged=True)[0]
         assert row["attempts"] == 3
         assert row["successes"] == 2
         assert row["failures"] == 1
@@ -238,16 +234,16 @@ class StateStoreTests(unittest.TestCase):
         # though its blended score is higher.
         assert names == ["small", "big"]
 
-    def test_queue_rows_can_exclude_cooling_candidates(self):
+    def test_queue_rows_can_exclude_rotated_candidates(self):
         self.store.reconcile(
             [
                 {**_opencode_config("hot"), "capabilityScore": 90.0},
                 {**_opencode_config("cold"), "capabilityScore": 40.0},
             ]
         )
-        self.store.cool_down(self.store.key_for("opencode", "hot"), "model", 60)
-        assert [row["name"] for row in self.store.queue_rows()] == ["hot", "cold"]
-        filtered = self.store.queue_rows(include_cooling=False)
+        self.store.rotate_front("model")
+        assert [row["name"] for row in self.store.queue_rows()] == ["cold", "hot"]
+        filtered = self.store.queue_rows(include_flagged=False)
         assert [row["name"] for row in filtered] == ["cold"]
 
     def test_stats_snapshot_marks_current_model_name_with_asterisks(self):
@@ -301,7 +297,6 @@ class FileBackedPersistenceTests(unittest.TestCase):
         store.record_outcome(key, "success", latency_ms=100.0)
         store.record_outcome(key, "success", latency_ms=200.0)
         store.record_outcome(key, "success", latency_ms=300.0)
-        store.cool_down(store.key_for("opencode", "low") or "", "model", 1234)
         # Guarantee the version marker exists before the close, whatever path
         # the store took to initialise it.
         return key
@@ -352,7 +347,7 @@ class FileBackedPersistenceTests(unittest.TestCase):
         connection.commit()
         connection.close()
 
-    def test_scores_counters_and_cooldowns_survive_reopen(self):
+    def test_scores_and_counters_survive_reopen(self):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "gateway-state.db"
             first = StateStore(path)
@@ -367,11 +362,12 @@ class FileBackedPersistenceTests(unittest.TestCase):
             assert rows["high"]["successes"] == 3
             # 0.7*90 + 0.3*(3.5/8)*100 rounded to two decimals.
             assert rows["high"]["score"] == 83.62
-            assert "low" in [
-                row["name"] for row in second.select_candidates(include_cooling=True)
+            # Both models stay selectable: ranking, not a cooldown, decides
+            # which one a request tries first.
+            assert [r["name"] for r in second.select_candidates()] == [
+                "high",
+                "low",
             ]
-            # The cooled model is still in the queue but not selectable now.
-            assert [r["name"] for r in second.select_candidates()] == ["high"]
             # /stats persists the blended score, sorted desc.
             flat = second.stats_snapshot()["proxies"]
             assert [entry["model"] for entry in flat] == ["high", "low"]

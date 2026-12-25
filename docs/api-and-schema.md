@@ -21,7 +21,7 @@ Status: **implemented**. Endpoints live in `src/gateway/gateway_handler.py` and
 | `GET` | `/healthz` | Health check | `200 ok` |
 | `GET` | `/stats` | Usage stats and queue | JSON snapshot |
 | `GET` | `/candidate` | Current front provider/model | `{"name","provider","model"}` or `404` |
-| `POST` | `/cooldown` | Rotate away from current candidate | JSON with `cooled_down`/`next` |
+| `POST` | `/cooldown` | Rotate away from current candidate (path name kept for compatibility; no failure cooldown) | JSON with `cooled_down`/`next` |
 | `POST` | `/internal/bridge/call` | MCP tool bridge (loopback only) | JSON with `tool_calls`/`error` |
 
 #### `/stats` response
@@ -47,8 +47,6 @@ The example shows one model; a real snapshot includes every discovered model.
       "model": "Solar-Pro-4",
       "active": true,
       "position": 26,
-      "cooldown_until": 0.0,
-      "cooldown_remaining_ms": null,
       "intentionally_rotated": false,
       "available": true,
       "last_used_at": null,
@@ -67,8 +65,6 @@ The example shows one model; a real snapshot includes every discovered model.
     {
       "key": "freebuff",
       "active": true,
-      "cooldown_until": 0.0,
-      "cooldown_remaining_ms": null,
       "intentionally_rotated": false,
       "last_discovery_at": "2026-12-25T10:19:13Z",
       "last_discovery_error": null,
@@ -81,8 +77,6 @@ The example shows one model; a real snapshot includes every discovered model.
           "model": "Solar-Pro-4",
           "active": true,
           "position": 26,
-          "cooldown_until": 0.0,
-          "cooldown_remaining_ms": null,
           "intentionally_rotated": false,
           "available": true,
           "last_used_at": null,
@@ -105,6 +99,9 @@ The example shows one model; a real snapshot includes every discovered model.
 score, request counters, rotation count, last used).
 
 #### `/cooldown` request/response
+
+This endpoint only performs intentional rotation. Failures never set a
+cooldown; they lower the model's `score` via `record_outcome`.
 
 ```json
 // Request
@@ -135,7 +132,6 @@ CREATE TABLE providers (
   key TEXT PRIMARY KEY,                    -- "kilo", "codex", etc.
   active INTEGER NOT NULL DEFAULT 1,       -- 1=active, 0=failed/notProbed
   position INTEGER NOT NULL DEFAULT 0,     -- queue order (score tiebreaker)
-  cooldown_until REAL NOT NULL DEFAULT 0, -- Unix timestamp for family cooldown
   intentionally_rotated INTEGER NOT NULL DEFAULT 0, -- flagged by POST /cooldown
   last_discovery_at TEXT,                 -- ISO timestamp of last successful catalog fetch
   last_discovery_error TEXT                -- error message if last discovery failed
@@ -150,7 +146,6 @@ CREATE TABLE models (
   provider_key TEXT REFERENCES providers(key) ON DELETE SET NULL,
   name TEXT NOT NULL,                     -- human-readable name
   position INTEGER NOT NULL DEFAULT 0,     -- queue order (score tiebreaker)
-  cooldown_until REAL NOT NULL DEFAULT 0, -- Unix timestamp for model cooldown
   intentionally_rotated INTEGER NOT NULL DEFAULT 0, -- flagged by POST /cooldown
   attempts INTEGER NOT NULL DEFAULT 0,     -- total requests to this model
   successes INTEGER NOT NULL DEFAULT 0,   -- successful requests
@@ -197,10 +192,9 @@ The score is also the serving order (`StateStore.queue_rows`, used by
 `provider_snapshot()`): `intentionally_rotated` first, then `score` descending,
 then the smoothed success ratio, latency, and `position`. A request therefore
 tries the top-ranked available model instead of a sticky queue head, while
-`position` only breaks score ties. Candidates in a failure cooldown and
-`/cooldown`-flagged ones are walked last (cooldowns are skipped outright), so
-the highest-ranked *available* model is attempted first. `/stats` sorts both
-`proxies` and each provider's `models` by `score` descending.
+`position` only breaks score ties. `/cooldown`-flagged candidates are walked
+last; failures need no cooldown because they already sink `score`.
+`/stats` sorts both `proxies` and each provider's `models` by `score` descending.
 
 Exemplar — a proven lower-capability model and an untested higher-capability
 model:
@@ -224,11 +218,18 @@ smoothed estimate (1/1 -> 69.3), and further successes raise it again.
   - Providers with no models become `active=0`
   - `last_discovery_at`/`last_discovery_error` updated
 
-### Cooldowns
+### Failure handling
 
-- **Family cooldown** (quota/rate-limit/auth): sets `providers.cooldown_until`
-- **Model cooldown** (400/404/409/422/503): sets `models.cooldown_until`
-- `cooldown_until` is Unix timestamp; 0 means not cooling
+No failure cooldown exists. Every success and failure calls `record_outcome`,
+which updates counters and recomputes `score`; the next request simply picks
+the new highest-ranked candidate.
+
+```text
+Before: m1 capability 70, 0 attempts, score 79.0  <- tried first
+        m2 capability 66, 0 attempts, score 76.2
+After m1 fails: m1 0/1, score 61.5
+                m2 capability 66, 0 attempts, score 76.2  <- tried next
+```
 
 ### Rotation
 

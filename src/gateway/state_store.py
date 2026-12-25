@@ -20,7 +20,7 @@ LATENCY_MIN_SAMPLES = 3
 LATENCY_EMA_ALPHA = 0.3
 
 # The gateway's default state DB is a file on the gateway's persistent volume
-# (``gateway-db:/data``), so scores, counters, cooldowns and rotations survive
+# (``gateway-db:/data``), so scores, counters and rotations survive
 # restarts/redeploys. ``:memory:`` is the explicit opt-out for ephemeral
 # deployments (and all tests).
 DEFAULT_STATE_DB_PATH = "/data/gateway-state.db"
@@ -36,7 +36,6 @@ CREATE TABLE IF NOT EXISTS providers (
   key TEXT PRIMARY KEY,
   active INTEGER NOT NULL DEFAULT 1,
   position INTEGER NOT NULL DEFAULT 0,
-  cooldown_until REAL NOT NULL DEFAULT 0,
   intentionally_rotated INTEGER NOT NULL DEFAULT 0,
   last_discovery_at TEXT,
   last_discovery_error TEXT
@@ -46,7 +45,6 @@ CREATE TABLE IF NOT EXISTS models (
   provider_key TEXT REFERENCES providers(key) ON DELETE SET NULL,
   name TEXT NOT NULL,
   position INTEGER NOT NULL DEFAULT 0,
-  cooldown_until REAL NOT NULL DEFAULT 0,
   intentionally_rotated INTEGER NOT NULL DEFAULT 0,
   attempts INTEGER NOT NULL DEFAULT 0,
   successes INTEGER NOT NULL DEFAULT 0,
@@ -66,20 +64,19 @@ CREATE INDEX IF NOT EXISTS idx_models_provider ON models(provider_key);
 CREATE INDEX IF NOT EXISTS idx_models_position ON models(position);
 CREATE INDEX IF NOT EXISTS idx_models_name ON models(name);
 CREATE INDEX IF NOT EXISTS idx_providers_filter
-  ON providers(active, cooldown_until, intentionally_rotated);
+  ON providers(active, intentionally_rotated);
 """
 
 # Membership lives on models.provider_key (NULL means unassigned). The
 # indexed FK is the single join key for selection and stats.
 _MODEL_SELECT = """
-SELECT m.key, m.name, m.label, m.position, m.cooldown_until, m.intentionally_rotated,
+SELECT m.key, m.name, m.label, m.position, m.intentionally_rotated,
        m.attempts, m.successes, m.failures, m.rotated,
        m.latency_ema_ms, m.latency_samples,
        m.last_used_at, m.last_success_at, m.last_failure_at,
        m.capability_score, m.score,
        p.key AS provider_key, p.position AS provider_position,
-       p.active AS provider_active, p.cooldown_until AS provider_cooldown_until,
-       p.intentionally_rotated AS provider_intentionally_rotated,
+       p.active AS provider_active, p.intentionally_rotated AS provider_intentionally_rotated,
        p.last_discovery_at, p.last_discovery_error
 FROM models AS m
 JOIN providers AS p ON p.key = m.provider_key
@@ -127,11 +124,6 @@ def _counter(row: Mapping[str, object]) -> dict[str, int]:
         "succeeded": int(row["successes"]),
         "failed": int(row["failures"]),
     }
-
-
-def _remaining_ms(until: float, now: float) -> float | None:
-    remaining = (until - now) * 1000
-    return round(remaining, 1) if remaining > 0 else None
 
 
 def _compute_model_score(
@@ -297,15 +289,9 @@ def _reuse_or_create_model(
 
 
 def _snapshot_model(
-    row: Mapping[str, object], provider: Mapping[str, object] | None, now: float
+    row: Mapping[str, object], provider: Mapping[str, object] | None
 ) -> dict[str, object]:
     """One model's stats view, including availability in its current context."""
-    model_cooldown = _remaining_ms(float(row["cooldown_until"]), now)
-    provider_cooldown = (
-        _remaining_ms(float(provider["cooldown_until"]), now)
-        if provider is not None
-        else None
-    )
     active = bool(provider is not None and provider["active"])
     return {
         "key": row["key"],
@@ -314,14 +300,10 @@ def _snapshot_model(
         "model": row["name"],
         "active": active,
         "position": row["position"],
-        "cooldown_until": row["cooldown_until"],
-        "cooldown_remaining_ms": model_cooldown,
         "intentionally_rotated": bool(row["intentionally_rotated"]),
         "available": bool(
             active
             and provider is not None
-            and model_cooldown is None
-            and provider_cooldown is None
             and not row["intentionally_rotated"]
             and not provider["intentionally_rotated"]
         ),
@@ -485,7 +467,7 @@ class StateStore:
             for table in ("models", "providers")
         }
         model_required = {"key", "name", "provider_key", "attempts", "score"}
-        provider_required = {"key", "active", "cooldown_until"}
+        provider_required = {"key", "active"}
         return bool(model_required <= columns.get("models", set())) and bool(
             provider_required <= columns.get("providers", set())
         )
@@ -570,7 +552,7 @@ class StateStore:
         Membership is updated per provider via ``models.provider_key``: new
         models are inserted (with a fresh key), models that disappeared from a
         provider become unassigned (rows stay for stats), and surviving
-        keys/stats/cooldowns are untouched. A family in ``errors`` is left
+        keys/stats/rotation are untouched. A family in ``errors`` is left
         untouched (last-known good) and only its discovery error is recorded.
         Blacklisted models are deleted separately by ``run_discovery`` (via
         ``remove_blacklisted``), so they never linger as unassigned rows.
@@ -732,20 +714,9 @@ class StateStore:
         ).fetchone()
         return row["provider_key"] if row is not None else None
 
-    def active_rows(
-        self,
-        *,
-        include_cooling: bool = True,
-        include_flagged: bool = True,
-        now: float | None = None,
-    ) -> list[dict[str, object]]:
+    def active_rows(self, *, include_flagged: bool = True) -> list[dict[str, object]]:
         clauses = ["p.active = 1"]
         params: list[object] = []
-        if not include_cooling:
-            epoch = self._epoch(now)
-            clauses.append("m.cooldown_until <= ?")
-            clauses.append("p.cooldown_until <= ?")
-            params.extend([epoch, epoch])
         if not include_flagged:
             clauses.append("m.intentionally_rotated = 0")
             clauses.append("p.intentionally_rotated = 0")
@@ -757,18 +728,11 @@ class StateStore:
         self,
         conn: sqlite3.Connection,
         *,
-        include_cooling: bool,
         include_flagged: bool,
         exclude: Iterable[str] = (),
-        now: float | None = None,
     ) -> list[dict[str, object]]:
         clauses = ["p.active = 1"]
         params: list[object] = []
-        if not include_cooling:
-            epoch = self._epoch(now)
-            clauses.append("m.cooldown_until <= ?")
-            clauses.append("p.cooldown_until <= ?")
-            params.extend([epoch, epoch])
         if not include_flagged:
             clauses.append("m.intentionally_rotated = 0")
             clauses.append("p.intentionally_rotated = 0")
@@ -793,18 +757,14 @@ class StateStore:
         *,
         exclude: Iterable[str] = (),
         limit: int | None = None,
-        include_cooling: bool = False,
         include_flagged: bool = False,
-        now: float | None = None,
     ) -> list[dict[str, object]]:
         """Filtered join used for selection and /candidate."""
         with self._lock:
             rows = self._selection_query(
                 self._conn,
-                include_cooling=include_cooling,
                 include_flagged=include_flagged,
                 exclude=exclude,
-                now=now,
             )
             if limit is not None:
                 return rows[:limit]
@@ -838,7 +798,7 @@ class StateStore:
     def stats_snapshot(self) -> dict[str, object]:
         """Unfiltered grouped view of every provider and model in the DB.
 
-        Includes inactive/cooling/zero-count rows and models left without a
+        Includes inactive/zero-count rows and models left without a
         provider after a catalog change (shown under an ``unassigned`` group).
         The current (front) model's ``name`` is wrapped in asterisks so the
         entry can be spotted in the output.
@@ -848,7 +808,6 @@ class StateStore:
             providers,
             models,
             membership,
-            self._epoch(),
             self._started_at,
         )
         current_key = self._current_model_key()
@@ -915,65 +874,6 @@ class StateStore:
                 # would keep the optimistic untested score and be retried.
                 _refresh_model_score(conn, key)
 
-    def in_cooldown(self, key: str, *, now: float | None = None) -> bool:
-        epoch = self._epoch(now)
-        with self._lock:
-            row = self._conn.execute(
-                """
-                SELECT m.cooldown_until AS model_until,
-                       p.cooldown_until AS provider_until
-                FROM models AS m
-                JOIN providers AS p ON p.key = m.provider_key
-                WHERE m.key = ?
-                """,
-                (key,),
-            ).fetchone()
-            if row is None:
-                return False
-            return epoch < max(float(row["model_until"]), float(row["provider_until"]))
-
-    def cool_down(
-        self,
-        key: str,
-        scope: str | None,
-        seconds: float,
-        *,
-        now: float | None = None,
-    ) -> None:
-        if scope is None or seconds <= 0:
-            return
-        until = self._epoch(now) + seconds
-        with self._transaction() as conn:
-            provider_key = self._provider_key(conn, key)
-            if provider_key is None:
-                return
-            if scope == "provider":
-                conn.execute(
-                    "UPDATE providers SET cooldown_until = ? WHERE key = ?",
-                    (until, provider_key),
-                )
-            elif scope == "model":
-                conn.execute(
-                    "UPDATE models SET cooldown_until = ? WHERE key = ?",
-                    (until, key),
-                )
-
-    def clear_cooldown(
-        self, key: str | None = None, *, provider_key: str | None = None
-    ) -> None:
-        with self._transaction() as conn:
-            if key is not None and provider_key is None:
-                provider_key = self._provider_key(conn, key)
-            if key is not None:
-                conn.execute(
-                    "UPDATE models SET cooldown_until = 0 WHERE key = ?", (key,)
-                )
-            if provider_key is not None:
-                conn.execute(
-                    "UPDATE providers SET cooldown_until = 0 WHERE key = ?",
-                    (provider_key,),
-                )
-
     def _reorder(
         self,
         conn: sqlite3.Connection,
@@ -1009,11 +909,6 @@ class StateStore:
                 return False
             conn.execute("UPDATE models SET intentionally_rotated = 0")
             conn.execute("UPDATE providers SET intentionally_rotated = 0")
-            conn.execute("UPDATE models SET cooldown_until = 0 WHERE key = ?", (key,))
-            conn.execute(
-                "UPDATE providers SET cooldown_until = 0 WHERE key = ?",
-                (provider_key,),
-            )
             current = [
                 (r["provider_key"], r["key"])
                 for r in conn.execute(
@@ -1064,13 +959,7 @@ class StateStore:
             self._reorder(conn, ordered)
         return True
 
-    def queue_rows(
-        self,
-        *,
-        include_cooling: bool = True,
-        include_flagged: bool = True,
-        now: float | None = None,
-    ) -> list[dict[str, object]]:
+    def queue_rows(self, *, include_flagged: bool = True) -> list[dict[str, object]]:
         """Candidates in serving order: blended score, then the queue position.
 
         The blended score already carries capability (70%) and observed
@@ -1082,18 +971,14 @@ class StateStore:
         with self._lock:
             return self._queue_rows(
                 self._conn,
-                include_cooling=include_cooling,
                 include_flagged=include_flagged,
-                now=now,
             )
 
     def _queue_rows(
         self,
         conn: sqlite3.Connection,
         *,
-        include_cooling: bool = True,
-        include_flagged: bool = True,
-        now: float | None = None,
+        include_flagged: bool,
     ) -> list[dict[str, object]]:
         clauses = ["p.active = 1"]
         params: dict[str, object] = {
@@ -1101,11 +986,6 @@ class StateStore:
             "prior_weight": SUCCESS_PRIOR_WEIGHT,
             "latency_samples": LATENCY_MIN_SAMPLES,
         }
-        if not include_cooling:
-            epoch = self._epoch(now)
-            clauses.append("m.cooldown_until <= :epoch")
-            clauses.append("p.cooldown_until <= :epoch")
-            params["epoch"] = epoch
         if not include_flagged:
             clauses.append("m.intentionally_rotated = 0")
             clauses.append("p.intentionally_rotated = 0")
@@ -1118,14 +998,14 @@ class StateStore:
         """Intentionally rotate away from the candidate that would serve now.
 
         The front is the highest-ranked eligible model, matching what a request
-        would try. Manual rotation overrides transient cooldowns but never
-        revives a previously rotated-away model: the demoted candidates are
+        would try. Manual rotation never revives a previously rotated-away
+        model: the demoted candidates are
         flagged (skipped until another rotation or a success clears flags) and
         moved to the back of the queue, so they stay behind the active
         candidates and are reached last if the request path falls that far.
         """
         with self._transaction() as conn:
-            rows = self._queue_rows(conn, include_cooling=True, include_flagged=True)
+            rows = self._queue_rows(conn, include_flagged=True)
             eligible = [
                 row
                 for row in rows
@@ -1186,14 +1066,6 @@ class StateStore:
                 front_provider=successor["provider_key"],
                 back_providers=[front["provider_key"]] if scope == "provider" else [],
             )
-            conn.execute(
-                "UPDATE models SET cooldown_until = 0 WHERE key = ?",
-                (successor["key"],),
-            )
-            conn.execute(
-                "UPDATE providers SET cooldown_until = 0 WHERE key = ?",
-                (successor["provider_key"],),
-            )
         return demoted[0], successor
 
 
@@ -1237,7 +1109,6 @@ def _build_snapshot(
     providers: list[dict[str, object]],
     models: list[dict[str, object]],
     membership: list[dict[str, object]],
-    now: float,
     started_at: str,
 ) -> dict[str, object]:
     """Assemble the stats view from raw rows (used by :meth:`stats_snapshot`).
@@ -1263,7 +1134,7 @@ def _build_snapshot(
     last_used_at: str | None = None
     for provider in providers:
         entries = [
-            _snapshot_model(model_by_key[key], provider, now)
+            _snapshot_model(model_by_key[key], provider)
             for key in keys_by_provider.get(str(provider["key"]), [])
             if key in model_by_key
         ]
@@ -1271,13 +1142,10 @@ def _build_snapshot(
         requests, used = _sum_snapshot_entries(entries, totals)
         if used and (last_used_at is None or used > last_used_at):
             last_used_at = used
-        provider_cooldown = _remaining_ms(float(provider["cooldown_until"]), now)
         provider_items.append(
             {
                 "key": provider["key"],
                 "active": bool(provider["active"]),
-                "cooldown_until": provider["cooldown_until"],
-                "cooldown_remaining_ms": provider_cooldown,
                 "intentionally_rotated": bool(provider["intentionally_rotated"]),
                 "last_discovery_at": provider["last_discovery_at"],
                 "last_discovery_error": provider["last_discovery_error"],
@@ -1285,7 +1153,7 @@ def _build_snapshot(
                 "models": entries,
             }
         )
-    unassigned_entries = [_snapshot_model(m, None, now) for m in unassigned]
+    unassigned_entries = [_snapshot_model(m, None) for m in unassigned]
     if unassigned_entries:
         requests, used = _sum_snapshot_entries(unassigned_entries, totals)
         if used and (last_used_at is None or used > last_used_at):
@@ -1294,8 +1162,6 @@ def _build_snapshot(
             {
                 "key": "unassigned",
                 "active": False,
-                "cooldown_until": 0,
-                "cooldown_remaining_ms": None,
                 "intentionally_rotated": False,
                 "last_discovery_at": None,
                 "last_discovery_error": None,

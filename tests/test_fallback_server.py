@@ -45,7 +45,6 @@ class FallbackServerTests(GatewayTestCase):
                         "opencodeHeadless": True,
                         "opencodeCommand": str(fake_cli),
                         "headlessTimeoutSeconds": 30,
-                        "headlessCooldownSeconds": 60,
                         "retryStatuses": [429, 502, 503],
                         "retryOnNetworkError": True,
                     },
@@ -55,7 +54,6 @@ class FallbackServerTests(GatewayTestCase):
                         "opencodeHeadless": True,
                         "opencodeCommand": str(fake_cli),
                         "headlessTimeoutSeconds": 30,
-                        "headlessCooldownSeconds": 60,
                         "retryStatuses": [429, 502, 503],
                         "retryOnNetworkError": True,
                     },
@@ -85,17 +83,15 @@ class FallbackServerTests(GatewayTestCase):
                 if server.provider_snapshot()[0].name == "google-native":
                     break
                 time.sleep(0.05)
-            # The errored big-pickle was demoted to the back by the gateway
-            # itself before google-native was promoted to the front.
+            # Both failing CLI candidates are demoted to the back by the
+            # gateway itself; no failure cooldown hides either sibling.
             assert [p.name for p in server.provider_snapshot()] == [
                 "google-native",
-                "opencode-second",
                 "opencode-big-pickle",
+                "opencode-second",
             ]
-            assert server.provider_snapshot()[1].in_cooldown()
-            assert server.provider_snapshot()[2].in_cooldown()
 
-    def test_http_429_cools_down_whole_provider_family_and_skips_siblings(self):
+    def test_http_429_does_not_cool_the_provider_family(self):
         # Both kilo models share one upstream in this test via the same URL;
         # distinguish calls by the model sent in the body instead.
         seen_models = []
@@ -115,7 +111,6 @@ class FallbackServerTests(GatewayTestCase):
                 {
                     "name": "kilo-m1",
                     "providerFamily": "kilo",
-                    "providerCooldownSeconds": 60,
                     "baseUrl": kilo_url + "/v1",
                     "model": "m1",
                     "retryStatuses": [429],
@@ -123,7 +118,6 @@ class FallbackServerTests(GatewayTestCase):
                 {
                     "name": "kilo-m2",
                     "providerFamily": "kilo",
-                    "providerCooldownSeconds": 60,
                     "baseUrl": kilo_url + "/v1",
                     "model": "m2",
                     "retryStatuses": [429],
@@ -141,16 +135,14 @@ class FallbackServerTests(GatewayTestCase):
             {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
         )
         assert status == 200
-        assert headers.get("X-Fallback-Provider") == "backup"
-        # Sibling model under the same provider family was never attempted.
-        assert seen_models == ["m1"]
-        assert len(backup.calls) == 1
+        assert headers.get("X-Fallback-Provider") == "kilo-m2"
+        # A quota error no longer cools the whole family: the sibling serves.
+        assert seen_models == ["m1", "m2"]
+        assert len(backup.calls) == 0
         candidates = {c.name: c for c in server.provider_snapshot()}
         assert candidates["kilo-m1"].provider is candidates["kilo-m2"].provider
-        assert candidates["kilo-m1"].in_cooldown()
-        assert candidates["kilo-m2"].in_cooldown()
 
-    def test_http_404_cools_down_only_that_model_sibling_still_tried(self):
+    def test_http_404_falls_back_to_sibling_model(self):
         seen_models = []
 
         def kilo_respond(payload):
@@ -168,7 +160,6 @@ class FallbackServerTests(GatewayTestCase):
                 {
                     "name": "kilo-m1",
                     "providerFamily": "kilo",
-                    "providerCooldownSeconds": 60,
                     "baseUrl": kilo_url + "/v1",
                     "model": "m1",
                     "retryStatuses": [404],
@@ -176,7 +167,6 @@ class FallbackServerTests(GatewayTestCase):
                 {
                     "name": "kilo-m2",
                     "providerFamily": "kilo",
-                    "providerCooldownSeconds": 60,
                     "baseUrl": kilo_url + "/v1",
                     "model": "m2",
                     "retryStatuses": [404],
@@ -197,11 +187,11 @@ class FallbackServerTests(GatewayTestCase):
         assert headers.get("X-Fallback-Provider") == "kilo-m2"
         assert seen_models == ["m1", "m2"]
         assert len(backup.calls) == 0
-        candidates = {c.name: c for c in server.provider_snapshot()}
-        assert candidates["kilo-m1"].in_cooldown()
-        assert not candidates["kilo-m2"].in_cooldown()
+        # The failing model is demoted; its sibling remains ahead of it.
+        names = [adapter.name for adapter in server.provider_snapshot()]
+        assert names.index("kilo-m2") < names.index("kilo-m1")
 
-    def test_http_503_cools_down_only_that_model_sibling_still_tried(self):
+    def test_http_503_falls_back_to_sibling_model(self):
         seen_models = []
 
         def kilo_respond(payload):
@@ -219,7 +209,6 @@ class FallbackServerTests(GatewayTestCase):
                 {
                     "name": "kilo-m1",
                     "providerFamily": "kilo",
-                    "providerCooldownSeconds": 60,
                     "baseUrl": kilo_url + "/v1",
                     "model": "m1",
                     "retryStatuses": [503],
@@ -227,7 +216,6 @@ class FallbackServerTests(GatewayTestCase):
                 {
                     "name": "kilo-m2",
                     "providerFamily": "kilo",
-                    "providerCooldownSeconds": 60,
                     "baseUrl": kilo_url + "/v1",
                     "model": "m2",
                     "retryStatuses": [503],
@@ -248,9 +236,8 @@ class FallbackServerTests(GatewayTestCase):
         assert headers.get("X-Fallback-Provider") == "kilo-m2"
         assert seen_models == ["m1", "m2"]
         assert len(backup.calls) == 0
-        candidates = {c.name: c for c in server.provider_snapshot()}
-        assert candidates["kilo-m1"].in_cooldown()
-        assert not candidates["kilo-m2"].in_cooldown()
+        names = [adapter.name for adapter in server.provider_snapshot()]
+        assert names.index("kilo-m2") < names.index("kilo-m1")
 
     def _freebuff_fallthrough(self, status):
         freebuff_url, freebuff = self.start_upstream(
@@ -264,7 +251,6 @@ class FallbackServerTests(GatewayTestCase):
                 {
                     "name": "freebuff",
                     "providerFamily": "freebuff",
-                    "providerCooldownSeconds": 60,
                     "baseUrl": freebuff_url + "/v1",
                     "model": "Solar-Mini-4.5",
                     "retryStatuses": [403, 409, 429, 502, 503],
@@ -281,14 +267,13 @@ class FallbackServerTests(GatewayTestCase):
             "/chat/completions",
             {"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
         )
-        candidates = {c.name: c for c in server.provider_snapshot()}
         return {
             "status": received,
             "served_by": headers.get("X-Fallback-Provider"),
             "body": body,
             "freebuff_calls": len(freebuff.calls),
             "backup_calls": len(backup.calls),
-            "freebuff_cooled": candidates["freebuff"].in_cooldown(),
+            "order": [adapter.name for adapter in server.provider_snapshot()],
         }
 
     def test_freebuff_403_falls_through_instead_of_ending_the_chain(self):
@@ -298,7 +283,7 @@ class FallbackServerTests(GatewayTestCase):
         assert b"backup" in result["body"]
         assert result["freebuff_calls"] == 1
         assert result["backup_calls"] == 1
-        assert result["freebuff_cooled"]
+        assert result["order"] == ["backup", "freebuff"]
 
     def test_freebuff_409_falls_through_instead_of_ending_the_chain(self):
         result = self._freebuff_fallthrough(409)
@@ -306,7 +291,7 @@ class FallbackServerTests(GatewayTestCase):
         assert result["served_by"] == "backup"
         assert result["freebuff_calls"] == 1
         assert result["backup_calls"] == 1
-        assert result["freebuff_cooled"]
+        assert result["order"] == ["backup", "freebuff"]
 
     def test_headless_budget_skips_remaining_headless_models_for_fallback(self):
         with TemporaryDirectory() as directory:
@@ -577,7 +562,6 @@ class FallbackServerTests(GatewayTestCase):
         providers = [
             {
                 "name": f"p-{model}",
-                "providerCooldownSeconds": 60,
                 "baseUrl": "http://127.0.0.1:1/v1",
                 "model": model,
             }
@@ -588,10 +572,9 @@ class FallbackServerTests(GatewayTestCase):
             server.rotate_front("model")
             server.rotate_front("model")
             # Simulate one request in which every candidate failed: each is
-            # demoted to the back and left in a failure cooldown.
+            # demoted to the back by the gateway's error rotation.
             for adapter in server.provider_snapshot():
                 server.demote_provider(adapter)
-                adapter.mark_cooldown("provider")
 
             demoted, successor = server.rotate_front("model")
 
