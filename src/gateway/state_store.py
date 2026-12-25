@@ -1,3 +1,5 @@
+# State is persisted per model; a schema mismatch is wiped with a warning.
+# ruff: noqa: T201
 from __future__ import annotations
 
 import json
@@ -17,7 +19,17 @@ SUCCESS_PRIOR_WEIGHT = 5.0
 LATENCY_MIN_SAMPLES = 3
 LATENCY_EMA_ALPHA = 0.3
 
-DEFAULT_STATE_DB_PATH = ":memory:"
+# The gateway's default state DB is a file on the gateway's persistent volume
+# (``gateway-db:/data``), so scores, counters, cooldowns and rotations survive
+# restarts/redeploys. ``:memory:`` is the explicit opt-out for ephemeral
+# deployments (and all tests).
+DEFAULT_STATE_DB_PATH = "/data/gateway-state.db"
+# Bumped whenever the on-disk schema changes in a way old builds cannot
+# read. A file-backed DB whose schema version does not match is wiped
+# automatically (with a warning) instead of refusing to start or running
+# migrations.
+SCHEMA_VERSION = 1
+
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS providers (
@@ -196,19 +208,20 @@ def _reconcile_models(
             key = _reuse_or_create_model(conn, family, config, name, next_position)
             next_position += 1
         capability_score = config.get("capabilityScore")
+        if isinstance(capability_score, (int, float)):
+            # Capability is per-model and only refreshed when the ranker
+            # actually reports it, so a partial feed never wipes a stored
+            # score for models it did not list.
+            conn.execute(
+                "UPDATE models SET capability_score = ? WHERE key = ?",
+                (float(capability_score), key),
+            )
         conn.execute(
-            """
-            UPDATE models
-            SET provider_key = ?, config = ?, label = ?, capability_score = ?
-            WHERE key = ?
-            """,
+            "UPDATE models SET provider_key = ?, config = ?, label = ? WHERE key = ?",
             (
                 family,
                 json.dumps(_persisted_config(config)),
                 str(config.get("name") or ""),
-                float(capability_score)
-                if isinstance(capability_score, (int, float))
-                else None,
                 key,
             ),
         )
@@ -364,13 +377,113 @@ class StateStore:
             self.db_path, check_same_thread=False, isolation_level=None
         )
         self._conn.row_factory = sqlite3.Row
+        if self.db_path == ":memory:":
+            # Ephemeral: build the schema before the version check below has
+            # nothing to inspect. File-backed stores create the schema only
+            # after the version check, so a legacy file never trips CREATE.
+            self._conn.executescript(_SCHEMA)
+            self._conn.execute(
+                "CREATE TABLE schema_version (id INTEGER PRIMARY KEY, value INTEGER)"
+            )
+            self._conn.execute(
+                "INSERT INTO schema_version (id, value) VALUES (1, ?)",
+                (SCHEMA_VERSION,),
+            )
+            return
         with self._lock:
             self._conn.execute("PRAGMA busy_timeout = 5000")
             self._conn.execute("PRAGMA foreign_keys = ON")
             self._conn.execute("PRAGMA journal_mode = WAL")
             self._conn.execute("PRAGMA synchronous = NORMAL")
-            # State is rebuilt by discovery on every run; no schema migrations.
-            self._conn.executescript(_SCHEMA)
+            # Schema is checked/wiped before anything is created, so a legacy
+            # file (missing columns) never trips a CREATE TABLE IF NOT EXISTS.
+            self._ensure_schema_version()
+
+    def _ensure_schema_version(self) -> None:
+        """Verify (or wipe) the persisted schema version.
+
+        File-backed databases carry a ``schema_version`` marker. If it is
+        missing, or does not match :data:`SCHEMA_VERSION`, or the current
+        tables lack columns this build writes, the data predates or is
+        incompatible with this build, so every table is dropped and the schema
+        rebuilt from scratch (with a warning in the log) rather than refused or
+        migrated. In-memory databases have no durable state to preserve and are
+        left untouched.
+        """
+        if self.db_path == ":memory:":
+            return
+        tables = {
+            str(row[0])
+            for row in self._conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        marker = (
+            self._conn.execute(
+                "SELECT value FROM schema_version WHERE id = 1"
+            ).fetchone()
+            if "schema_version" in tables
+            else None
+        )
+        version = marker["value"] if marker is not None else None
+        columns_ok = "models" in tables and self._schema_columns_ok()
+        if version == SCHEMA_VERSION and columns_ok:
+            return
+        # No migrations: drop every table and rebuild from _SCHEMA.
+        if version is None:
+            print(
+                "[state] database has no schema version; wiping state database "
+                "(start fresh).",
+                flush=True,
+            )
+        elif not columns_ok:
+            print(
+                f"[state] database schema version {version} is missing expected "
+                "columns; wiping state database (start fresh).",
+                flush=True,
+            )
+        else:
+            print(
+                f"[state] database schema version {version} != {SCHEMA_VERSION}; "
+                "wiping state database (start fresh).",
+                flush=True,
+            )
+        self._rebuild_schema()
+
+    def _schema_columns_ok(self) -> bool:
+        """True when the current tables carry every column this build writes."""
+        columns = {
+            table: {
+                row["name"] for row in self._conn.execute(f"PRAGMA table_info({table})")
+            }
+            for table in ("models", "providers")
+        }
+        model_required = {"key", "name", "provider_key", "attempts", "score"}
+        provider_required = {"key", "active", "cooldown_until"}
+        return bool(model_required <= columns.get("models", set())) and bool(
+            provider_required <= columns.get("providers", set())
+        )
+
+    def _rebuild_schema(self) -> None:
+        """Drop every table and recreate the schema, stamping the version.
+
+        Idempotent so a wipe can be retried (or the marker re-stamped) without
+        tripping ``CREATE TABLE schema_version`` on a leftover table.
+        """
+        self._conn.executescript(
+            """
+            DROP TABLE IF EXISTS schema_version;
+            DROP TABLE IF EXISTS models;
+            DROP TABLE IF EXISTS providers;
+            """
+        )
+        self._conn.executescript(_SCHEMA)
+        self._conn.execute(
+            "CREATE TABLE schema_version (id INTEGER PRIMARY KEY, value INTEGER)"
+        )
+        self._conn.execute(
+            "INSERT INTO schema_version (id, value) VALUES (1, ?)", (SCHEMA_VERSION,)
+        )
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
@@ -490,6 +603,43 @@ class StateStore:
             "removed": len(before_members - after_members),
             "errors": errors,
         }
+
+    def refresh_capability_scores(
+        self,
+        configs: Iterable[Mapping[str, object]],
+        scored_models: Iterable[str],
+    ) -> None:
+        """Store capability scores only for models the ranker returned data for.
+
+        Other models keep the capability score (and therefore the blended
+        ``score``) they already had, so a partial feed refresh never wipes
+        older measurements.
+        """
+        scored = set(scored_models)
+        updates: list[tuple[str, float]] = []
+        for config in configs:
+            name = str(config.get("model") or "")
+            score = config.get("capabilityScore")
+            if not name or name not in scored:
+                continue
+            if not isinstance(score, (int, float)):
+                continue
+            updates.append((name, float(score)))
+        if not updates:
+            return
+        with self._transaction() as conn:
+            for name, capability_score in updates:
+                # Capability is per-model (same model name in another provider
+                # keeps its own score), so only the models named in the configs
+                # that reported data are refreshed.
+                for row in conn.execute(
+                    "SELECT key FROM models WHERE name = ?", (name,)
+                ).fetchall():
+                    conn.execute(
+                        "UPDATE models SET capability_score = ? WHERE key = ?",
+                        (capability_score, row["key"]),
+                    )
+                    _refresh_model_score(conn, row["key"])
 
     def saved_configs(self) -> list[dict[str, object]]:
         """Adapter configs persisted for mapped models (no credentials)."""
@@ -687,6 +837,7 @@ class StateStore:
                     """,
                     (ema, samples, now, now, key),
                 )
+                _refresh_model_score(conn, key)
             else:
                 conn.execute(
                     """

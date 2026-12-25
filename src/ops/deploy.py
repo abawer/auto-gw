@@ -32,7 +32,7 @@ PROVIDER_API_KEYS = (
     ("ZAI_API_KEY", "Z.AI API key (optional; press Enter to skip)"),
 )
 OPTIONAL_PROVIDER_API_KEYS = {"OPENCODE_API_KEY", "GEMINI_API_KEY", "ZAI_API_KEY"}
-DATA_VOLUMES = ("freebuff-proxy-data",)
+DATA_VOLUMES = ("freebuff-proxy-data", "gateway-db")
 CODEX_CREDENTIAL_FILES = ("auth.json", "config.toml", "models_cache.json")
 # Pinned Codex image: the gateway never wants a startup update check/prompt.
 CODEX_UPDATE_CHECK_KEY = "check_for_update_on_startup"
@@ -674,7 +674,24 @@ def _ensure_volume(volume_name: str) -> None:
         raise RuntimeError(f"Unable to create Docker volume {volume_name}")
 
 
+def ensure_gateway_state_volume() -> None:
+    """Ensure the durable gateway state volume exists.
+
+    `gateway-db` is declared external in compose.yaml with name `gateway-db`,
+    so `docker compose up` recreates it when missing; creating it here too
+    keeps local (non-compose) deployments working.
+    """
+    _ensure_volume("gateway-db")
+
+
 def ensure_docker_volumes() -> None:
+    """Create the persistent data volumes that back the deployed services.
+
+    `freebuff-proxy-data` holds the Freebuff proxy catalog; `gateway-db`
+    holds gateway state (scores, counters, cooldowns) on /data inside the
+    gateway container. Both are required before `compose up`, otherwise the
+    gateway would start without a state volume.
+    """
     for volume_name in DATA_VOLUMES:
         _ensure_volume(volume_name)
 

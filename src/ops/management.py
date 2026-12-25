@@ -18,6 +18,9 @@ from urllib.request import Request, urlopen
 
 MAIN_CONTAINER = "model-fallback-gateway"
 COMPOSE_SERVICES = ("gateway", "freebuff-proxy")
+# Durable gateway state (scores, counters, cooldowns) lives on this volume;
+# purge removes it so a purge starts with a clean slate.
+STATE_VOLUME = "gateway-db"
 HEALTH_ENDPOINTS = (
     ("gateway", "/healthz", 8790),
     ("freebuff-proxy", "/healthz", 8787),
@@ -83,8 +86,9 @@ def confirm_replace() -> bool:
 
 def confirm_purge() -> bool:
     return _confirm(
-        "Purge will stop/remove services and delete configs in the installation folder. "
-        "This cannot be undone. Continue? [Y/N]: ",
+        "Purge will stop/remove services, delete configs in the installation folder, "
+        f"and remove the {STATE_VOLUME} Docker volume. This cannot be undone. "
+        "Continue? [Y/N]: ",
     )
 
 
@@ -398,6 +402,7 @@ def _purge_targets(config_dir: Path) -> list[Path]:
 def _print_purge_plan(cwd: Path, config_dir: Path, targets: list[Path]) -> None:
     print("Purge plan:")
     print(f"- stop/remove compose services in {cwd}")
+    print(f"- remove Docker volume {STATE_VOLUME} (gateway state)")
     if targets:
         print(f"- delete install-folder configs in {config_dir}:")
         for path in targets:
@@ -413,6 +418,19 @@ def _run_compose_down(cwd: Path) -> bool:
     if result.returncode != 0:
         print("docker compose down failed.", file=sys.stderr)
     return result.returncode == 0
+
+
+def _remove_state_volume() -> bool:
+    """Delete the gateway state volume (after its containers are down)."""
+    result = _run(["docker", "volume", "rm", STATE_VOLUME], check=False)
+    if result.returncode == 0:
+        return True
+    # A missing volume is already purged; treat that as success.
+    message = f"{result.stderr or result.stdout or ''}".strip()
+    if "no such volume" in message.lower() or "not found" in message.lower():
+        return True
+    print(f"docker volume rm {STATE_VOLUME} failed: {message}", file=sys.stderr)
+    return False
 
 
 def _delete_purge_targets(
@@ -466,6 +484,7 @@ def cmd_purge(_args: argparse.Namespace) -> int:
         print("Aborted.")
         return 1
     ok = _run_compose_down(cwd)
+    volume_ok = _remove_state_volume()
     deleted, deleted_ok = _delete_purge_targets(config_dir, targets)
     # Remove the managed Codex home directory tree (not handled by the
     # file-only deletion above).
@@ -476,9 +495,11 @@ def cmd_purge(_args: argparse.Namespace) -> int:
         except OSError as error:
             print(f"failed to delete {codex_home}: {error}", file=sys.stderr)
             deleted_ok = False
-    ok = ok and deleted_ok
+    ok = ok and deleted_ok and volume_ok
     for path in deleted:
         print(f"deleted {path}")
+    if volume_ok:
+        print(f"removed Docker volume {STATE_VOLUME}")
     if ok:
         print("Purge complete.")
         return 0
@@ -557,7 +578,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     purge = sub.add_parser(
         "purge",
-        help="Stop/remove services and delete configs in the installation folder (asks for confirmation).",
+        help=(
+            "Stop/remove services, delete configs in the installation folder, "
+            "and remove the gateway state volume (asks for confirmation)."
+        ),
     )
     purge.set_defaults(func=cmd_purge)
 

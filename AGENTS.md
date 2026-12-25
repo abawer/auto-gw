@@ -44,7 +44,7 @@ one model, `auto`; the server owns provider routing and credentials.
 | `src/gateway/tool_call_repair.py`, `src/gateway/tool_arguments.py` | Textual tool-call fence repair; schema-driven tool argument-key repair |
 | `tests/exerciser.py` | Client-surface × provider tool-call coverage (create + edit + shell run; live or `--self-check`) |
 | `src/gateway/reasoning.py` | `reasoning_effort` floor |
-| `src/gateway/state_store.py` | In-memory SQLite provider/model state (2 tables, membership on `models.provider_key`): counters, response-time stats, cooldowns, rotation; selection and stats queries |
+| `src/gateway/state_store.py` | SQLite provider/model state on the `gateway-db` volume (membership on `models.provider_key`): counters, response-time stats, cooldowns, rotation, blended `score`; selection and stats queries |
 | `src/gateway/discovery.py` | Startup + interval discovery (`DISCOVERY_INTERVAL_MINUTES`, default 30) and the `Event.wait` scheduler |
 | `src/gateway/gateway_errors.py` | `GatewayRequestError` |
 | `src/ops/management.py`, `src/ops/deploy.py` | `./cli deploy\|check\|logs\|stats\|next\|purge`; provisioning and secrets bootstrap |
@@ -85,9 +85,12 @@ Fallback order (port `8790`):
   sibling model can remediate them (free-pi CLI 503s are model-scoped too).
   Other headless 5xx cool the provider family; HTTP 5xx without quota signals
   get no cooldown.
-- State is per-process: `GATEWAY_STATE_DB=:memory:` in Compose, rebuilt by
-  discovery at startup and every interval; counters, cooldowns and rotations
-  reset on restart. A file path can be set explicitly to opt into persistence.
+- State persists on the `gateway-db` Docker volume at `/data/gateway-state.db`
+  (`SCHEMA_VERSION` marker in `schema_version`); discovery refreshes it at
+  startup and every interval. A file whose version or columns this build does
+  not understand is wiped automatically (logged with a warning) — there are no
+  migrations — and `./cli purge` removes the volume. `GATEWAY_STATE_DB=:memory:`
+  is the explicit opt-out for ephemeral deployments.
 - `./cli next` (`POST /cooldown`, default scope `model`) rotates for the life
   of the process:
   the successor is promoted to front immediately and the candidate demoted
@@ -301,9 +304,10 @@ Running bare (`python3 -m src.gateway.serve`) needs the env config and
 - The gateway image installs the OpenCode, Codex, free-pi, and Pi CLIs and
   bind-mounts `blacklist.json` (read-only), `codex-home`, and `freepi-agent`;
   `CODEX_HOME=/root/codex-home` and `PI_CODING_AGENT_DIR=/root/freepi-agent`.
-- The Freebuff data volume is declared `external: true` on purpose so
-  `docker compose down -v` cannot destroy data. Don't remove that. The gateway
-  has no state volume.
+- Both data volumes are declared `external: true` on purpose so
+  `docker compose down -v` cannot destroy data. Don't remove that.
+  `gateway-db` holds the gateway SQLite file (`/data/gateway-state.db`); `./cli
+  purge` removes it deliberately (`docker volume rm gateway-db`).
 - The gateway image (`Dockerfile`) copies only `src/`; dev dependencies
   (`requirements-dev.txt`) never enter the image.
 - Bind-mount paths (`${HOME}/.config/...`) resolve on the Docker daemon

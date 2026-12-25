@@ -362,15 +362,44 @@ class CliTests(unittest.TestCase):
                 rc = management.main(["purge"])
 
             assert rc == 0
-            run.assert_called_once()
-            cmd = run.call_args.args[0]
-            assert cmd[:3] == ["docker", "compose", "down"]
+            commands = [call.args[0] for call in run.call_args_list]
+            assert commands == [
+                ["docker", "compose", "down", "--remove-orphans"],
+                ["docker", "volume", "rm", "gateway-db"],
+            ]
+            assert commands[0][:3] == ["docker", "compose", "down"]
+            assert (
+                "remove Docker volume gateway-db (gateway state)" in stdout.getvalue()
+            )
+            assert "removed Docker volume gateway-db" in stdout.getvalue()
             assert not (config_dir / "gateway.env").exists()
             assert not (config_dir / "freebuff.env").exists()
             assert not (config_dir / "blacklist.json").exists()
             assert not (config_dir / ".client-key-print-pending").exists()
             assert keep.exists()
             assert "Purge complete." in stdout.getvalue()
+
+    def test_purge_reports_volume_removal_failure(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            config_dir = home / ".config" / "model-fallback-gateway"
+            config_dir.mkdir(parents=True)
+            env = config_dir / "gateway.env"
+            env.write_text("SECRET=1\n")
+            run = mock.Mock(
+                side_effect=[
+                    mock.Mock(returncode=0),  # docker compose down
+                    mock.Mock(returncode=1, stderr="Error: no such volume"),
+                ]
+            )
+            with (
+                mock.patch("src.ops.management.Path.home", return_value=home),
+                captured(run=run, stdin_text="yes\n") as stdout,
+            ):
+                rc = management.main(["purge"])
+            assert rc == 0
+            assert "removed Docker volume gateway-db" in stdout.getvalue()
+            assert not env.exists()
 
     def test_logs_passes_tail_option(self):
         run = mock.Mock(return_value=mock.Mock(returncode=0))

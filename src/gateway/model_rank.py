@@ -1,21 +1,17 @@
+# Logs intentionally use print(..., flush=True) for container stdout.
+# ruff: noqa: T201
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping
 from difflib import get_close_matches
-from pathlib import Path
 
-CACHE_FILE = Path(
-    os.environ.get(
-        "MODEL_RANK_CACHE_PATH",
-        "/tmp/opencode/model-rank-cache.json",  # noqa: S108 - shared, non-secret benchmark cache
-    )
-)
-CACHE_TTL_SECONDS = 86400  # Refresh once every 24 hours
+# Benchmark feeds are re-fetched at most once every 24 hours unless a shorter
+# TTL is injected for tests. Scores are never written to disk.
+CACHE_TTL_SECONDS = 86400
 
 KEYLESS_SOURCES = {
     "models_dev": "https://models.dev/api.json",
@@ -52,36 +48,30 @@ def _fetch_json(url: str, timeout: float = _SOURCE_TIMEOUT_SECONDS) -> object:
 
 def load_benchmark_feeds(
     *,
-    cache_file: Path = CACHE_FILE,
-    ttl_seconds: int = CACHE_TTL_SECONDS,
     sources: Mapping[str, str] | None = None,
     fetcher: Callable[[str], object] | None = None,
+    feeds: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
-    sources = dict(KEYLESS_SOURCES if sources is None else sources)
-    if cache_file.exists():
-        age = time.time() - cache_file.stat().st_mtime
-        if age < ttl_seconds:
-            try:
-                cached = json.loads(cache_file.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                cached = None
-            if isinstance(cached, dict):
-                return cached
+    """Fetch benchmark feeds (no disk cache).
 
-    feeds: dict[str, object] = {}
+    Returns whatever data the fetchers returned: a feed that fails or yields no
+    data is simply absent from the mapping, so callers can keep the previous
+    value for that feed. Scores are only refreshed per model where a ranker
+    actually returns data (see ``ModelRanker.update_scores``).
+    """
+    if feeds is not None:
+        return dict(feeds)
+    sources = dict(KEYLESS_SOURCES if sources is None else sources)
     get = fetcher or _fetch_json
+    result: dict[str, object] = {}
     for name, url in sources.items():
         try:
-            feeds[name] = get(url)
+            value = get(url)
         except Exception:
-            feeds[name] = {}
-
-    try:
-        cache_file.parent.mkdir(parents=True, exist_ok=True)
-        cache_file.write_text(json.dumps(feeds), encoding="utf-8")
-    except OSError:
-        pass
-    return feeds
+            value = {}
+        if value:
+            result[name] = value
+    return result
 
 
 def _as_dict(value: object) -> dict[str, object]:
@@ -236,38 +226,60 @@ def score_model(
 
 
 class ModelRanker:
-    """Caches benchmark feeds and scores model IDs by capability."""
+    """Scores model IDs by capability.
+
+    Benchmark feeds are fetched on a TTL schedule. Capability scores are kept
+    per canonical model: when a feed only returns data for some models, those
+    models' scores are updated and every other model keeps its previous
+    score, so refresh cycles never wipe older measurements.
+    """
 
     def __init__(
         self,
         *,
-        cache_file: Path = CACHE_FILE,
         ttl_seconds: int = CACHE_TTL_SECONDS,
         sources: Mapping[str, str] | None = None,
         fetcher: Callable[[str], object] | None = None,
+        feeds: Mapping[str, object] | None = None,
     ) -> None:
-        self.cache_file = cache_file
         self.ttl_seconds = ttl_seconds
         self.sources = dict(KEYLESS_SOURCES if sources is None else sources)
         self.fetcher = fetcher
-        self._loaded = False
+        self._feeds = dict(feeds) if feeds is not None else None
+        self._loaded_at = 0.0
         self._alias_to_canon: dict[str, str] = {}
         self._specs: dict[str, dict[str, object]] = {}
         self._scores: dict[str, float] = {}
 
-    def load(self) -> None:
+    def _refresh(self) -> None:
         feeds = load_benchmark_feeds(
-            cache_file=self.cache_file,
-            ttl_seconds=self.ttl_seconds,
             sources=self.sources,
             fetcher=self.fetcher,
+            feeds=self._feeds,
         )
-        self._alias_to_canon, self._specs, self._scores = build_benchmark_index(feeds)
-        self._loaded = True
+        alias_to_canon, specs, scores = build_benchmark_index(feeds)
+        if not scores and not alias_to_canon:
+            # Feeds failed/missing: keep the last known index instead of
+            # wiping it, so scoring stays stable.
+            print("[rank] benchmark feeds unavailable; keeping last scores", flush=True)
+            return
+        # Merge per model: new data wins, models without data keep theirs.
+        merged_scores = dict(self._scores)
+        merged_scores.update(scores)
+        self._scores = merged_scores
+        # Aliases/specs are global index data; refresh them fully so removed
+        # model aliases stop matching, but keep old scores for all models.
+        self._alias_to_canon = alias_to_canon
+        self._specs = {**self._specs, **specs}
+        self._feeds = feeds
+        self._loaded_at = time.monotonic()
 
     def ensure_loaded(self) -> None:
-        if not self._loaded:
-            self.load()
+        if (
+            self._feeds is None
+            or time.monotonic() - self._loaded_at >= self.ttl_seconds
+        ):
+            self._refresh()
 
     def score(self, model: str) -> dict[str, object]:
         self.ensure_loaded()

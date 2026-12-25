@@ -20,6 +20,7 @@ from src.ops.deploy import (
     ensure_docker_volumes,
     ensure_freebuff_admin_credentials,
     ensure_freebuff_gateway_api_key,
+    ensure_gateway_state_volume,
     ensure_local_files,
     ensure_provider_api_keys,
     remove_client_key,
@@ -48,16 +49,71 @@ class DeployTests(unittest.TestCase):
         def run(args, **_kwargs):
             calls.append(args)
             if args[2] == "inspect":
+                # freebuff-proxy-data exists, gateway-db does not.
                 return subprocess.CompletedProcess(
-                    args,
-                    0 if args[3] == "freebuff-proxy-data" else 1,
+                    args, 0 if args[3] == "freebuff-proxy-data" else 1
                 )
             return subprocess.CompletedProcess(args, 0)
 
         with mock.patch("src.ops.deploy.subprocess.run", side_effect=run):
             ensure_docker_volumes()
 
-        assert calls == [["docker", "volume", "inspect", "freebuff-proxy-data"]]
+        assert calls == [
+            ["docker", "volume", "inspect", "freebuff-proxy-data"],
+            ["docker", "volume", "inspect", "gateway-db"],
+            ["docker", "volume", "create", "gateway-db"],
+        ]
+
+    def test_existing_gateway_volume_is_not_recreated(self):
+        calls = []
+
+        def run(args, **_kwargs):
+            calls.append(args)
+            if args[2] == "inspect":
+                return subprocess.CompletedProcess(args, 0)
+            return subprocess.CompletedProcess(args, 0)
+
+        with mock.patch("src.ops.deploy.subprocess.run", side_effect=run):
+            ensure_docker_volumes()
+
+        assert calls == [
+            ["docker", "volume", "inspect", "freebuff-proxy-data"],
+            ["docker", "volume", "inspect", "gateway-db"],
+        ]
+        assert not any(args[2] == "create" for args in calls)
+
+    def test_gateway_state_volume_create_failure_aborts_deploy(self):
+        def run(args, **_kwargs):
+            if args[2] == "inspect":
+                return subprocess.CompletedProcess(args, 1)
+            if args[2] == "create" and args[3] == "gateway-db":
+                return subprocess.CompletedProcess(args, 1)
+            return subprocess.CompletedProcess(args, 0)
+
+        with (
+            mock.patch("src.ops.deploy.subprocess.run", side_effect=run),
+            pytest.raises(
+                RuntimeError, match="Unable to create Docker volume gateway-db"
+            ),
+        ):
+            ensure_docker_volumes()
+
+    def test_ensure_gateway_state_volume_creates_it(self):
+        calls = []
+
+        def run(args, **_kwargs):
+            calls.append(args)
+            if args[2] == "inspect":
+                return subprocess.CompletedProcess(args, 1)
+            return subprocess.CompletedProcess(args, 0)
+
+        with mock.patch("src.ops.deploy.subprocess.run", side_effect=run):
+            ensure_gateway_state_volume()
+
+        assert calls == [
+            ["docker", "volume", "inspect", "gateway-db"],
+            ["docker", "volume", "create", "gateway-db"],
+        ]
 
     def test_bootstraps_missing_compose_files_without_overwriting_existing_ones(self):
         project_dir = Path(__file__).resolve().parent.parent

@@ -22,7 +22,14 @@ _RANKER = ModelRanker()
 
 def _attach_capability_scores(
     configs: list[dict[str, object]], ranker: ModelRanker
-) -> None:
+) -> list[str]:
+    """Stamp current capability scores onto configs.
+
+    Returns the models the ranker returned data for. Models a feed does not
+    cover are not stamped here, so the previous score survives (kept in the
+    state store by ``reconcile``).
+    """
+    scored_models: list[str] = []
     for config in configs:
         model = config.get("model")
         if not isinstance(model, str) or not model:
@@ -38,6 +45,8 @@ def _attach_capability_scores(
         score = scored.get("capability_score")
         if isinstance(score, (int, float)):
             config["capabilityScore"] = float(score)
+            scored_models.append(model)
+    return scored_models
 
 
 def discovery_interval_seconds(environ: Mapping[str, str] | None = None) -> float:
@@ -82,7 +91,10 @@ def run_discovery(
     configs, errors, attempted = configured_providers_with_status(blacklist, environ)
     active_ranker = _RANKER if ranker is None else ranker
     try:
-        _attach_capability_scores(configs, active_ranker)
+        ranked_models = _attach_capability_scores(configs, active_ranker)
+        # Per-model data only: refresh capability_score for the models the
+        # ranker returned data for; every other model keeps its stored score.
+        store.refresh_capability_scores(configs, ranked_models)
     except Exception as error:
         print(f"[discovery:{reason}] model ranking unavailable: {error}", flush=True)
     summary = store.reconcile(

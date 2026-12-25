@@ -1,6 +1,11 @@
+import contextlib
+import io
+import sqlite3
+import tempfile
 import unittest
+from pathlib import Path
 
-from src.gateway.state_store import StateStore
+from src.gateway.state_store import SCHEMA_VERSION, StateStore
 
 
 def _opencode_config(model: str) -> dict:
@@ -141,6 +146,250 @@ class StateStoreTests(unittest.TestCase):
         unassigned = [p for p in snap["providers"] if p["key"] == "unassigned"]
         assert len(unassigned) == 1
         assert unassigned[0]["models"][0]["name"] == "orphan-model"
+
+
+class FileBackedPersistenceTests(unittest.TestCase):
+    """State lives on a file-backed DB: it survives close/reopen, and a schema
+    mismatch is wiped (no migrations)."""
+
+    def _seed(self, store: StateStore) -> str:
+        store.reconcile(
+            [
+                {**_opencode_config("high"), "capabilityScore": 90.0},
+                {**_opencode_config("low"), "capabilityScore": 40.0},
+            ]
+        )
+        key = store.key_for("opencode", "high")
+        assert key is not None
+        store.record_outcome(key, "success", latency_ms=100.0)
+        store.record_outcome(key, "success", latency_ms=200.0)
+        store.record_outcome(key, "success", latency_ms=300.0)
+        store.cool_down(store.key_for("opencode", "low") or "", "model", 1234)
+        # Guarantee the version marker exists before the close, whatever path
+        # the store took to initialise it.
+        return key
+
+    def _build_legacy(
+        self, path: Path, version: int | None, *, complete: bool = False
+    ) -> None:
+        """Write a pre-versioning (or old-versioned) database by hand.
+
+        A legacy DB has no ``schema_version`` marker at all (the versioning
+        column was added later), and an old-versioned one carries a marker
+        whose value this build does not accept. Unless ``complete`` is set the
+        tables also lack columns this build writes, so opening it wipes the
+        file instead of running migrations.
+        """
+        if path.exists():
+            path.unlink()
+        connection = sqlite3.connect(path)
+        connection.executescript(
+            """
+            CREATE TABLE schema_version (id INTEGER PRIMARY KEY, value INTEGER);
+            CREATE TABLE providers (key TEXT PRIMARY KEY, active INTEGER NOT NULL DEFAULT 1,
+              position INTEGER NOT NULL DEFAULT 0,
+              cooldown_until REAL NOT NULL DEFAULT 0, intentionally_rotated INTEGER NOT NULL DEFAULT 0,
+              last_discovery_at TEXT, last_discovery_error TEXT);
+            CREATE TABLE models (
+              key TEXT PRIMARY KEY, provider_key TEXT, name TEXT NOT NULL,
+              attempts INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL DEFAULT 0,
+              cooldown_until REAL NOT NULL DEFAULT 0,
+              intentionally_rotated INTEGER NOT NULL DEFAULT 0,
+              successes INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0,
+              rotated INTEGER NOT NULL DEFAULT 0, latency_ema_ms REAL,
+              latency_samples INTEGER NOT NULL DEFAULT 0, last_used_at TEXT,
+              last_success_at TEXT, last_failure_at TEXT, label TEXT, config TEXT
+            );
+            INSERT INTO providers (key) VALUES ('opencode');
+            INSERT INTO models (key, provider_key, name, attempts)
+              VALUES ('old', 'opencode', 'old-model', 7);
+            """
+        )
+        if complete:
+            connection.execute("ALTER TABLE models ADD COLUMN score REAL")
+            connection.execute("ALTER TABLE models ADD COLUMN capability_score REAL")
+        if version is not None:
+            connection.execute(
+                "INSERT INTO schema_version (id, value) VALUES (1, ?)", (version,)
+            )
+        connection.commit()
+        connection.close()
+
+    def test_scores_counters_and_cooldowns_survive_reopen(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "gateway-state.db"
+            first = StateStore(path)
+            key = self._seed(first)
+            first.close()
+
+            second = StateStore(path)
+            rows = {
+                row["name"]: row for row in second.active_rows(include_flagged=True)
+            }
+            assert rows["high"]["attempts"] == 3
+            assert rows["high"]["successes"] == 3
+            # 0.7*90 + 0.3*(3.5/8)*100 rounded to two decimals.
+            assert rows["high"]["score"] == 83.62
+            assert "low" in [
+                row["name"] for row in second.select_candidates(include_cooling=True)
+            ]
+            # The cooled model is still in the queue but not selectable now.
+            assert [r["name"] for r in second.select_candidates()] == ["high"]
+            # /stats persists the blended score, sorted desc.
+            flat = second.stats_snapshot()["proxies"]
+            assert [entry["model"] for entry in flat] == ["high", "low"]
+            assert flat[0]["score"] == 83.62
+            # Re-recording an outcome updates the persisted score: 4/4 hits
+            # gives 0.7*90 + 0.3*(4.5/9)*100 -> 84.67 (the prior still pulls).
+            second.record_outcome(key, "success")
+            rows_after = {
+                r["name"]: r for r in second.active_rows(include_flagged=True)
+            }
+            assert rows_after["high"]["attempts"] == 4
+            assert rows_after["high"]["successes"] == 4
+            assert rows_after["high"]["score"] == 84.67
+            second.close()
+
+    def test_reopen_without_capability_update_keeps_previous_score(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "gateway-state.db"
+            first = StateStore(path)
+            self.store_like_reconcile(first)
+            first.close()
+
+            second = StateStore(path)
+            # A partial feed that does not report this model must not wipe it.
+            second.refresh_capability_scores(
+                [
+                    {**_opencode_config("high"), "capabilityScore": 10.0},
+                ],
+                ["high"],
+            )
+            rows = {
+                row["name"]: row for row in second.active_rows(include_flagged=True)
+            }
+            assert rows["high"]["capability_score"] == 10.0
+            # "low" was never reported, so its old score survives untouched.
+            assert rows["low"]["capability_score"] == 40.0
+            second.close()
+
+    def test_reconcile_with_capability_score_updates_both_rows(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "gateway-state.db"
+            first = StateStore(path)
+            self.store_like_reconcile(first)
+            first.close()
+
+            second = StateStore(path)
+            # A full ranked re-listing must update both rows; the sibling
+            # keeps its stored score instead of being reset.
+            second.refresh_capability_scores(
+                [
+                    {**_opencode_config("high"), "capabilityScore": 95.0},
+                    {**_opencode_config("low"), "capabilityScore": 40.0},
+                ],
+                ["high", "low"],
+            )
+            rows = {r["name"]: r for r in second.active_rows(include_flagged=True)}
+            assert rows["high"]["capability_score"] == 95.0
+            assert rows["low"]["capability_score"] == 40.0
+            assert rows["high"]["score"] == round(0.7 * 95 + 0.3 * (4.5 / 9) * 100, 2)
+            second.close()
+
+    def store_like_reconcile(self, store: StateStore) -> None:
+        store.reconcile(
+            [
+                {**_opencode_config("high"), "capabilityScore": 90.0},
+                {**_opencode_config("low"), "capabilityScore": 40.0},
+            ]
+        )
+
+    def test_schema_version_mismatch_wipes_with_warning(self):
+        import contextlib
+        import io
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "gateway-state.db"
+            first = StateStore(path)
+            first.reconcile([{**_opencode_config("m1"), "capabilityScore": 12.0}])
+            first.close()
+
+            # Pretend an incompatible older build wrote a different version.
+            # (Legacy tables also lack columns, so the wipe covers both.)
+            self._build_legacy(path, 999)
+
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                reopened = StateStore(path)
+            assert reopened.reconcile(
+                [{**_opencode_config("m2"), "capabilityScore": 5.0}]
+            )
+            names = [row["name"] for row in reopened.active_rows()]
+            assert names == ["m2"]
+            assert "[state] database schema version" in buffer.getvalue()
+            reopened.close()
+
+    def test_missing_schema_version_wipes_legacy_database(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "gateway-state.db"
+            self._build_legacy(path, None)
+
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                store = StateStore(path)
+            store.reconcile([{**_opencode_config("new"), "capabilityScore": 33.0}])
+            names = [row["name"] for row in store.active_rows()]
+            assert names == ["new"]
+            assert "[state] database has no schema version" in buffer.getvalue()
+            # The wipe happened, so the pre-existing row is gone.
+            connection = sqlite3.connect(path)
+            rows = connection.execute("SELECT name FROM models").fetchall()
+            connection.close()
+            assert [row[0] for row in rows] == ["new"]
+            store.close()
+
+    def test_versioned_incomplete_schema_wipes_with_warning(self):
+        """A version marker alone is not enough: missing columns must wipe."""
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "gateway-state.db"
+            # Version current but a column this build writes is missing, so
+            # the version marker alone must not save the row.
+            self._build_legacy(path, SCHEMA_VERSION, complete=False)
+
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                store = StateStore(path)
+            store.reconcile([{**_opencode_config("new"), "capabilityScore": 33.0}])
+            assert [row["name"] for row in store.active_rows()] == ["new"]
+            assert "missing expected columns" in buffer.getvalue()
+            connection = sqlite3.connect(path)
+            version = connection.execute(
+                "SELECT value FROM schema_version WHERE id = 1"
+            ).fetchone()[0]
+            connection.close()
+            assert version == SCHEMA_VERSION
+            store.close()
+
+    def test_wipe_on_first_run_stamps_schema_version(self):
+        """A brand-new file DB gets version 1 and keeps data across reopen."""
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "gateway-state.db"
+            first = StateStore(path)
+            first.reconcile([{**_opencode_config("m1"), "capabilityScore": 44.0}])
+            first.close()
+
+            second = StateStore(path)
+            rows = {row["name"]: row for row in second.active_rows()}
+            assert list(rows) == ["m1"]
+            assert rows["m1"]["capability_score"] == 44.0
+            # The version marker is present and current, so nothing is wiped.
+            connection = sqlite3.connect(path)
+            version = connection.execute(
+                "SELECT value FROM schema_version WHERE id = 1"
+            ).fetchone()[0]
+            connection.close()
+            assert version == SCHEMA_VERSION
+            second.close()
 
 
 if __name__ == "__main__":

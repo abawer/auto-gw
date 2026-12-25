@@ -99,12 +99,25 @@ may log prompts; do not send confidential data.
 ## Gateway state and discovery
 
 Provider/model identity, counters, response times, cooldowns, and rotation
-flags live in an in-memory SQLite database (`src/gateway/state_store.py`,
-stdlib only). Compose sets `GATEWAY_STATE_DB=:memory:`, so every gateway start
-begins fresh: discovery populates providers and models at startup and refreshes
-them periodically, while counters, cooldowns and rotations last only for that
-process. `GATEWAY_STATE_DB` can point at a file path if persistent state is
-explicitly wanted.
+flags live in SQLite (`src/gateway/state_store.py`, stdlib only) in a file
+mounted on its own Docker volume:
+
+```text
+compose.yaml
+  gateway-db:/data              (named volume, container path /data)
+  GATEWAY_STATE_DB=/data/gateway-state.db
+  gateway-db (external volume, fixed name)
+```
+
+State survives restarts, redeploys, and image upgrades; `./cli purge` removes
+the volume (`docker volume rm gateway-db`) so a purge starts clean. The schema
+carries a `schema_version` marker (`SCHEMA_VERSION` in
+`src/gateway/state_store.py`); a file whose version or columns this build does
+not understand is wiped automatically and logged with a warning instead of
+failing to start (there are no migrations). `:memory:` is the explicit
+opt-out for ephemeral deployments (and all tests) — set `GATEWAY_STATE_DB=:memory:`.
+If the gateway ever starts without the volume mounted (e.g. a bare
+`docker run`), it falls back to a temporary file and logs a warning.
 
 Discovery is discovery-only (no `*_MODELS` env vars; `blacklist.json` is the
 only model filter) and runs:
@@ -189,9 +202,9 @@ gateway reports the resolved provider and upstream model in a few places:
   successful requests only), `rotated` counters, the blended `score` (see
   [Model scoring and selection](#model-scoring-and-selection)), and the
   queue ordering. `proxies` is a flat list with a `provider` field; `providers`
-  groups the same models per provider. Stats live in an in-memory SQLite
-  database (see [Gateway state and discovery](#gateway-state-and-discovery))
-  and reset when the gateway restarts.
+  groups the same models per provider. Stats are backed by the SQLite file on
+  the `gateway-db` volume (see [Gateway state and discovery](#gateway-state-and-discovery))
+  and survive restarts/redeploys.
 - `GET /candidate` returns the current front provider/model
   (`{"name", "provider", "model"}`) without rotating the queue; `404` when no
   providers are configured.

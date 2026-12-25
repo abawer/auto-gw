@@ -92,7 +92,14 @@ Models are sorted by blended `score` descending in both views.
 
 ## Database schema
 
-SQLite in-memory by default (`GATEWAY_STATE_DB=:memory:`), or file for persistence.
+State lives in SQLite at `/data/gateway-state.db` inside the gateway container
+(the `gateway-db` volume, see [`deployment-layout.md`](deployment-layout.md)),
+with the `schema_version` column stamped to `SCHEMA_VERSION` (`1`). If the
+database exists but has a missing/mismatched version or lacks the expected
+`models`/`providers` columns, it is wiped automatically (dropped and rebuilt)
+and a warning is logged — no migrations. Set `GATEWAY_STATE_DB=:memory:` to
+opt out of persistence (state resets on restart); `./cli purge` removes the
+`gateway-db` volume along with the services and install configs.
 
 ### providers table
 
@@ -140,9 +147,11 @@ CREATE INDEX idx_models_position ON models(position);
 ## Model scoring and ranking
 
 Discovery assigns each model a capability score from keyless benchmark feeds
-(`models.dev`, OpenRouter, LiveCodeBench, ALL-Bench, EvalPlus), cached for 24h
-with a spec-based prior when no benchmark matches. The gateway blends that with
-observed reliability and stores the result in `models.score`:
+(`models.dev`, OpenRouter, LiveCodeBench, ALL-Bench, EvalPlus); the ranker
+keeps its per-model scores in memory and reuses them when a feed is unavailable
+(no disk cache), applying a spec-based prior when no benchmark matches. The
+gateway blends that with observed reliability and stores the result in
+`models.score`:
 
 ```
 score = round(0.70 * capability_score + 0.30 * rel * 100, 2)

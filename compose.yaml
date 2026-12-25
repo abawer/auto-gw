@@ -13,8 +13,9 @@ services:
     environment:
       CODEX_HOME: /root/codex-home
       PI_CODING_AGENT_DIR: /root/freepi-agent
-      GATEWAY_STATE_DB: ":memory:"
+      GATEWAY_STATE_DB: /data/gateway-state.db
     volumes:
+      - gateway-db:/data
       - type: bind
         source: ${HOME}/.config/model-fallback-gateway/blacklist.json
         target: /config/blacklist.json
@@ -67,4 +68,9 @@ services:
 volumes:
   freebuff-proxy-data:
     name: freebuff-proxy-data
+    external: true
+  # Gateway state (scores, counters, cooldowns, rotations) lives on its own
+  # volume so restarts/redeploys keep it; `./cli purge` removes it.
+  gateway-db:
+    name: gateway-db
     external: true
