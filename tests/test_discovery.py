@@ -99,6 +99,46 @@ class DiscoveryTests(unittest.TestCase):
         assert "error" in summary
         assert summary["configs"] == []
 
+    def test_run_discovery_purges_blacklisted_models_from_db(self):
+        # A flint model from an earlier discovery is in the DB. This pass
+        # filters it out of the catalog; it must be deleted, not left as an
+        # unassigned row in /stats.
+        self.store.reconcile(
+            [
+                {"name": "opencode-a", "model": "a", "baseUrl": "http://x/v1"},
+                {
+                    "name": "opencode-flint",
+                    "model": "flint-v1.1-free",
+                    "baseUrl": "http://x/v1",
+                },
+            ],
+            attempted_families=["opencode"],
+        )
+        assert self.store.key_for("opencode", "flint-v1.1-free") is not None
+        with (
+            mock.patch(
+                "src.gateway.discovery.read_blacklist",
+                return_value={"models": ["flint"]},
+            ),
+            mock.patch(
+                "src.gateway.discovery.configured_providers_with_status",
+                return_value=(
+                    [{"name": "opencode-a", "model": "a", "baseUrl": "http://x/v1"}],
+                    {},
+                    ["opencode"],
+                ),
+            ),
+        ):
+            summary = run_discovery(self.store, environ={}, reason="interval")
+        assert summary["blacklisted_removed"] == 1
+        assert self.store.key_for("opencode", "flint-v1.1-free") is None
+        names = [
+            m["model"]
+            for p in self.store.stats_snapshot()["providers"]
+            for m in p["models"]
+        ]
+        assert names == ["a"]
+
 
 class DiscoverySchedulerTests(unittest.TestCase):
     def _scheduler(self, interval_seconds=60):

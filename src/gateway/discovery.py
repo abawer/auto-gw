@@ -78,7 +78,8 @@ def run_discovery(
 
     A failed/notProbed family is recorded as an error and left untouched, so
     last-known-good models survive. On discovery-level failure (e.g. the
-    blacklist cannot be read), nothing is reconciled.
+    blacklist cannot be read), nothing is reconciled. Blacklisted models are
+    deleted from the store rather than left as ``unassigned`` rows in ``/stats``.
     """
     environ = os.environ if environ is None else environ
     path = blacklist_path or environ.get("BLACKLIST_PATH") or BLACKLIST_PATH
@@ -102,6 +103,7 @@ def run_discovery(
         errors=errors,
         attempted_families=attempted,
     )
+    summary["blacklisted_removed"] = store.remove_blacklisted(blacklist["models"])
     summary.update(
         {
             "ok": not errors,
@@ -117,7 +119,8 @@ def run_discovery(
     print(
         f"[discovery:{reason}] providers={summary['providers']} "
         f"models={summary['models']} added={summary['added']} "
-        f"removed={summary['removed']} duration_ms={summary['duration_ms']}",
+        f"removed={summary['removed']} blacklisted={summary['blacklisted_removed']} "
+        f"duration_ms={summary['duration_ms']}",
         flush=True,
     )
     if refresh_callback is not None:

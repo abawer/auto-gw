@@ -131,16 +131,19 @@ containers:
 
 ```json
 {
-  "models": ["nemotron", "lfm-3-1.7b"]
+  "models": ["nemotron", "lfm-3-1.7b", "flint"]
 }
 ```
 
 Each entry in `models` is a case-insensitive substring filter applied to every
 provider's model ID, so `nemotron` removes every NVIDIA Nemotron variant.
-Provider models are always discovered from their catalogs; there are no
-`*_MODELS` pin lists to maintain (`GATEWAY_MODELS` only sets the client-facing
-model name, usually `auto`). Discovery runs at startup and then every
-`DISCOVERY_INTERVAL_MINUTES` (default 30); see
+Blacklisted models are deleted from the state database on the next discovery
+pass, so they disappear from `/stats` too instead of lingering as `unassigned`
+(e.g. `flint` removes `flint-v1.1-free` completely). Provider models are always
+discovered from their catalogs; there are no `*_MODELS` pin lists to maintain
+(`GATEWAY_MODELS` only sets the client-facing model name, usually `auto`).
+Discovery runs at startup and then every `DISCOVERY_INTERVAL_MINUTES` (default
+30); see
 [`docs/request-flow.md`](docs/request-flow.md) for the chain, retry, rotation
 and cooldown rules.
 

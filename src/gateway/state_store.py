@@ -572,6 +572,8 @@ class StateStore:
         provider become unassigned (rows stay for stats), and surviving
         keys/stats/cooldowns are untouched. A family in ``errors`` is left
         untouched (last-known good) and only its discovery error is recorded.
+        Blacklisted models are deleted separately by ``run_discovery`` (via
+        ``remove_blacklisted``), so they never linger as unassigned rows.
         """
         configs = list(configs)
         errors = dict(errors or {})
@@ -700,6 +702,29 @@ class StateStore:
         with self._transaction() as conn:
             conn.execute("UPDATE models SET provider_key = NULL")
             conn.execute("UPDATE providers SET active = 0")
+
+    def remove_blacklisted(self, exclusions: Iterable[str]) -> int:
+        """Delete model rows whose names match a blacklist entry.
+
+        Entries are case-insensitive substrings, the same rule the catalog
+        filter uses. Without this, reconciliation would leave a blacklisted
+        model as an ``unassigned`` row (kept for stats), so it would still
+        appear in ``/stats`` despite never being served again.
+        """
+        lowered = [entry.lower() for entry in exclusions]
+        if not lowered:
+            return 0
+        with self._transaction() as conn:
+            keys = [
+                str(row["key"])
+                for row in conn.execute("SELECT key, name FROM models").fetchall()
+                if any(entry in str(row["name"]).lower() for entry in lowered)
+            ]
+            if keys:
+                conn.executemany(
+                    "DELETE FROM models WHERE key = ?", [(key,) for key in keys]
+                )
+        return len(keys)
 
     def _provider_key(self, conn: sqlite3.Connection, key: str) -> str | None:
         row = conn.execute(

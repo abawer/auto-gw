@@ -128,7 +128,10 @@ only model filter) and runs:
 
 A failed/notProbed family keeps its last-known-good models; unknown models are
 deactivated, and model rows that lose their provider mapping stay in the
-database (shown under the `unassigned` group in `/stats`).
+database (shown under the `unassigned` group in `/stats`). Blacklisted models
+are the exception: they are deleted from the database on the discovery pass
+(e.g. adding `flint` to `blacklist.json` removes `flint-v1.1-free` entirely),
+so they show up neither as a candidate nor under `unassigned` in `/stats`.
 
 ## Model scoring and selection
 

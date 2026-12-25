@@ -58,6 +58,27 @@ class StateStoreTests(unittest.TestCase):
         providers = self.store.stats_snapshot()["providers"]
         assert [m["name"] for p in providers for m in p["models"]] == ["m1"]
 
+    def test_remove_blacklisted_deletes_rows_not_unassigned(self):
+        self.store.reconcile(
+            [
+                _opencode_config("m1"),
+                _opencode_config("flint-v1.1-free"),
+                _opencode_config("flint-v2-free"),
+            ],
+            attempted_families=["opencode"],
+        )
+        assert self.store.remove_blacklisted(["FLINT"]) == 2
+        assert [r["name"] for r in self.store.active_rows()] == ["m1"]
+        names = [
+            m["model"]
+            for p in self.store.stats_snapshot()["providers"]
+            for m in p["models"]
+        ]
+        assert names == ["m1"]
+        # A second pass is a no-op; unrelated entries do not delete anything.
+        assert self.store.remove_blacklisted(["flint"]) == 0
+        assert self.store.remove_blacklisted([]) == 0
+
     def test_select_candidates_orders_by_success_ratio_then_latency(self):
         configs = [
             _opencode_config("m1"),

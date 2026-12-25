@@ -72,7 +72,9 @@ Fallback order (port `8790`):
 - Provider model lists are discovery-only; there are no `*_MODELS` pin env vars.
 - Blacklist (`/config/blacklist.json`, mounted read-only): `models` entries
   are case-insensitive substrings matched against every provider's model ID
-  (OpenCode, Codex, FreePi, Kilo, Freebuff, Gemini).
+  (OpenCode, Codex, FreePi, Kilo, Freebuff, Gemini). A blacklisted model is
+  deleted from the state DB on the next discovery pass, not left as an
+  `unassigned` row in `/stats`.
 - Retryable upstream errors (quota, payment, unavailable model) continue to
   the next candidate/provider. Freebuff's 403/409 (its upstream channel is
   blocked or busy) are retryable for that reason: relaying them would end the

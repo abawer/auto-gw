@@ -248,6 +248,7 @@ smoothed estimate (1/1 -> 69.3), and further successes raise it again.
 - `last_used_at`/`last_success_at`/`last_failure_at`: ISO timestamps
 - `rotated`: count of times this model was rotated away by `/cooldown`
 - Unassigned models (lost provider mapping) appear as a `providers` entry with key `unassigned` and `active: false`
+- Blacklisted models are deleted from the database on discovery, so they do not appear at all (not even under `unassigned`)
 
 ### Internal routes
 
