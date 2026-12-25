@@ -160,10 +160,21 @@ States: `idle` → `running` → `parked` → `running` … → `done`, plus `de
   timeouts.
 - `continue` — the next request's `tool` messages are matched to parked
   calls by id; conflicting/unknown ids fail closed (retryable, no
-  fabrication). Deliver each result to its `Event`; the MCP child returns it
-  to the CLI, which resumes on its own. **No prompt is re-sent** — the CLI
-  owns history, which is the main simplification over the Codex app-server
-  bridge.
+  fabrication). Deliver each result to **its own** call's `Event`; the MCP
+  child returns it to the CLI, which resumes on its own. **No prompt is
+  re-sent** — the CLI owns history, which is the main simplification over the
+  Codex app-server bridge.
+
+  Results are keyed per call id, never shared across the batch:
+
+  ```
+  client: tool call_a -> "alpha", tool call_b -> "beta"
+  call_a.event.set() with "alpha"      # not "beta"
+  call_b.event.set() with "beta"
+  ```
+
+  A batch where every parked call is not answered stays parked (the CLI
+  would otherwise hang on the unanswered one).
 - Exit with final text → `done`, return the text.
 - Client history prefix no longer matches what the session consumed → reset
   (kill process group, clear parked calls) and start fresh.
@@ -261,6 +272,8 @@ name. `function.parameters` is already JSON Schema, so it maps 1:1 onto MCP
 | Duplicate POST (client retry) | decision replayed from the stored digest, ids unchanged |
 | Gateway restart mid-loop | session unknown → failing closed on `tool` messages, retryable 502 |
 | `tools` list changes mid-session | reset session (tools signature mismatch), like other bridge sessions |
+| Parallel calls answered | each call id takes its own result text; a result never fills a sibling call |
+| Only part of a batch answered | batch stays parked and the turn is retried (the CLI would hang on the unanswered calls) |
 
 ## Test plan
 
@@ -268,8 +281,10 @@ name. `function.parameters` is already JSON Schema, so it maps 1:1 onto MCP
   `tools/list` names, blocking `tools/call` via a gateway stub, unknown-method
   empty result, **stdout carries JSON-RPC only** (logs go to stderr).
 - `tests/test_tool_bridge.py` — stub-CLI park/continue loop end to end,
-  unknown tool-result fail-closed, fatal stderr failure, OpenCode invocation
-  and permission config, loopback/bridge guards, name sanitisation/collisions.
+  parallel calls receiving their own result, partially answered batches
+  staying parked, unknown tool-result fail-closed, fatal stderr failure,
+  OpenCode invocation and permission config, loopback/bridge guards, name
+  sanitisation/collisions.
 - `tests/test_freepi_runner.py`, `tests/test_provider_adapter.py` — free-pi
   command building/event parsing and bridged adapter responses.
 - Live validation used Pi, OpenCode, and Claude Code clients against the

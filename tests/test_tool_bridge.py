@@ -6,10 +6,12 @@ import textwrap
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
 from src.gateway.tool_bridge import (
+    ParkedCall,
     ToolBridgeError,
     ToolBridgeRegistry,
     _Session,
@@ -196,6 +198,53 @@ class FatalStderrTests(unittest.TestCase):
                 assert time.monotonic() - start < 2
             finally:
                 registry.close()
+
+
+class ParallelDeliveryTests(unittest.TestCase):
+    def test_parallel_calls_each_receive_their_own_result(self):
+        registry = ToolBridgeRegistry(endpoint="http://127.0.0.1:1")
+        with tempfile.TemporaryDirectory(prefix="gw-par-") as directory:
+            run = prepare_run(TOOLS, root=directory)
+        session = _Session("parallel", run, "tools-digest", "opencode")
+        session.state = "parked"
+        session.process = mock.Mock(poll=lambda: None)
+        calls = {
+            "call_a": ParkedCall("call_a", "read", {}),
+            "call_b": ParkedCall("call_b", "shell", {}),
+        }
+        session.parked.update(calls)
+        try:
+            delivered = registry._deliver(
+                session, [("call_a", "content-a"), ("call_b", "content-b")]
+            )
+        finally:
+            registry.close()
+            cleanup_run(run)
+        assert delivered is True
+        assert session.parked == {}
+        # Reading one file must not hand the other tool its sibling's output:
+        # both calls used to receive the last result in the batch.
+        assert calls["call_a"].result == "content-a"
+        assert calls["call_b"].result == "content-b"
+
+    def test_partial_answer_keeps_the_batch_parked(self):
+        registry = ToolBridgeRegistry(endpoint="http://127.0.0.1:1")
+        try:
+            with tempfile.TemporaryDirectory(prefix="gw-par-part-") as directory:
+                run = prepare_run(TOOLS, root=directory)
+            session = _Session("parallel-part", run, "tools-digest", "opencode")
+            session.state = "parked"
+            session.process = mock.Mock(poll=lambda: None)
+            session.parked["call_a"] = ParkedCall("call_a", "read", {})
+            session.parked["call_b"] = ParkedCall("call_b", "shell", {})
+            try:
+                assert registry._deliver(session, [("call_a", "only-a")]) is False
+            finally:
+                cleanup_run(run)
+        finally:
+            registry.close()
+        assert set(session.parked) == {"call_a", "call_b"}
+        assert session.parked["call_a"].result is None
 
 
 class OpenCodeInvocationTests(unittest.TestCase):

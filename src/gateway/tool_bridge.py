@@ -505,22 +505,23 @@ class ToolBridgeRegistry:
             if not session.parked:
                 return False
             pending = dict(session.parked.items())
-        answered = set()
-        last_text = ""
+        answered: dict[str, str] = {}
         for call_id, text in results:
-            last_text = text
             call = pending.get(call_id)
             if call is None or call_id in answered:
                 return False
-            answered.add(call_id)
-        if set(pending) - answered:
+            answered[call_id] = text
+        if set(pending) - set(answered):
             # Every parked call must be answered, or the CLI would hang.
             return False
         session.park_event.clear()
         with session.lock:
-            for call_id in answered:
+            for call_id, text in answered.items():
                 call = pending[call_id]
-                call.result = last_text
+                # Each parallel call gets its own result. Sharing one string
+                # handed every tool its sibling's output (two parallel reads
+                # returned the second file twice).
+                call.result = text
                 session.parked.pop(call_id, None)
                 call.event.set()
         return True
