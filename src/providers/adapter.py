@@ -32,6 +32,7 @@ from src.headless.codex.runner import parse_json_output as codex_parse_json_outp
 from src.headless.freepi.runner import DEFAULT_EXTENSION
 from src.headless.freepi.runner import build_command as freepi_build_command
 from src.headless.freepi.runner import parse_json_output as freepi_parse_json_output
+from src.headless.freepi.runner import reset_freepi_sessions
 from src.headless.opencode.runner import build_command as opencode_build_command
 from src.headless.opencode.runner import extract_fatal_stderr_error
 from src.headless.opencode.runner import parse_json_output as opencode_parse_json_output
@@ -371,6 +372,7 @@ class ProviderAdapter:
         if self.freepi_headless and self.freepi_agent_dir:
             # The free-pi extension reads the sign-in from this dir.
             env = {**os.environ, "PI_CODING_AGENT_DIR": self.freepi_agent_dir}
+            reset_freepi_sessions(self.freepi_agent_dir)
         try:
             process = self._spawn(command, prompt, env=env)
         except OSError as error:

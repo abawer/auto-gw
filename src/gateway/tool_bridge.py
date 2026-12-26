@@ -18,6 +18,7 @@ from src.headless.codex.runner import parse_json_output as codex_parse_json_outp
 from src.headless.freepi.runner import DEFAULT_EXTENSION
 from src.headless.freepi.runner import build_command as freepi_build_command
 from src.headless.freepi.runner import parse_json_output as freepi_parse_json_output
+from src.headless.freepi.runner import reset_freepi_sessions
 from src.headless.mcp_bridge.config import (
     BRIDGE_INSTRUCTIONS,
     BridgeRun,
@@ -383,6 +384,7 @@ class ToolBridgeRegistry:
         self._evict_for_capacity()
         if cli == "pi":
             run = prepare_freepi_run(body.get("tools"), agent_dir)
+            reset_freepi_sessions(agent_dir)
         else:
             run = prepare_run(body.get("tools"))
         session = _Session(session_key, run, digest(body.get("tools")), cli)
