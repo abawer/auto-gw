@@ -115,6 +115,41 @@ class _Session:
         self.last_used = time.monotonic()
 
 
+def _validate_tool_arguments(name: str, arguments: dict) -> tuple[bool, str]:
+    """Validate tool arguments, return (is_valid, error_message)."""
+    if name == "edit":
+        if not isinstance(arguments, dict):
+            return False, "edit arguments must be an object"
+
+        path = arguments.get("path")
+        if not isinstance(path, str) or not path:
+            return False, "edit: path must be a non-empty string"
+
+        edits = arguments.get("edits")
+        if not isinstance(edits, list) or not edits:
+            return False, "edit: edits must be a non-empty array"
+
+        for i, edit in enumerate(edits):
+            if not isinstance(edit, dict):
+                return False, f"edit[{i}]: must be an object"
+
+            old_string = edit.get("oldString")
+            new_string = edit.get("newString")
+            allow_multiple = edit.get("allow_multiple", False)
+
+            if not isinstance(old_string, str) or not old_string:
+                return False, f"edit[{i}]: oldString must be a non-empty string"
+            if not isinstance(new_string, str):
+                return False, f"edit[{i}]: newString must be a string"
+            if not isinstance(allow_multiple, bool):
+                return (
+                    False,
+                    f"edit[{i}]: allow_multiple must be a boolean (got {type(allow_multiple).__name__})",
+                )
+
+    return True, ""
+
+
 class ToolBridgeRegistry:
     """Owns bridged CLI sessions: spawn, park, continue, replay, reap."""
 
@@ -198,6 +233,12 @@ class ToolBridgeRegistry:
             session = self._by_run.get(session_id)
         if session is None or not hmac.compare_digest(token, session.run.token):
             return _error_content("unknown or expired bridge session")
+        # Validate tool arguments before parking
+        if isinstance(arguments, dict):
+            valid, error = _validate_tool_arguments(str(name), arguments)
+            if not valid:
+                return _error_content(f"invalid tool arguments: {error}")
+
         original = session.run.tool_names.get(str(name), str(name))
         call = ParkedCall(
             call_id="call_" + secrets.token_hex(8),
