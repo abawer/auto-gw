@@ -195,17 +195,25 @@ class ProviderAdapter:
         return max(0, value)
 
     def _timeout_setting(self) -> float:
+        """Return effective headless timeout, ensuring it is positive.
+        If the configuration or environment specifies a non‑positive value
+        (0 or negative), fall back to the default timeout.  This prevents
+        ``subprocess.TimeoutExpired`` being raised with a zero timeout.
+        """
         if self.codex_headless:
             env_name = "CODEX_HEADLESS_TIMEOUT_SECONDS"
         elif self.freepi_headless:
             env_name = "FREEPI_HEADLESS_TIMEOUT_SECONDS"
         else:
             env_name = "OPENCODE_HEADLESS_TIMEOUT_SECONDS"
-        return float(
-            self.config.get("headlessTimeoutSeconds")
-            or os.environ.get(env_name)
-            or DEFAULT_HEADLESS_TIMEOUT_SECONDS
-        )
+        value = self.config.get("headlessTimeoutSeconds") or os.environ.get(env_name) or DEFAULT_HEADLESS_TIMEOUT_SECONDS
+        try:
+            timeout = float(value)
+        except (TypeError, ValueError):
+            timeout = DEFAULT_HEADLESS_TIMEOUT_SECONDS
+        if timeout <= 0:
+            timeout = DEFAULT_HEADLESS_TIMEOUT_SECONDS
+        return timeout
 
     def _store_key(self) -> str | None:
         if self.key is not None:
@@ -566,6 +574,9 @@ class ProviderAdapter:
     def _wait_process(
         self, process: subprocess.Popen[str], attempt_timeout: float
     ) -> bool:
+        # Ensure timeout is positive; treat non‑positive as minimal timeout
+        if attempt_timeout <= 0:
+            attempt_timeout = 0.1
         try:
             process.wait(timeout=attempt_timeout)
             return False
@@ -573,6 +584,7 @@ class ProviderAdapter:
             self._kill(process)
             process.wait()
             return True
+
 
     def _join_readers(
         self, process: subprocess.Popen[str], readers: Iterable[threading.Thread]
