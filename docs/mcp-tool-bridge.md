@@ -144,6 +144,31 @@ non-loopback peers, constant-time token compare, cap body size. The route is
 *not* part of the OpenAI surface and must never be reachable through a
 reverse proxy.
 
+## Argument repair and validation
+
+A `tools/call` from the CLI is repaired and then checked against the *client's*
+schema for that tool (the one in the current chat request) before it is
+parked:
+
+1. `repair_arguments` renames dialect spellings (`oldString` → `oldText`,
+   `file_path` → `path`), hoists flat item fields into the declared array,
+   parses a JSON-string array and wraps a single item object.
+2. `_check_argument_types` rejects only what the client would reject anyway:
+   a missing required key, an empty required string/array, or a wrong declared
+   type, naming the offending path (`edits[0].oldText`).
+
+```jsonc
+// pi sends a flat edit; the client's schema declares an edits array
+{"path": "a.py", "oldText": "x", "newText": "y"}
+// parked as
+{"path": "a.py", "edits": [{"oldText": "x", "newText": "y"}]}
+// rejected instead (missing required key)
+{"isError": true, "content": [{"text": "invalid tool arguments: missing required argument 'path'"}]}
+```
+
+A tool with no declared properties is passed through untouched — see
+[`tool-argument-repair.md`](tool-argument-repair.md).
+
 ## State machine (one instance per session)
 
 States: `idle` → `running` → `parked` → `running` … → `done`, plus `dead`.

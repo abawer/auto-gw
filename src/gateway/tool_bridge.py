@@ -13,6 +13,7 @@ from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
+from src.gateway.tool_arguments import repair_arguments, tool_argument_schemas
 from src.headless.codex.runner import parse_json_output as codex_parse_json_output
 from src.headless.freepi.runner import DEFAULT_EXTENSION
 from src.headless.freepi.runner import build_command as freepi_build_command
@@ -110,43 +111,108 @@ class _Session:
         self.corrective_used = 0
         self.builtin_used = False
         self.closed = False
+        self.tool_schemas: dict[str, dict[str, object]] = {}
 
     def touch(self) -> None:
         self.last_used = time.monotonic()
 
 
-def _validate_tool_arguments(name: str, arguments: dict) -> tuple[bool, str]:
-    """Validate tool arguments, return (is_valid, error_message)."""
-    if name == "edit":
-        if not isinstance(arguments, dict):
-            return False, "edit arguments must be an object"
+_SCALAR_CHECKS: dict[str, tuple[type, ...]] = {
+    "string": (str,),
+    "integer": (int,),
+    "number": (int, float),
+    "boolean": (bool,),
+    "object": (dict,),
+    "array": (list,),
+}
+_EMPTY_TYPES = frozenset({"string", "array"})
 
-        path = arguments.get("path")
-        if not isinstance(path, str) or not path:
-            return False, "edit: path must be a non-empty string"
 
-        edits = arguments.get("edits")
-        if not isinstance(edits, list) or not edits:
-            return False, "edit: edits must be a non-empty array"
+def _is_empty(value: object) -> bool:
+    if isinstance(value, str):
+        return not value.strip()
+    if isinstance(value, list):
+        return not value
+    return False
 
-        for i, edit in enumerate(edits):
-            if not isinstance(edit, dict):
-                return False, f"edit[{i}]: must be an object"
 
-            old_string = edit.get("oldString")
-            new_string = edit.get("newString")
-            allow_multiple = edit.get("allow_multiple", False)
+def _value_error(
+    key: object, value: object, prop: Mapping[str, object], prefix: str
+) -> str:
+    """Why ``value`` does not fit the declared property, or an empty string."""
+    expected = prop.get("type")
+    if not isinstance(expected, str):
+        return ""
+    allowed = _SCALAR_CHECKS.get(expected)
+    if allowed is None:
+        return ""
+    if expected in {"integer", "number"} and isinstance(value, bool):
+        return f"{prefix}{key!r} must be a {expected} (got boolean)"
+    if not isinstance(value, allowed):
+        return f"{prefix}{key!r} must be a {expected} (got {type(value).__name__})"
+    if expected in _EMPTY_TYPES and _is_empty(value):
+        return f"{prefix}{key!r} must not be empty"
+    return ""
 
-            if not isinstance(old_string, str) or not old_string:
-                return False, f"edit[{i}]: oldString must be a non-empty string"
-            if not isinstance(new_string, str):
-                return False, f"edit[{i}]: newString must be a string"
-            if not isinstance(allow_multiple, bool):
-                return (
-                    False,
-                    f"edit[{i}]: allow_multiple must be a boolean (got {type(allow_multiple).__name__})",
-                )
 
+def _nested_error(
+    key: str, value: object, prop: Mapping[str, object], prefix: str
+) -> str:
+    kind = prop.get("type")
+    if kind == "object" and isinstance(value, dict):
+        return _check_argument_types(value, prop, f"{prefix}{key}.")[1]
+    items = prop.get("items")
+    if kind != "array" or not isinstance(value, list) or not isinstance(items, dict):
+        return ""
+    for index, item in enumerate(value):
+        _, error = _check_argument_types(item, items, f"{prefix}{key}[{index}].")
+        if error:
+            return error
+    return ""
+
+
+def _missing_error(
+    arguments: Mapping[str, object], schema: Mapping[str, object], prefix: str
+) -> str:
+    required = schema.get("required")
+    if not isinstance(required, list):
+        return ""
+    for key in required:
+        if isinstance(key, str) and key not in arguments:
+            return f"{prefix}missing required argument {key!r}"
+    return ""
+
+
+def _check_argument_types(
+    arguments: object, schema: object, prefix: str = ""
+) -> tuple[bool, str]:
+    """Check required keys and declared types against a tool input schema.
+
+    Deliberately structural only (no JSON-Schema engine): the bridge rejects a
+    call the client would refuse anyway, e.g. a non-boolean flag or a missing
+    required key. Dialect spelling is handled by ``repair_arguments`` first, so
+    ``oldText``/``oldString`` and ``path``/``file_path`` both pass when the
+    schema declares either spelling.
+    """
+    if not isinstance(arguments, dict):
+        return False, f"{prefix}arguments must be an object"
+    if not isinstance(schema, dict):
+        return True, ""
+    properties = schema.get("properties")
+    if not isinstance(properties, dict):
+        return True, ""
+    error = _missing_error(arguments, schema, prefix)
+    if error:
+        return False, error
+    for key, value in arguments.items():
+        prop = properties.get(key)
+        if not isinstance(prop, dict):
+            continue
+        error = _value_error(key, value, prop, prefix) or _nested_error(
+            str(key), value, prop, prefix
+        )
+        if error:
+            return False, error
     return True, ""
 
 
@@ -233,17 +299,21 @@ class ToolBridgeRegistry:
             session = self._by_run.get(session_id)
         if session is None or not hmac.compare_digest(token, session.run.token):
             return _error_content("unknown or expired bridge session")
-        # Validate tool arguments before parking
-        if isinstance(arguments, dict):
-            valid, error = _validate_tool_arguments(str(name), arguments)
-            if not valid:
-                return _error_content(f"invalid tool arguments: {error}")
-
         original = session.run.tool_names.get(str(name), str(name))
+        schema = session.tool_schemas.get(original)
+        arguments = arguments if isinstance(arguments, dict) else {}
+        if schema is not None:
+            # Repair the model's dialect against the client's own schema
+            # (oldString vs oldText, file_path vs path, flat edit fields)
+            # before checking it, so valid calls are not rejected.
+            arguments, _changed = repair_arguments(arguments, schema)
+        valid, error = _check_argument_types(arguments, schema)
+        if not valid:
+            return _error_content(f"invalid tool arguments: {error}")
         call = ParkedCall(
             call_id="call_" + secrets.token_hex(8),
             name=original,
-            arguments=arguments if isinstance(arguments, dict) else {},
+            arguments=arguments,
         )
         if not self._park(session, call):
             return _error_content("bridge session is not active")
@@ -316,6 +386,7 @@ class ToolBridgeRegistry:
         else:
             run = prepare_run(body.get("tools"))
         session = _Session(session_key, run, digest(body.get("tools")), cli)
+        session.tool_schemas = tool_argument_schemas(body.get("tools"))
         messages = body.get("messages")
         session.base_messages = list(messages) if isinstance(messages, list) else []
         session.corrective_used = max(0, max_corrective_retries)

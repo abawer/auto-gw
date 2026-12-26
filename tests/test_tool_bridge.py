@@ -14,6 +14,7 @@ from src.gateway.tool_bridge import (
     ParkedCall,
     ToolBridgeError,
     ToolBridgeRegistry,
+    _check_argument_types,
     _Session,
 )
 from src.gateway.tool_bridge_handler import handle_bridge_call, is_loopback
@@ -314,6 +315,72 @@ class BridgeRequestGuardTests(unittest.TestCase):
         server = type("Server", (), {"tool_bridge": None})()
         status, _ = handle_bridge_call(server, {}, ("127.0.0.1", 1))
         assert status == 403
+
+
+EDIT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "path": {"type": "string"},
+        "edits": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "oldText": {"type": "string"},
+                    "newText": {"type": "string"},
+                },
+                "required": ["oldText", "newText"],
+            },
+        },
+    },
+    "required": ["path", "edits"],
+}
+
+
+class ToolArgumentCheckTests(unittest.TestCase):
+    def test_pi_edit_arguments_pass(self) -> None:
+        valid, error = _check_argument_types(
+            {"path": "/a", "edits": [{"oldText": "x", "newText": "y"}]}, EDIT_SCHEMA
+        )
+        assert valid, error
+
+    def test_missing_required_array_is_rejected(self) -> None:
+        valid, error = _check_argument_types({"path": "/a"}, EDIT_SCHEMA)
+        assert not valid
+        assert "edits" in error
+
+    def test_empty_array_is_rejected(self) -> None:
+        valid, error = _check_argument_types({"path": "/a", "edits": []}, EDIT_SCHEMA)
+        assert not valid
+        assert "must not be empty" in error
+
+    def test_empty_required_string_is_rejected(self) -> None:
+        valid, error = _check_argument_types(
+            {"path": "  ", "edits": [{"oldText": "x", "newText": "y"}]}, EDIT_SCHEMA
+        )
+        assert not valid
+        assert "path" in error
+
+    def test_non_boolean_flag_is_rejected(self) -> None:
+        schema = {
+            "type": "object",
+            "properties": {"allowMultiple": {"type": "boolean"}},
+        }
+        valid, error = _check_argument_types({"allowMultiple": "yes"}, schema)
+        assert not valid
+        assert "must be a boolean" in error
+
+    def test_wrong_item_type_names_its_index(self) -> None:
+        valid, error = _check_argument_types(
+            {"path": "/a", "edits": [{"oldText": 1, "newText": "y"}]}, EDIT_SCHEMA
+        )
+        assert not valid
+        assert "edits[0]" in error
+        assert "oldText" in error
+
+    def test_schema_without_properties_is_permissive(self) -> None:
+        valid, _ = _check_argument_types({"anything": 1}, {"type": "object"})
+        assert valid
 
 
 class ToolNameTests(unittest.TestCase):

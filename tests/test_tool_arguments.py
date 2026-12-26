@@ -31,6 +31,26 @@ EDIT_SCHEMA = {
 }
 
 
+PI_EDIT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "path": {"type": "string"},
+        "edits": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "oldText": {"type": "string"},
+                    "newText": {"type": "string"},
+                },
+                "required": ["oldText", "newText"],
+            },
+        },
+    },
+    "required": ["path", "edits"],
+}
+
+
 def _tools(*pairs: tuple[str, dict]) -> list[dict]:
     return [
         {
@@ -89,6 +109,41 @@ class RepairArgumentsTest(unittest.TestCase):
         )
         assert changed
         assert repaired == {"path": "/a", "oldText": "x", "newText": "y"}
+
+    def test_nested_edit_dialect_becomes_pi_schema(self) -> None:
+        repaired, changed = repair_arguments(
+            {"path": "/a", "edits": [{"oldString": "x", "newString": "y"}]},
+            PI_EDIT_SCHEMA,
+        )
+        assert changed
+        assert repaired == {"path": "/a", "edits": [{"oldText": "x", "newText": "y"}]}
+
+    def test_flat_edit_fields_are_hoisted_into_the_array(self) -> None:
+        repaired, changed = repair_arguments(
+            {"path": "/a", "oldString": "x", "newString": "y"}, PI_EDIT_SCHEMA
+        )
+        assert changed
+        assert repaired == {"path": "/a", "edits": [{"oldText": "x", "newText": "y"}]}
+
+    def test_edits_as_json_string_is_parsed(self) -> None:
+        repaired, changed = repair_arguments(
+            {"path": "/a", "edits": '[{"oldText":"x","newText":"y"}]'}, PI_EDIT_SCHEMA
+        )
+        assert changed
+        assert repaired == {"path": "/a", "edits": [{"oldText": "x", "newText": "y"}]}
+
+    def test_single_edit_object_is_wrapped_in_the_array(self) -> None:
+        repaired, changed = repair_arguments(
+            {"path": "/a", "edits": {"oldText": "x", "newText": "y"}}, PI_EDIT_SCHEMA
+        )
+        assert changed
+        assert repaired == {"path": "/a", "edits": [{"oldText": "x", "newText": "y"}]}
+
+    def test_pi_shaped_edit_is_untouched(self) -> None:
+        arguments = {"path": "/a", "edits": [{"oldText": "x", "newText": "y"}]}
+        repaired, changed = repair_arguments(arguments, PI_EDIT_SCHEMA)
+        assert not changed
+        assert repaired == arguments
 
     def test_correct_call_is_untouched(self) -> None:
         repaired, changed = repair_arguments({"path": "/a"}, READ_SCHEMA)

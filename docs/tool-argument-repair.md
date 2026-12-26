@@ -43,6 +43,26 @@ arguments.
 {"path": "note.txt", "content": "beta"}
 ```
 
+## Harness dialects seen so far
+
+| Dialect | `read` | `edit` |
+| --- | --- | --- |
+| Claude Code | `file_path` | `edits: [{oldString, newString}]` |
+| pi / OpenCode | `path` | `edits: [{oldText, newText}]` |
+
+Clients also tolerate container shapes for an array argument, so repair
+normalises those before the alias pass: a JSON string
+(`"edits": "[{...}]"`), a single item object (`"edits": {...}`), or the item's
+fields sent flat on the call (`{"path": "a", "oldText": "x", "newText": "y"}`).
+pi's `prepareEditArguments` accepts exactly these, and the bridge sees the raw
+model call before the client normalises it.
+
+The same repair runs on the MCP bridge path: `answer()` in
+`src/gateway/tool_bridge.py` repairs the CLI's `tools/call` against the
+client's schema from the current request before parking it, then checks
+required keys and declared types. Without it a valid pi-shaped `edit` was
+parked as a client call the client itself would reject.
+
 ## Why it fails closed
 
 Renames cannot be guessed: a key is only mapped to a declared property it can

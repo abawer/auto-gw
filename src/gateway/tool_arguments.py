@@ -114,6 +114,90 @@ def _plan_renames(
     return renames
 
 
+def _parse_array_value(value: object) -> tuple[object, bool]:
+    """Coerce a JSON-encoded array or a bare item into the declared array form."""
+    parsed = value
+    changed = False
+    if isinstance(parsed, str):
+        try:
+            parsed = json.loads(parsed)
+        except ValueError:
+            return value, False
+        changed = True
+    if isinstance(parsed, Mapping):
+        return [parsed], True
+    if isinstance(parsed, list):
+        return parsed, changed
+    return value, False
+
+
+def _hoist_flat_item(
+    arguments: Mapping[str, object],
+    declared: Mapping[str, object],
+    items: Mapping[str, object],
+    array_name: str,
+) -> tuple[dict[str, object], bool]:
+    """Move item fields sent flat into a one-element array entry."""
+    hoisted = dict(arguments)
+    flat: dict[str, object] = {}
+    for wanted in _properties(items):
+        for incoming in hoisted:
+            if incoming in declared or not _name_matches(incoming, wanted):
+                continue
+            flat[wanted] = hoisted.pop(incoming)
+            break
+    if not flat:
+        return hoisted, False
+    existing = hoisted.get(array_name)
+    entries = list(existing) if isinstance(existing, list) else []
+    entries.append(flat)
+    hoisted[array_name] = entries
+    return hoisted, True
+
+
+def _normalize_arrays(
+    arguments: Mapping[str, object], schema: Mapping[str, object]
+) -> tuple[dict[str, object], bool]:
+    """Accept the array dialects clients themselves accept.
+
+    Harnesses tolerate an array argument encoded as a JSON string, sent as a
+    single item object, or replaced by the item's own fields at the top level
+    (pi's ``edit`` takes a flat ``oldText``/``newText``). Normalising here keeps
+    the check schema-driven instead of hard-coding one harness's spelling.
+    """
+    declared = _properties(schema)
+    normalized = dict(arguments)
+    changed = False
+    for name, prop in declared.items():
+        items = prop.get("items") if isinstance(prop, Mapping) else None
+        if not isinstance(items, Mapping):
+            continue
+        if name in normalized:
+            normalized[name], coerced = _parse_array_value(normalized[name])
+            changed = changed or coerced
+        normalized, hoisted = _hoist_flat_item(normalized, declared, items, name)
+        changed = changed or hoisted
+    return normalized, changed
+
+
+def _repair_nested(value: object, prop: Mapping[str, object]) -> tuple[object, bool]:
+    """Repair objects nested in declared properties (array items, sub-objects)."""
+    kind = prop.get("type")
+    if kind == "object" and isinstance(value, Mapping):
+        return repair_arguments(value, prop)
+    items = prop.get("items")
+    if kind != "array" or not isinstance(value, list) or not isinstance(items, Mapping):
+        return value, False
+    repaired: list[object] = []
+    changed = False
+    for item in value:
+        if isinstance(item, Mapping):
+            item, item_changed = repair_arguments(item, items)
+            changed = changed or item_changed
+        repaired.append(item)
+    return repaired, changed
+
+
 def repair_arguments(
     arguments: Mapping[str, object], schema: Mapping[str, object]
 ) -> tuple[dict[str, object], bool]:
@@ -123,13 +207,19 @@ def repair_arguments(
     declared = _properties(schema)
     if not declared:
         return dict(arguments), False
+    arguments, changed = _normalize_arrays(arguments, schema)
     renames = _plan_renames(arguments, schema)
     repaired: dict[str, object] = {}
+    changed = changed or bool(renames)
     for key, value in arguments.items():
         target = renames.get(key, key)
-        if target in declared:
-            repaired[target] = value
-    changed = bool(renames) or len(repaired) != len(arguments)
+        prop = declared.get(target)
+        if not isinstance(prop, Mapping):
+            changed = True
+            continue
+        value, nested_changed = _repair_nested(value, prop)
+        repaired[target] = value
+        changed = changed or nested_changed
     return repaired, changed
 
 
