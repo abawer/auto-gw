@@ -321,6 +321,7 @@ class ProviderAdapter:
             upstream.status,
             body,
             relay_headers(upstream.headers),
+            is_transient=_is_transient_error(upstream.status),
         )
 
     def _success_result(

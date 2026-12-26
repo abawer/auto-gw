@@ -272,7 +272,12 @@ class _ForwardContext:
         if result is None:
             return False
         if result["kind"] == "retry":
-            self._record(adapter, "failure", error=_result_error(result))
+            self._record(
+                adapter,
+                "failure",
+                is_non_transient=not bool(result.get("is_transient")),
+                error=_result_error(result),
+            )
             self._note_retry(result)
             # The gateway rotates on its own errors: the failed candidate
             # goes to the back of the queue for subsequent requests.
@@ -292,7 +297,13 @@ class _ForwardContext:
             status = result.get("status")
             if detail is None and isinstance(status, int):
                 detail = f"HTTP {status}"
-            self._record(adapter, "failure", error=detail)
+            self._record(
+                adapter,
+                "failure",
+                is_non_transient=isinstance(status, int)
+                and status not in getattr(adapter, "retry_statuses", []),
+                error=detail,
+            )
         return True
 
     def _execute(

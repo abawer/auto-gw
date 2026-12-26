@@ -247,6 +247,7 @@ class CliTests(unittest.TestCase):
                     "score": 66.0,
                     "score_source": "spec_prior",
                     "last_used_at": "2026-01-01T00:03:00Z",
+                    "last_error_at": "2026-01-01T00:02:45Z",
                     "last_error": "HTTP 429 quota exceeded",
                     "requests": {"total": 1, "succeeded": 0, "failed": 1},
                 },
@@ -286,6 +287,7 @@ class CliTests(unittest.TestCase):
         assert "~80.00" in out
         assert "90.00" in out
         assert "HTTP 429 quota exceeded" in out
+        assert "2026-01-01T00:02:45Z" in out
 
     def test_stats_prints_wrapped_current_model_name(self):
         payload = {

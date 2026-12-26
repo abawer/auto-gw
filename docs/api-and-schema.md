@@ -60,6 +60,7 @@ The example shows one model; a real snapshot includes every discovered model.
       "last_success_at": null,
       "last_failure_at": null,
       "last_non_transient_error_at": null,
+      "last_error_at": null,
       "last_error": null,
       "requests": {"total": 0, "succeeded": 0, "failed": 0},
       "rotated": 0,
@@ -105,7 +106,7 @@ The example shows one model; a real snapshot includes every discovered model.
 
 `./cli stats` prints `current` as a `current: <provider>/<model>` line, then
 renders the flat `proxies` list as a table (model, provider, score, requests,
-rotated count, last used, last non-transient error, last error reason — `-`
+rotated count, last used, last error time, last error reason — `-`
 when none). Scores whose `score_source` is an estimated `spec_prior` or
 `fuzzy:*` value are prefixed with `~`. The `position` column is internal row
 order for ties, so it is not shown; serving order is by `score`.
@@ -114,10 +115,10 @@ order for ties, so it is not shown; serving order is by `score`.
 current: freebuff/Solar-Pro-4
 totals: requests=70 rotated=0
 
-MODEL              PROVIDER  SCORE  REQUESTS  ROTATED  LAST USED             LAST ERROR  ERROR REASON
------------------  --------  -----  --------  -------  --------------------  ----------  ------------
-**Solar-Pro-4**    freebuff ~74.00        70        0  2026-12-26T13:43:14Z  -           -
-gpt-oss-20b        freepi     73.00         3        0  2026-12-26T13:44:17Z  -           -
+MODEL              PROVIDER  SCORE  REQUESTS  ROTATED  LAST USED             LAST ERROR AT           ERROR REASON
+-----------------  --------  -----  --------  -------  --------------------  ----------------------  ------------
+**Solar-Pro-4**    freebuff ~74.00        70        0  2026-12-26T13:43:14Z  2026-12-26T13:41:02Z    No Freebuff account can afford model Solar Pro 4 (session units exhausted). 1 account(s) tried...
+gpt-oss-20b        freepi     73.00         3        0  2026-12-26T13:44:17Z  2026-12-26T13:44:01Z    HTTP 429
 ```
 
 #### `/cooldown` request/response
@@ -178,6 +179,7 @@ CREATE TABLE models (
   last_success_at TEXT,                   -- ISO timestamp of last success
   last_failure_at TEXT,                   -- ISO timestamp of last failure
   last_non_transient_error_at TEXT,       -- ISO timestamp of last non-transient error
+  last_error_at TEXT,                     -- ISO timestamp of the last recorded failure (alias of last_failure_at)
   last_error TEXT,                        -- truncated detail of the last recorded failure
   label TEXT,                             -- optional display label
   config TEXT,                            -- JSON for provider-specific config

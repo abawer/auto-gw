@@ -298,6 +298,7 @@ def _snapshot_model(
         "last_success_at": row["last_success_at"],
         "last_failure_at": row["last_failure_at"],
         "last_non_transient_error_at": row["last_non_transient_error_at"],
+        "last_error_at": row.get("last_failure_at"),
         "last_error": row.get("last_error"),
         "requests": _counter(row),
         "rotated": row["rotated"],
@@ -1194,7 +1195,7 @@ def _build_snapshot(
         key=lambda item: 0 if any(m.get("last_used_at") for m in item["models"]) else 1
     )
     # Flatten every model with its provider, ranked by score (then
-# recency, then name) for the ``proxies`` view.
+    # recency, then name) for the ``proxies`` view.
     flat_models = [
         {**entry, "provider": item["key"]}
         for item in provider_items

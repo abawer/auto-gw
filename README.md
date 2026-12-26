@@ -49,10 +49,10 @@ by `score` descending, plus a `current` summary.
 # current: freebuff/Solar-Pro-4
 # totals: requests=70 rotated=0
 #
-# MODEL                        PROVIDER  SCORE  REQUESTS  ROTATED  LAST USED             LAST ERROR  ERROR REASON
-# ---------------------------  --------  -----  --------  -------  --------------------  ----------  ------------
-# **Solar-Pro-4**              freebuff ~74.00        70        0  2026-12-26T13:43:14Z  -           -
-# upstage/solar-mini-4-5-free  kilo      66.00         0        0  -                     -           -
+# MODEL                        PROVIDER  SCORE  REQUESTS  ROTATED  LAST USED             LAST ERROR AT           ERROR REASON
+# ---------------------------  --------  -----  --------  -------  --------------------  ----------------------  ------------
+# **Solar-Pro-4**              freebuff ~74.00        70        0  2026-12-26T13:43:14Z  2026-12-26T13:41:02Z    No Freebuff account can afford model Solar Pro 4 (session units exhausted). 1 account(s) tried...
+# upstage/solar-mini-4-5-free  kilo      66.00         0        0  -                     -                     -
 ```
 
 Use `GET /candidate` for the current front provider/model, and

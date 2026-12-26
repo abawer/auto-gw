@@ -157,6 +157,8 @@ class StateStoreTests(unittest.TestCase):
         entry = self.store.stats_snapshot()["proxies"][0]
         assert entry["score_source"] == "fuzzy:m1"
         assert entry["last_error"] == "HTTP 429 quota exceeded"
+        assert entry["last_error_at"] == entry["last_failure_at"]
+        assert entry["last_error_at"] is not None
 
     def test_record_outcome_failure_and_success_latency_ema(self):
         self.store.reconcile([_opencode_config("m1")])

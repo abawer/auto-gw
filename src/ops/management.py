@@ -302,7 +302,7 @@ _STATS_TABLE_HEADERS = (
     "REQUESTS",
     "ROTATED",
     "LAST USED",
-    "LAST ERROR",
+    "LAST ERROR AT",
     "ERROR REASON",
 )
 _STATS_TABLE_NUMERIC_COLUMNS = frozenset({2, 3, 4, 5, 6})
@@ -347,12 +347,12 @@ def _stats_rows(proxies: Mapping[str, object] | list[object]) -> list[tuple[str,
     for provider, model in entries:
         raw_requests = model.get("requests")
         requests = raw_requests if isinstance(raw_requests, dict) else {}
-        last_non_transient = model.get("last_non_transient_error_at")
         score_source = model.get("score_source")
         estimated = model.get("score_estimated") is True or (
             isinstance(score_source, str)
             and (score_source == "spec_prior" or score_source.startswith("fuzzy:"))
         )
+        last_error_at = model.get("last_error_at") or model.get("last_failure_at")
         rows.append(
             (
                 str(model.get("name") or model.get("model") or ""),
@@ -361,7 +361,7 @@ def _stats_rows(proxies: Mapping[str, object] | list[object]) -> list[tuple[str,
                 _stats_count_text(requests.get("total")),
                 _stats_count_text(model.get("rotated")),
                 str(model.get("last_used_at") or "-"),
-                f"NT: {last_non_transient}" if last_non_transient else "-",
+                str(last_error_at or "-"),
                 _stats_reason_text(model.get("last_error")),
             ),
         )
