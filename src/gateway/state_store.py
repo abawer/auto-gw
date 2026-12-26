@@ -23,7 +23,7 @@ DEFAULT_STATE_DB_PATH = "/data/gateway-state.db"
 # read. A file-backed DB whose schema version does not match is wiped
 # automatically (with a warning) instead of refusing to start or running
 # migrations.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 _SCHEMA = """
@@ -50,9 +50,11 @@ CREATE TABLE IF NOT EXISTS models (
   last_success_at TEXT,
   last_failure_at TEXT,
   last_non_transient_error_at TEXT,
+  last_error TEXT,
   label TEXT,
   config TEXT,
-  score REAL
+  score REAL,
+  score_source TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_models_provider ON models(provider_key);
 CREATE INDEX IF NOT EXISTS idx_models_position ON models(position);
@@ -68,7 +70,9 @@ SELECT m.key, m.name, m.label, m.position, m.intentionally_rotated,
        m.rotation_head, m.attempts, m.successes, m.failures, m.rotated,
        m.last_used_at, m.last_success_at, m.last_failure_at,
        m.last_non_transient_error_at,
+       m.last_error,
        m.score,
+       m.score_source,
        p.key AS provider_key, p.position AS provider_position,
        p.active AS provider_active, p.intentionally_rotated AS provider_intentionally_rotated,
        p.last_discovery_at, p.last_discovery_error
@@ -183,6 +187,11 @@ def _deactivate_family(
     )
 
 
+def _score_source(config: Mapping[str, object]) -> str | None:
+    value = config.get("capabilityScoreSource")
+    return str(value) if isinstance(value, str) and value else None
+
+
 def _reconcile_models(
     conn: sqlite3.Connection,
     family: str,
@@ -210,8 +219,8 @@ def _reconcile_models(
         if isinstance(score, (int, float)):
             # Score is per-model rank from the ranker
             conn.execute(
-                "UPDATE models SET score = ? WHERE key = ?",
-                (float(score), key),
+                "UPDATE models SET score = ?, score_source = ? WHERE key = ?",
+                (float(score), _score_source(config), key),
             )
         conn.execute(
             "UPDATE models SET provider_key = ?, config = ?, label = ? WHERE key = ?",
@@ -249,8 +258,8 @@ def _reuse_or_create_model(
         """
         INSERT INTO models
           (key, provider_key, name, label, position, attempts, successes, failures,
-           score)
-        VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?)
+           score, score_source)
+        VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?, ?)
         """,
         (
             key,
@@ -259,6 +268,7 @@ def _reuse_or_create_model(
             str(config.get("name") or ""),
             position,
             float(score) if isinstance(score, (int, float)) else None,
+            _score_source(config) if isinstance(score, (int, float)) else None,
         ),
     )
     return key
@@ -288,9 +298,11 @@ def _snapshot_model(
         "last_success_at": row["last_success_at"],
         "last_failure_at": row["last_failure_at"],
         "last_non_transient_error_at": row["last_non_transient_error_at"],
+        "last_error": row.get("last_error"),
         "requests": _counter(row),
         "rotated": row["rotated"],
         "score": row["score"] if row["score"] is not None else 0.0,
+        "score_source": row.get("score_source"),
     }
 
 
@@ -607,7 +619,7 @@ class StateStore:
         older measurements.
         """
         scored = set(scored_models)
-        updates: list[tuple[str, float]] = []
+        updates: list[tuple[str, float, str | None]] = []
         for config in configs:
             name = str(config.get("model") or "")
             score = config.get(
@@ -617,11 +629,11 @@ class StateStore:
                 continue
             if not isinstance(score, (int, float)):
                 continue
-            updates.append((name, float(score)))
+            updates.append((name, float(score), _score_source(config)))
         if not updates:
             return
         with self._transaction() as conn:
-            for name, score in updates:
+            for name, score, source in updates:
                 # Score is per-model (same model name in another provider
                 # keeps its own score), so only the models named in the configs
                 # that reported data are refreshed.
@@ -629,8 +641,8 @@ class StateStore:
                     "SELECT key FROM models WHERE name = ?", (name,)
                 ).fetchall():
                     conn.execute(
-                        "UPDATE models SET score = ? WHERE key = ?",
-                        (score, row["key"]),
+                        "UPDATE models SET score = ?, score_source = ? WHERE key = ?",
+                        (score, source, row["key"]),
                     )
                     _refresh_model_score(conn, row["key"])
 
@@ -805,10 +817,15 @@ class StateStore:
         outcome: str,
         *,
         is_non_transient: bool = False,
+        error: str | None = None,
     ) -> None:
         """Record one attempt's outcome."""
         if outcome not in ("success", "failure"):
             raise ValueError(f"Unknown outcome: {outcome}")
+        error_detail = None
+        if error is not None:
+            text = " ".join(str(error).split())
+            error_detail = text[:240] or None
         now = self._iso()
         with self._transaction() as conn:
             if outcome == "success":
@@ -828,10 +845,11 @@ class StateStore:
                     """
                     UPDATE models SET attempts = attempts + 1,
                       failures = failures + 1, last_failure_at = ?,
-                      last_non_transient_error_at = CASE WHEN ? THEN ? ELSE last_non_transient_error_at END
+                      last_non_transient_error_at = CASE WHEN ? THEN ? ELSE last_non_transient_error_at END,
+                      last_error = CASE WHEN ? IS NOT NULL THEN ? ELSE last_error END
                     WHERE key = ?
                     """,
-                    (now, is_non_transient, now, key),
+                    (now, is_non_transient, now, error_detail, error_detail, key),
                 )
                 _refresh_model_score(conn, key)
 

@@ -284,10 +284,12 @@ class ProviderAdapter:
             upstream = self._open_upstream(request, deadline)
         except HTTPError as error:
             upstream = error
-        except (URLError, TimeoutError, OSError):
+        except (URLError, TimeoutError, OSError) as error:
             if not self.retry_on_network_error:
                 raise
-            return _retry_response(self.name, 502, network_error=True)
+            detail = f"{type(error).__name__}: {error}".strip()
+            body = json.dumps({"error": {"message": detail}}).encode("utf-8")
+            return _retry_response(self.name, 502, body, network_error=True)
         print(f"[fallback] {self.name} returned HTTP {upstream.status}", flush=True)
         if upstream.status in self.retry_statuses:
             return self._retry_result(upstream)
@@ -462,7 +464,11 @@ class ProviderAdapter:
     ) -> dict[str, object]:
         if not self.retry_on_network_error and error is not None:
             raise error
-        return _retry_response(self.name, 502, network_error=True)
+        body = b'{"error":"Provider unavailable"}'
+        if error is not None:
+            detail = f"{type(error).__name__}: {error}".strip()
+            body = json.dumps({"error": {"message": detail}}).encode("utf-8")
+        return _retry_response(self.name, 502, body, network_error=True)
 
     def _run_process(
         self, process: subprocess.Popen[str], attempt_timeout: float

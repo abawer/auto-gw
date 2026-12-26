@@ -60,9 +60,11 @@ The example shows one model; a real snapshot includes every discovered model.
       "last_success_at": null,
       "last_failure_at": null,
       "last_non_transient_error_at": null,
+      "last_error": null,
       "requests": {"total": 0, "succeeded": 0, "failed": 0},
       "rotated": 0,
       "score": 74.0,
+      "score_source": "spec_prior",
       "provider": "freebuff"
     }
   ],
@@ -89,9 +91,11 @@ The example shows one model; a real snapshot includes every discovered model.
           "last_success_at": null,
           "last_failure_at": null,
           "last_non_transient_error_at": null,
+          "last_error": null,
           "requests": {"total": 0, "succeeded": 0, "failed": 0},
           "rotated": 0,
-          "score": 74.0
+          "score": 74.0,
+          "score_source": "spec_prior"
         }
       ]
     }
@@ -101,18 +105,19 @@ The example shows one model; a real snapshot includes every discovered model.
 
 `./cli stats` prints `current` as a `current: <provider>/<model>` line, then
 renders the flat `proxies` list as a table (model, provider, score, requests,
-rotated count, last used, last non-transient error — `-` when none). The
-`position` column is internal row order for ties, so it is not shown; serving
-order is by `score`.
+rotated count, last used, last non-transient error, last error reason — `-`
+when none). Scores whose `score_source` is an estimated `spec_prior` or
+`fuzzy:*` value are prefixed with `~`. The `position` column is internal row
+order for ties, so it is not shown; serving order is by `score`.
 
 ```
 current: freebuff/Solar-Pro-4
 totals: requests=70 rotated=0
 
-MODEL              PROVIDER  SCORE  REQUESTS  ROTATED  LAST USED             LAST ERROR
------------------  --------  -----  --------  -------  --------------------  ----------
-**Solar-Pro-4**    freebuff  74.00        70        0  2026-12-26T13:43:14Z  -
-gpt-oss-20b        freepi     73.00         3        0  2026-12-26T13:44:17Z  -
+MODEL              PROVIDER  SCORE  REQUESTS  ROTATED  LAST USED             LAST ERROR  ERROR REASON
+-----------------  --------  -----  --------  -------  --------------------  ----------  ------------
+**Solar-Pro-4**    freebuff ~74.00        70        0  2026-12-26T13:43:14Z  -           -
+gpt-oss-20b        freepi     73.00         3        0  2026-12-26T13:44:17Z  -           -
 ```
 
 #### `/cooldown` request/response
@@ -135,7 +140,7 @@ cooldown; they lower the model's `score` via `record_outcome`.
 
 State lives in SQLite at `/data/gateway-state.db` inside the gateway container
 (the `gateway-db` volume, see [`deployment-layout.md`](deployment-layout.md)),
-with the `schema_version` column stamped to `SCHEMA_VERSION` (`2`). If the
+with the `schema_version` column stamped to `SCHEMA_VERSION` (`3`). If the
 database exists but has a missing/mismatched version or lacks the expected
 `models`/`providers` columns, it is wiped automatically (dropped and rebuilt)
 and a warning is logged — no migrations. Set `GATEWAY_STATE_DB=:memory:` to
@@ -173,9 +178,11 @@ CREATE TABLE models (
   last_success_at TEXT,                   -- ISO timestamp of last success
   last_failure_at TEXT,                   -- ISO timestamp of last failure
   last_non_transient_error_at TEXT,       -- ISO timestamp of last non-transient error
+  last_error TEXT,                        -- truncated detail of the last recorded failure
   label TEXT,                             -- optional display label
   config TEXT,                            -- JSON for provider-specific config
-  score REAL                              -- rank-based score (see below)
+  score REAL,                             -- rank-based score (see below)
+  score_source TEXT                       -- exact_bench, fuzzy:<model>, or spec_prior
 );
 
 CREATE INDEX idx_models_provider ON models(provider_key);

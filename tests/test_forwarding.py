@@ -970,7 +970,7 @@ class ForwardingTests(GatewayTestCase):
 
         assert completed is None
         server.record_outcome.assert_called_once_with(
-            adapter, "failure", is_non_transient=False
+            adapter, "failure", is_non_transient=False, error="relay timeout"
         )
         assert context.last_retryable["status"] == 502
         assert context.last_retryable["network_error"]

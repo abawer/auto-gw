@@ -303,14 +303,25 @@ _STATS_TABLE_HEADERS = (
     "ROTATED",
     "LAST USED",
     "LAST ERROR",
+    "ERROR REASON",
 )
-_STATS_TABLE_NUMERIC_COLUMNS = frozenset({2, 3, 4, 5, 6, 7})
+_STATS_TABLE_NUMERIC_COLUMNS = frozenset({2, 3, 4, 5, 6})
 
 
-def _stats_score_text(value: object) -> str:
+def _stats_score_text(value: object, *, estimated: bool = False) -> str:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return "-" if value is None else str(value)
-    return f"{float(value):.2f}"
+    text = f"{float(value):.2f}"
+    return f"~{text}" if estimated else text
+
+
+def _stats_reason_text(value: object, limit: int = 96) -> str:
+    if not isinstance(value, str) or not value.strip():
+        return "-"
+    text = " ".join(value.split())
+    if len(text) > limit:
+        return text[: limit - 3].rstrip() + "..."
+    return text
 
 
 def _stats_count_text(value: object) -> str:
@@ -337,15 +348,21 @@ def _stats_rows(proxies: Mapping[str, object] | list[object]) -> list[tuple[str,
         raw_requests = model.get("requests")
         requests = raw_requests if isinstance(raw_requests, dict) else {}
         last_non_transient = model.get("last_non_transient_error_at")
+        score_source = model.get("score_source")
+        estimated = model.get("score_estimated") is True or (
+            isinstance(score_source, str)
+            and (score_source == "spec_prior" or score_source.startswith("fuzzy:"))
+        )
         rows.append(
             (
                 str(model.get("name") or model.get("model") or ""),
                 provider or str(model.get("provider") or ""),
-                _stats_score_text(model.get("score")),
+                _stats_score_text(model.get("score"), estimated=estimated),
                 _stats_count_text(requests.get("total")),
                 _stats_count_text(model.get("rotated")),
                 str(model.get("last_used_at") or "-"),
                 f"NT: {last_non_transient}" if last_non_transient else "-",
+                _stats_reason_text(model.get("last_error")),
             ),
         )
     return rows

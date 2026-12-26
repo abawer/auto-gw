@@ -233,6 +233,60 @@ class CliTests(unittest.TestCase):
         assert "-" in separator
         assert set(separator) <= {"-", " "}
 
+    def test_stats_prints_estimated_score_and_error_reason(self):
+        payload = {
+            "started_at": "2026-01-01T00:00:00Z",
+            "last_used_at": "2026-01-01T00:03:00Z",
+            "totals": {"total": 1, "succeeded": 0, "failed": 1},
+            "proxies": [
+                {
+                    "key": "k1",
+                    "name": "model-a",
+                    "model": "model-a",
+                    "provider": "opencode",
+                    "score": 66.0,
+                    "score_source": "spec_prior",
+                    "last_used_at": "2026-01-01T00:03:00Z",
+                    "last_error": "HTTP 429 quota exceeded",
+                    "requests": {"total": 1, "succeeded": 0, "failed": 1},
+                },
+                {
+                    "key": "k2",
+                    "name": "model-b",
+                    "model": "model-b",
+                    "provider": "kilo",
+                    "score": 80.0,
+                    "score_source": "fuzzy:model-b",
+                    "requests": {"total": 0, "succeeded": 0, "failed": 0},
+                },
+                {
+                    "key": "k3",
+                    "name": "model-c",
+                    "model": "model-c",
+                    "provider": "kilo",
+                    "score": 90.0,
+                    "score_source": "exact_bench",
+                    "requests": {"total": 0, "succeeded": 0, "failed": 0},
+                },
+            ],
+        }
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps(payload).encode()
+        with (
+            captured() as stdout,
+            mock.patch("src.ops.management._http_status", return_value=(200, None)),
+            mock.patch("src.ops.management.urlopen", return_value=response),
+        ):
+            rc = management.main(["stats"])
+
+        out = stdout.getvalue()
+        assert rc == 0, out
+        assert "ERROR REASON" in out
+        assert "~66.00" in out
+        assert "~80.00" in out
+        assert "90.00" in out
+        assert "HTTP 429 quota exceeded" in out
+
     def test_stats_prints_wrapped_current_model_name(self):
         payload = {
             "started_at": "2026-01-01T00:00:00Z",

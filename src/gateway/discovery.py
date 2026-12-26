@@ -45,6 +45,9 @@ def _attach_capability_scores(
         score = scored.get("capability_score")
         if isinstance(score, (int, float)):
             config["capabilityScore"] = float(score)
+            source = scored.get("source")
+            if isinstance(source, str) and source:
+                config["capabilityScoreSource"] = source
             scored_models.append(model)
     return scored_models
 

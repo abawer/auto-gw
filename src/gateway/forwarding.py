@@ -24,6 +24,51 @@ RESPONSE_HEADERS = ("Content-Type", "Cache-Control", "Retry-After", "X-Request-I
 FORWARD_TIMEOUT_SECONDS = 180
 
 
+def _truncate_error(value: object, limit: int = 240) -> str | None:
+    text = " ".join(str(value or "").split())
+    if not text:
+        return None
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _error_from_body(body: object) -> str | None:
+    if not isinstance(body, (bytes, bytearray)) or not body:
+        return None
+    raw = bytes(body)
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return _truncate_error(raw.decode("utf-8", errors="replace"))
+    if isinstance(parsed, Mapping):
+        error = parsed.get("error")
+        if isinstance(error, Mapping):
+            message = error.get("message")
+            if isinstance(message, str) and message:
+                return _truncate_error(message)
+        if isinstance(error, str) and error:
+            return _truncate_error(error)
+        for key in ("message", "detail"):
+            value = parsed.get(key)
+            if isinstance(value, str) and value:
+                return _truncate_error(value)
+    return None
+
+
+def _result_error(result: Mapping[str, object]) -> str | None:
+    detail = result.get("error_detail")
+    if isinstance(detail, str) and detail.strip():
+        return _truncate_error(detail)
+    body_detail = _error_from_body(result.get("body"))
+    if body_detail is not None:
+        return body_detail
+    status = result.get("status")
+    if result.get("network_error"):
+        return f"HTTP {status} (network error)" if status else "network error"
+    if isinstance(status, int) and status >= 400:
+        return f"HTTP {status}"
+    return None
+
+
 def read_request_body(handler: object) -> bytes:
     if "chunked" in handler.headers.get("Transfer-Encoding", "").lower():
         return _read_chunked_body(handler)
@@ -162,11 +207,25 @@ class _ForwardContext:
             self.skipped_budget_logged = True
 
     def _record(
-        self, adapter: object, outcome: str, *, is_non_transient: bool = False
+        self,
+        adapter: object,
+        outcome: str,
+        *,
+        is_non_transient: bool = False,
+        error: str | None = None,
     ) -> None:
         record = getattr(self.server, "record_outcome", None)
-        if callable(record):
+        if not callable(record):
+            return
+        if error is None:
             record(adapter, outcome, is_non_transient=is_non_transient)
+        else:
+            record(
+                adapter,
+                outcome,
+                is_non_transient=is_non_transient,
+                error=error,
+            )
 
     def _relay_attempt(
         self, index: int, adapter: object, result: dict[str, object]
@@ -177,7 +236,7 @@ class _ForwardContext:
         except TimeoutError:
             # Pre-response-commit timeout during relay (e.g. while buffering for
             # tool-call repair). No bytes sent to client, so fallback is safe.
-            self._record(adapter, "failure")
+            self._record(adapter, "failure", error="relay timeout")
             self._note_retry(
                 {
                     "provider": result["provider"],
@@ -213,7 +272,7 @@ class _ForwardContext:
         if result is None:
             return False
         if result["kind"] == "retry":
-            self._record(adapter, "failure")
+            self._record(adapter, "failure", error=_result_error(result))
             self._note_retry(result)
             # The gateway rotates on its own errors: the failed candidate
             # goes to the back of the queue for subsequent requests.
@@ -229,7 +288,11 @@ class _ForwardContext:
                 self._promote(adapter, index)
         else:
             # Response was relayed but not a clean success.
-            self._record(adapter, "failure")
+            detail = _result_error(result)
+            status = result.get("status")
+            if detail is None and isinstance(status, int):
+                detail = f"HTTP {status}"
+            self._record(adapter, "failure", error=detail)
         return True
 
     def _execute(
@@ -259,7 +322,7 @@ class _ForwardContext:
             flush=True,
         )
         print(traceback.format_exc().rstrip(), flush=True)
-        self._record(adapter, "failure")
+        self._record(adapter, "failure", error=f"{type(error).__name__}: {error}")
         result = {
             "kind": "retry",
             "provider": adapter.name,

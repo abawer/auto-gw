@@ -142,6 +142,22 @@ class StateStoreTests(unittest.TestCase):
         rows = self.store.select_candidates()
         assert [r["name"] for r in rows] == ["high", "mid", "low"]
 
+    def test_stats_snapshot_exposes_score_source_and_last_error(self):
+        self.store.reconcile(
+            [
+                {
+                    **_opencode_config("m1"),
+                    "capabilityScore": 55.0,
+                    "capabilityScoreSource": "fuzzy:m1",
+                }
+            ]
+        )
+        key = self.store.key_for("opencode", "m1")
+        self.store.record_outcome(key, "failure", error="HTTP 429\nquota exceeded")
+        entry = self.store.stats_snapshot()["proxies"][0]
+        assert entry["score_source"] == "fuzzy:m1"
+        assert entry["last_error"] == "HTTP 429 quota exceeded"
+
     def test_record_outcome_failure_and_success_latency_ema(self):
         self.store.reconcile([_opencode_config("m1")])
         key = self.store.key_for("opencode", "m1")

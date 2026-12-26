@@ -220,8 +220,11 @@ gateway reports the resolved provider and upstream model in a few places:
 
 - `GET /stats` (and `./cli stats`) returns counters (`total`, `succeeded`,
   `failed`) plus `last_used_at` / `last_success_at` / `last_failure_at` /
-  `last_non_transient_error_at`, `rotated` counters, the rank-based `score`
-  (see [Model scoring and selection](#model-scoring-and-selection)), and the
+  `last_non_transient_error_at`, `last_error` (truncated detail from the last
+  failure), `rotated` counters, the rank-based `score` with its
+  `score_source` (`exact_bench`, `fuzzy:<model>`, or `spec_prior`; the CLI
+  prefixes estimated scores with `~`; see
+  [Model scoring and selection](#model-scoring-and-selection)), and the
   queue ordering. `proxies` is a flat list with a `provider` field; `providers`
   groups the same models per provider. The current (front) model's `name` is
   wrapped in asterisks (for example `"name": "**Solar-Pro-4**"`) in both

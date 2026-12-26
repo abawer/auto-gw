@@ -194,11 +194,12 @@ class FallbackServer(ThreadingHTTPServer):
         outcome: str,
         *,
         is_non_transient: bool = False,
+        error: str | None = None,
     ) -> None:
         if adapter.key is None:
             return
         self.store.record_outcome(
-            adapter.key, outcome, is_non_transient=is_non_transient
+            adapter.key, outcome, is_non_transient=is_non_transient, error=error
         )
 
     def promote_adapter(self, adapter: ProviderAdapter) -> None:
