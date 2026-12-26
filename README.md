@@ -36,18 +36,22 @@ so the client executes the calls itself. Flows, schemas, and diagrams live in
 
 ## Monitoring
 
-`./cli stats` prints a table of each model with its blended `score`
-(capability + observed reliability), provider, and counters. `/stats` returns
-the same data as a flat `proxies` list (with a `provider` field) sorted by
-`score` descending.
+`./cli stats` prints the current front candidate and a table of each model
+with its rank-based `score`, request/rotation counters, last use, and last
+non-transient error. `/stats` returns the same data as a flat
+`proxies` list (with a `provider` field) sorted by `score` descending, plus a
+`current` summary.
 
 ```sh
 ./cli stats
 # ...
-# MODEL                        PROVIDER  SCORE  TOTAL  OK  FAILED  ROTATED  LAST USED
-# ---------------------------  --------  -----  -----  --  ------  -------  --------------------
-# **Solar-Pro-4**              freebuff  81.80      0   0       0        0  -
-# upstage/solar-mini-4-5-free  kilo      68.70      5   5       0        0  2026-12-25T08:07:19Z
+# current: freebuff/Solar-Pro-4
+# totals: requests=70 rotated=0
+#
+# MODEL                        PROVIDER  SCORE  REQUESTS  ROTATED  LAST USED             LAST ERROR
+# ---------------------------  --------  -----  --------  -------  --------------------  ----------
+# **Solar-Pro-4**              freebuff  74.00        70        0  2026-12-26T13:43:14Z  -
+# upstage/solar-mini-4-5-free  kilo      66.00         0        0  -                     -
 ```
 
 Use `GET /candidate` for the current front provider/model, and

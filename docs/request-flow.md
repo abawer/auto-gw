@@ -145,28 +145,27 @@ models.dev/OpenRouter/             client -> /v1/chat/completions
 LCB/ALL-Bench/EvalPlus                     |
        |                                  v
    capability_score           forwarding: walk candidates by queue_rows()
-       |                      (flagged last, then score desc, ratio, latency,
-       v                       position)
-blend with success ratio                  |
-score = .70*cap + .30*rel*100             v
-       |                            first 2xx serves the request
+       |                      (rotation_head first, then flagged last,
+       v                       score desc, non-transient error tiebreaker,
+score = capability_score                position)
+       |                                  |
        +--------> models.score <----------+
                        |            outcome recorded (success or failure)
-                       v                    refreshes the score
+                       v                    updates counters, records errors
               /stats sorted by score  -> next request re-ranks
 ```
 
-The blended score *is* the trial heuristic: 70% of it is benchmark capability,
-so an untested high-capability model outranks a proven low-capability one and
-is actually attempted, and 30% is the smoothed success ratio, so a model that
-keeps failing sinks on its own counters. Stored `position` only breaks score
-ties. `/cooldown` flags the demoted candidate (served last) and marks its
-successor as `rotation_head`, so the successor is served next even when an
-older higher-scoring candidate outranks it.
+The score *is* the trial heuristic: it is the capability score from benchmark
+feeds (higher capability = higher priority). A model that keeps failing is not
+demoted by score changes; instead, non-transient errors are recorded and used
+as a tiebreaker (prefer no error, then earliest error). Stored `position` only
+breaks score ties. `/cooldown` flags the demoted candidate (served last) and
+marks its successor as `rotation_head`, so the successor is served next even
+when an older higher-scoring candidate outranks it.
 
-A model with a known capability and no recorded attempts uses rel 1.0
-(optimistic) in that blend; the first outcome switches it to the smoothed
-success ratio.
+A model with a known capability and no recorded attempts keeps its full
+capability score; outcomes do not change the score (score is rank-based, not
+reliability-blended).
 
 Exemplar — `/candidate` and the top of `/stats` after a mix of outcomes:
 
@@ -175,18 +174,17 @@ Exemplar — `/candidate` and the top of `/stats` after a mix of outcomes:
 {"name": "freebuff-Solar-Pro-4", "provider": "freebuff", "model": "Solar-Pro-4"}
 
 // GET /stats -> proxies[0..2] (flat, sorted by score desc)
-{"model": "Solar-Pro-4", "provider": "freebuff", "score": 81.8, "capability_score": 74, "available": true, "requests": {"total": 0, "succeeded": 0, "failed": 0}}
-{"model": "flint-v1.1-free", "provider": "opencode", "score": 81.1, "capability_score": 73, "available": false, "requests": {"total": 0, "succeeded": 0, "failed": 0}}
-{"model": "upstage/solar-mini-4-5-free", "provider": "kilo", "score": 68.7, "capability_score": 66, "available": true, "requests": {"total": 5, "succeeded": 5, "failed": 0}}
+{"model": "Solar-Pro-4", "provider": "freebuff", "score": 74.0, "available": true, "requests": {"total": 0, "succeeded": 0, "failed": 0}}
+{"model": "flint-v1.1-free", "provider": "opencode", "score": 73.0, "available": false, "requests": {"total": 0, "succeeded": 0, "failed": 0}}
+{"model": "upstage/solar-mini-4-5-free", "provider": "kilo", "score": 66.0, "available": true, "requests": {"total": 5, "succeeded": 5, "failed": 0}}
 ```
 
-The top entry is the highest blended score among available models; intentional
+The top entry is the highest score among available models; intentional
 rotation excludes a model from the front even if its raw score is high.
-Failures need no cooldown because they already lower `score`. A model with a known capability and no
-recorded attempts is scored optimistically (reliability 1.0), so the
-highest-capability untested model outranks a lower-capability proven one;
-its first outcome moves it to the smoothed estimate (1/1 -> 69.3 for
-Solar-Pro-4), and further successes raise it again.
+Failures do not lower `score` (score is rank-based), but non-transient errors
+are recorded and used as a tiebreaker. A model with a known capability and no
+recorded attempts keeps its full capability score, so the highest-capability
+untested model outranks a lower-capability proven one.
 
 Edge — repeated `./cli next` walks score order and wraps. Each rotation marks
 the successor as the rotation head, so `/candidate` returns it regardless of
@@ -222,14 +220,16 @@ gateway reports the resolved provider and upstream model in a few places:
 `mode=stream` marks streamed responses; `mode=buffered` marks buffered ones.
 
 - `GET /stats` (and `./cli stats`) returns counters (`total`, `succeeded`,
-  `failed`) plus `last_used_at` / `last_success_at` / `last_failure_at`,
-  `latency_ema_ms` and `latency_samples` (response time is recorded for
-  successful requests only), `rotated` counters, the blended `score` (see
-  [Model scoring and selection](#model-scoring-and-selection)), and the
+  `failed`) plus `last_used_at` / `last_success_at` / `last_failure_at` /
+  `last_non_transient_error_at`, `rotated` counters, the rank-based `score`
+  (see [Model scoring and selection](#model-scoring-and-selection)), and the
   queue ordering. `proxies` is a flat list with a `provider` field; `providers`
   groups the same models per provider. The current (front) model's `name` is
   wrapped in asterisks (for example `"name": "**Solar-Pro-4**"`) in both
-  views; `./cli stats` prints the wrapped `name`.
+  views. The `current` field summarises the same front candidate unwrapped
+  (`{"provider", "model", "key"}`, `null` when nothing is selectable), and
+  `./cli stats` prints it as a `current: <provider>/<model>` line above the
+  table.
   Stats are backed by the SQLite file on
   the `gateway-db` volume (see [Gateway state and discovery](#gateway-state-and-discovery))
   and survive restarts/redeploys.

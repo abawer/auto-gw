@@ -311,6 +311,40 @@ class StateStoreTests(unittest.TestCase):
         assert len(grouped) == 1
         assert grouped[0]["name"] == expected
 
+    def test_stats_snapshot_exposes_front_candidate_as_current(self):
+        self.store.reconcile(
+            [
+                {**_opencode_config("m1"), "capabilityScore": 50.0},
+                {**_opencode_config("m2"), "capabilityScore": 60.0},
+            ]
+        )
+        snap = self.store.stats_snapshot()
+        flat = snap["proxies"]
+        assert snap["current"] == {
+            "provider": "opencode",
+            "model": flat[0]["model"],
+            "key": flat[0]["key"],
+        }
+        # The summary is unstarred even though the entry name is marked.
+        assert snap["current"]["model"] == "m2"
+        assert flat[0]["name"] == "**m2**"
+
+    def test_stats_snapshot_current_follows_rotation_head(self):
+        self.store.reconcile(
+            [
+                {**_opencode_config("m1"), "capabilityScore": 50.0},
+                {**_opencode_config("m2"), "capabilityScore": 60.0},
+            ]
+        )
+        self.store.rotate_front("model")
+        snap = self.store.stats_snapshot()
+        served = self.store.select_candidates(limit=1)[0]
+        assert snap["current"]["key"] == served["key"]
+        assert snap["current"]["model"] == served["name"]
+
+    def test_stats_snapshot_current_is_null_without_models(self):
+        assert self.store.stats_snapshot()["current"] is None
+
     def test_stats_snapshot_shows_all_rows_including_unassigned(self):
         self.store.reconcile([{**_opencode_config("m1"), "capabilityScore": 50.0}])
         snap = self.store.stats_snapshot()

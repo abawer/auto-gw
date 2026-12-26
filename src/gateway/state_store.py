@@ -777,13 +777,14 @@ class StateStore:
         entry can be spotted in the output.
         """
         providers, models, membership = self._rows_for_snapshot()
+        current_key = self._current_model_key()
         snapshot = _build_snapshot(
             providers,
             models,
             membership,
             self._started_at,
+            current_key,
         )
-        current_key = self._current_model_key()
         if current_key is not None:
             _mark_current_model(snapshot, current_key)
         return snapshot
@@ -1099,6 +1100,7 @@ def _build_snapshot(
     models: list[dict[str, object]],
     membership: list[dict[str, object]],
     started_at: str,
+    current_key: str | None = None,
 ) -> dict[str, object]:
     """Assemble the stats view from raw rows (used by :meth:`stats_snapshot`).
 
@@ -1183,4 +1185,27 @@ def _build_snapshot(
         "totals": totals,
         "proxies": flat_models,
         "providers": provider_items,
+        "current": _snapshot_current(flat_models, current_key),
+    }
+
+
+def _snapshot_current(
+    flat_models: list[dict[str, object]],
+    current_key: str | None = None,
+) -> dict[str, object] | None:
+    """Front candidate summary (the row that would serve the next request)."""
+    if not flat_models:
+        return None
+    front = next(
+        (
+            entry
+            for entry in flat_models
+            if current_key is not None and str(entry.get("key")) == current_key
+        ),
+        flat_models[0],
+    )
+    return {
+        "provider": front.get("provider"),
+        "model": str(front.get("name") or "").strip("*"),
+        "key": front.get("key"),
     }

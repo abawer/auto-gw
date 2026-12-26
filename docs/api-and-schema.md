@@ -27,11 +27,12 @@ Status: **implemented**. Endpoints live in `src/gateway/gateway_handler.py` and
 #### `/stats` response
 
 `proxies` is a flat list of full model entries (each carrying `provider` and
-the blended `score`) sorted by `score` descending; `providers` groups the same
+the rank-based `score`) sorted by `score` descending; `providers` groups the same
 entries per provider, and each provider's `models` list is score-sorted too.
 The current (front) model's `name` is wrapped in asterisks (for example
 `"name": "**Solar-Pro-4**"`) in both the flat list and the grouped view.
-`./cli stats` prints that wrapped `name` as the MODEL column value.
+`current` summarises the front candidate unwrapped
+(`{"provider", "model", "key"}`), or `null` when no candidate is selectable.
 The example shows one model; a real snapshot includes every discovered model.
 
 ```json
@@ -39,6 +40,11 @@ The example shows one model; a real snapshot includes every discovered model.
   "started_at": "2026-12-25T08:06:39Z",
   "last_used_at": null,
   "totals": {"total": 0, "succeeded": 0, "failed": 0, "rotated": 0},
+  "current": {
+    "provider": "freebuff",
+    "model": "Solar-Pro-4",
+    "key": "ea9222762cf849a394b966afb91fd6dc"
+  },
   "proxies": [
     {
       "key": "ea9222762cf849a394b966afb91fd6dc",
@@ -48,16 +54,15 @@ The example shows one model; a real snapshot includes every discovered model.
       "active": true,
       "position": 26,
       "intentionally_rotated": false,
+      "rotation_head": false,
       "available": true,
       "last_used_at": null,
       "last_success_at": null,
       "last_failure_at": null,
+      "last_non_transient_error_at": null,
       "requests": {"total": 0, "succeeded": 0, "failed": 0},
       "rotated": 0,
-      "latency_ema_ms": null,
-      "latency_samples": 0,
-      "capability_score": 74.0,
-      "score": 81.8,
+      "score": 74.0,
       "provider": "freebuff"
     }
   ],
@@ -78,16 +83,15 @@ The example shows one model; a real snapshot includes every discovered model.
           "active": true,
           "position": 26,
           "intentionally_rotated": false,
+          "rotation_head": false,
           "available": true,
           "last_used_at": null,
           "last_success_at": null,
           "last_failure_at": null,
+          "last_non_transient_error_at": null,
           "requests": {"total": 0, "succeeded": 0, "failed": 0},
           "rotated": 0,
-          "latency_ema_ms": null,
-          "latency_samples": 0,
-          "capability_score": 74.0,
-          "score": 81.8
+          "score": 74.0
         }
       ]
     }
@@ -95,8 +99,21 @@ The example shows one model; a real snapshot includes every discovered model.
 }
 ```
 
-`./cli stats` renders the same flat `proxies` list as a table (model, provider,
-score, request counters, rotation count, last used).
+`./cli stats` prints `current` as a `current: <provider>/<model>` line, then
+renders the flat `proxies` list as a table (model, provider, score, requests,
+rotated count, last used, last non-transient error — `-` when none). The
+`position` column is internal row order for ties, so it is not shown; serving
+order is by `score`.
+
+```
+current: freebuff/Solar-Pro-4
+totals: requests=70 rotated=0
+
+MODEL              PROVIDER  SCORE  REQUESTS  ROTATED  LAST USED             LAST ERROR
+-----------------  --------  -----  --------  -------  --------------------  ----------
+**Solar-Pro-4**    freebuff  74.00        70        0  2026-12-26T13:43:14Z  -
+gpt-oss-20b        freepi     73.00         3        0  2026-12-26T13:44:17Z  -
+```
 
 #### `/cooldown` request/response
 
@@ -148,19 +165,17 @@ CREATE TABLE models (
   position INTEGER NOT NULL DEFAULT 0,     -- queue order (score tiebreaker)
   intentionally_rotated INTEGER NOT NULL DEFAULT 0, -- flagged by POST /cooldown
   rotation_head INTEGER NOT NULL DEFAULT 0, -- successor served first after /cooldown
-  attempts INTEGER NOT NULL DEFAULT 0,     -- total requests to this model
+  attempts INTEGER NOT NULL DEFAULT 0,     -- requests to this model
   successes INTEGER NOT NULL DEFAULT 0,   -- successful requests
   failures INTEGER NOT NULL DEFAULT 0,    -- failed requests
   rotated INTEGER NOT NULL DEFAULT 0,     -- times rotated away by /cooldown
-  latency_ema_ms REAL,                    -- exponential moving average latency
-  latency_samples INTEGER NOT NULL DEFAULT 0, -- count for EMA
   last_used_at TEXT,                      -- ISO timestamp of last request
   last_success_at TEXT,                   -- ISO timestamp of last success
   last_failure_at TEXT,                   -- ISO timestamp of last failure
+  last_non_transient_error_at TEXT,       -- ISO timestamp of last non-transient error
   label TEXT,                             -- optional display label
   config TEXT,                            -- JSON for provider-specific config
-  capability_score REAL,                  -- benchmark/spec capability (0..100)
-  score REAL                              -- blended ranking score (see below)
+  score REAL                              -- rank-based score (see below)
 );
 
 CREATE INDEX idx_models_provider ON models(provider_key);
@@ -173,30 +188,21 @@ Discovery assigns each model a capability score from keyless benchmark feeds
 (`models.dev`, OpenRouter, LiveCodeBench, ALL-Bench, EvalPlus); the ranker
 keeps its per-model scores in memory and reuses them when a feed is unavailable
 (no disk cache), applying a spec-based prior when no benchmark matches. The
-gateway blends that with observed reliability and stores the result in
-`models.score`:
+score stored in `models.score` is the capability score directly (rank-based):
+higher capability = higher score = higher priority.
 
 ```
-score = round(0.70 * capability_score + 0.30 * rel * 100, 2)
-rel   = (successes + 0.5 * 5) / (attempts + 5)
+score = capability_score
 ```
-
-`score` is never null (unscored rows use a neutral capability of 50). A model
-with a known capability and no recorded attempts is scored optimistically
-(reliability 1.0), so the best untested model is tried before a
-lower-capability proven one; its first outcome moves it to the normal smoothed
-estimate. It is recomputed on reconciliation and after every recorded outcome
-(success *and* failure), so a failing untested model cannot keep its optimistic
-score.
 
 The score is also the serving order (`StateStore.queue_rows`, used by
 `provider_snapshot()`): `rotation_head` first, then `intentionally_rotated`,
-`score` descending, smoothed success ratio, latency, and `position`. A request
-tries the top-ranked available model, except that `/cooldown` marks its
-successor as `rotation_head` so that successor is next even if an older
-higher-scoring model exists. `position` only breaks score ties; flagged
-candidates are walked last. Failures need no cooldown because they already
-sink `score`.
+`score` descending, non-transient error status (prefer no error, then earliest
+error), and `position`. A request tries the top-ranked available model, except
+that `/cooldown` marks its successor as `rotation_head` so that successor is
+next even if an older higher-scoring model exists. `position` only breaks score
+ties; flagged candidates are walked last. Failures need no cooldown because
+they are reflected in the non-transient error tiebreaker.
 `/stats` sorts both `proxies` and each provider's `models` by `score` descending.
 
 Exemplar — a proven lower-capability model and an untested higher-capability
@@ -204,13 +210,12 @@ model:
 
 | model | capability | attempts | successes | score | available |
 |-------|-----------|----------|-----------|-------|-----------|
-| Solar-Pro-4 | 74 | 0 | 0 | 81.8 | true |
-| upstage/solar-mini-4-5-free | 66 | 5 | 5 | 68.7 | true |
+| Solar-Pro-4 | 74 | 0 | 0 | 74.0 | true |
+| upstage/solar-mini-4-5-free | 66 | 5 | 5 | 66.0 | true |
 
-The untested model is tried first: with no recorded attempts it is scored
-optimistically (reliability 1.0), so 0.7*74 + 30 = 81.8 beats the proven
-5/5 model's 0.7*66 + 0.3*0.75*100 = 68.7. Its first outcome moves it to the
-smoothed estimate (1/1 -> 69.3), and further successes raise it again.
+The untested model is tried first: with no recorded attempts it keeps its full
+capability score (74.0), which beats the proven 5/5 model's 66.0. Its first
+outcome does not change the score (score is rank-based, not reliability-blended).
 
 ### Discovery and state rebuild
 
@@ -224,14 +229,16 @@ smoothed estimate (1/1 -> 69.3), and further successes raise it again.
 ### Failure handling
 
 No failure cooldown exists. Every success and failure calls `record_outcome`,
-which updates counters and recomputes `score`; the next request simply picks
-the new highest-ranked candidate.
+which updates counters and records non-transient errors; the next request
+picks the highest-ranked candidate, with non-transient error status as a
+tiebreaker (prefer no error, then earliest error).
 
 ```text
-Before: m1 capability 70, 0 attempts, score 79.0  <- tried first
-        m2 capability 66, 0 attempts, score 76.2
-After m1 fails: m1 0/1, score 61.5
-                m2 capability 66, 0 attempts, score 76.2  <- tried next
+Before: m1 capability 70, 0 attempts, score 70.0  <- tried first
+        m2 capability 66, 0 attempts, score 66.0
+After m1 fails (non-transient): m1 0/1, score 70.0, last_non_transient_error_at set
+                m2 capability 66, 0 attempts, score 66.0  <- tried next
+                (m1 still has higher score, but m2 is preferred due to no error)
 ```
 
 ### Rotation
@@ -252,10 +259,10 @@ After m1 fails: m1 0/1, score 61.5
 
 ### Stats
 
-- `score`: blended ranking score (see [Model scoring and ranking](#model-scoring-and-ranking));
-  `capability_score` is the benchmark/spec component only
+- `score`: rank-based score (capability score from benchmark feeds); higher = higher priority
 - `attempts`/`successes`/`failures` (exposed as `requests.total`/`succeeded`/`failed`): incremented on every request
-- `latency_ema_ms`: exponential moving average of successful response times
+- `rotation_head`: whether this model is marked as the next to serve after a `/cooldown` rotation
+- `last_non_transient_error_at`: ISO timestamp of the last non-transient error (tiebreaker for candidate selection)
 - `last_used_at`/`last_success_at`/`last_failure_at`: ISO timestamps
 - `rotated`: count of times this model was rotated away by `/cooldown`
 - Unassigned models (lost provider mapping) appear as a `providers` entry with key `unassigned` and `active: false`

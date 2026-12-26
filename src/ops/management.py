@@ -299,15 +299,12 @@ _STATS_TABLE_HEADERS = (
     "MODEL",
     "PROVIDER",
     "SCORE",
-    "TOTAL",
-    "OK",
-    "FAILED",
+    "REQUESTS",
     "ROTATED",
     "LAST USED",
-    "NON-TRANSIENT ERR",
     "LAST ERROR",
 )
-_STATS_TABLE_NUMERIC_COLUMNS = frozenset({2, 3, 4, 5, 6, 7, 8})
+_STATS_TABLE_NUMERIC_COLUMNS = frozenset({2, 3, 4, 5, 6, 7})
 
 
 def _stats_score_text(value: object) -> str:
@@ -340,19 +337,15 @@ def _stats_rows(proxies: Mapping[str, object] | list[object]) -> list[tuple[str,
         raw_requests = model.get("requests")
         requests = raw_requests if isinstance(raw_requests, dict) else {}
         last_non_transient = model.get("last_non_transient_error_at")
-        has_non_transient = last_non_transient is not None and last_non_transient != ""
         rows.append(
             (
                 str(model.get("name") or model.get("model") or ""),
                 provider or str(model.get("provider") or ""),
                 _stats_score_text(model.get("score")),
                 _stats_count_text(requests.get("total")),
-                _stats_count_text(requests.get("succeeded")),
-                _stats_count_text(requests.get("failed")),
                 _stats_count_text(model.get("rotated")),
                 str(model.get("last_used_at") or "-"),
-                "YES" if has_non_transient else "NO",
-                str(last_non_transient or "-"),
+                f"NT: {last_non_transient}" if last_non_transient else "-",
             ),
         )
     return rows
@@ -399,12 +392,12 @@ def cmd_stats(_args: argparse.Namespace) -> int:
     print(f"== gateway stats ({url}) ==")
     print(f"started_at: {payload.get('started_at')}")
     print(f"last_used_at: {payload.get('last_used_at')}")
+    current = payload.get("current")
+    if current:
+        print(f"current: {current.get('provider')}/{current.get('model')}")
     totals = payload.get("totals") or {}
     print(
-        "totals: "
-        f"total={totals.get('total', 0)} "
-        f"succeeded={totals.get('succeeded', 0)} "
-        f"failed={totals.get('failed', 0)}",
+        f"totals: requests={totals.get('total', 0)} rotated={totals.get('rotated', 0)}",
     )
     proxies = payload.get("proxies") or {}
     if proxies:

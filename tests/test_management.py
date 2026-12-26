@@ -265,6 +265,28 @@ class CliTests(unittest.TestCase):
         assert "**model-b**" in out
         assert "**model-b**  opencode" in out
 
+    def test_stats_prints_current_provider_and_model(self):
+        payload = {
+            "started_at": "2026-01-01T00:00:00Z",
+            "last_used_at": None,
+            "current": {"provider": "freebuff", "model": "Solar-Pro-4", "key": "k1"},
+            "totals": {"total": 0, "succeeded": 0, "failed": 0, "rotated": 0},
+            "proxies": [],
+        }
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps(payload).encode()
+        with (
+            captured() as stdout,
+            mock.patch("src.ops.management._http_status", return_value=(200, None)),
+            mock.patch("src.ops.management.urlopen", return_value=response),
+        ):
+            rc = management.main(["stats"])
+
+        out = stdout.getvalue()
+        assert rc == 0, out
+        assert "current: freebuff/Solar-Pro-4" in out
+        assert "totals: requests=0 rotated=0" in out
+
     def test_stats_prints_sorted_proxy_models(self):
         payload = {
             "started_at": "2026-01-01T00:00:00Z",
@@ -307,7 +329,10 @@ class CliTests(unittest.TestCase):
         # The grouped payload is flattened into one table; with no scores the
         # input order is preserved.
         assert out.index("big-pickle") < out.index("stealth/tinsel-alpha")
-        assert "rotated=0" not in out
+        assert "totals: requests=2 rotated=0" in out
+        assert "LAST ERROR" in out
+        # No current candidate in the payload -> no current line.
+        assert "current:" not in out
 
     def test_next_cools_down_current_and_shows_next_model(self):
         payload = {
