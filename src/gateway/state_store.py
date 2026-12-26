@@ -24,6 +24,9 @@ DEFAULT_STATE_DB_PATH = "/data/gateway-state.db"
 # automatically (with a warning) instead of refusing to start or running
 # migrations.
 SCHEMA_VERSION = 3
+# Non-transient errors older than this window no longer demote a candidate:
+# the model is allowed to be tried again once the error ages out.
+NON_TRANSIENT_ERROR_WINDOW_SECONDS = 3600
 
 
 _SCHEMA = """
@@ -86,7 +89,8 @@ _SELECTION_ORDER = """
 ORDER BY
   m.rotation_head DESC,
   COALESCE(m.score, -1.0) DESC,
-  CASE WHEN m.last_non_transient_error_at IS NULL THEN 0 ELSE 1 END,
+  CASE WHEN m.last_non_transient_error_at IS NULL
+            OR m.last_non_transient_error_at < :cutoff THEN 0 ELSE 1 END,
   m.last_non_transient_error_at ASC,
   p.position ASC, m.position ASC
 """
@@ -102,7 +106,8 @@ ORDER BY
   m.rotation_head DESC,
   m.intentionally_rotated ASC,
   COALESCE(m.score, -1.0) DESC,
-  CASE WHEN m.last_non_transient_error_at IS NULL THEN 0 ELSE 1 END,
+  CASE WHEN m.last_non_transient_error_at IS NULL
+            OR m.last_non_transient_error_at < :cutoff THEN 0 ELSE 1 END,
   m.last_non_transient_error_at ASC,
   m.position ASC
 """
@@ -113,7 +118,8 @@ ORDER BY
 _ROTATION_ORDER = """
 ORDER BY
   COALESCE(m.score, -1.0) DESC,
-  CASE WHEN m.last_non_transient_error_at IS NULL THEN 0 ELSE 1 END,
+  CASE WHEN m.last_non_transient_error_at IS NULL
+            OR m.last_non_transient_error_at < :cutoff THEN 0 ELSE 1 END,
   m.last_non_transient_error_at ASC,
   m.position ASC
 """
@@ -307,20 +313,30 @@ def _snapshot_model(
     }
 
 
-def _score_sort_key(item: Mapping[str, object]) -> tuple[float, str, str]:
-    """Sort key putting higher-scored models first, then recency, then name.
+def _score_sort_key(
+    cutoff: str | None = None,
+) -> Callable[[Mapping[str, object]], tuple[float, int, str, str, str]]:
+    """Factory returning a sort key for the /stats proxies view.
 
-    This is the score-only ordering used for the flat /stats proxies view and
-    for the per-provider model lists. Score decides order; recency and name
-    only break ties."""
-    score = item.get("score")
-    # Higher score = higher priority
-    score_val = float(score) if isinstance(score, (int, float)) else 0.0
-    return (
-        -score_val,  # Negative so higher score comes first
-        str(item.get("last_used_at") or ""),
-        str(item.get("name") or ""),
-    )
+    Score decides order; models with a recent non-transient error sort behind
+    clean ones with the same score, then by error time, then recency, then name.
+    A non-transient error older than the cooldown window no longer counts.
+    """
+
+    def key(item: Mapping[str, object]) -> tuple[float, int, str, str, str]:
+        score = item.get("score")
+        score_val = float(score) if isinstance(score, (int, float)) else 0.0
+        nt = item.get("last_non_transient_error_at")
+        recent = bool(isinstance(nt, str) and nt and (cutoff is None or nt >= cutoff))
+        return (
+            -score_val,
+            1 if recent else 0,
+            str(nt) if recent else "",
+            str(item.get("last_used_at") or ""),
+            str(item.get("name") or ""),
+        )
+
+    return key
 
 
 def _sum_snapshot_entries(
@@ -728,7 +744,9 @@ class StateStore:
         exclude: Iterable[str] = (),
     ) -> list[dict[str, object]]:
         clauses = ["p.active = 1"]
-        params: dict[str, object] = {}
+        params: dict[str, object] = {
+            "cutoff": self._iso(self._now() - NON_TRANSIENT_ERROR_WINDOW_SECONDS),
+        }
         if not include_flagged:
             clauses.append("m.intentionally_rotated = 0")
             clauses.append("p.intentionally_rotated = 0")
@@ -801,6 +819,7 @@ class StateStore:
             membership,
             self._started_at,
             current_key,
+            error_cutoff=self._iso(self._now() - NON_TRANSIENT_ERROR_WINDOW_SECONDS),
         )
         if current_key is not None:
             _mark_current_model(snapshot, current_key)
@@ -964,7 +983,9 @@ class StateStore:
         include_flagged: bool,
     ) -> list[dict[str, object]]:
         clauses = ["p.active = 1"]
-        params: dict[str, object] = {}
+        params: dict[str, object] = {
+            "cutoff": self._iso(self._now() - NON_TRANSIENT_ERROR_WINDOW_SECONDS),
+        }
         if not include_flagged:
             clauses.append("m.intentionally_rotated = 0")
             clauses.append("p.intentionally_rotated = 0")
@@ -973,7 +994,9 @@ class StateStore:
 
     def _rotation_rows(self, conn: sqlite3.Connection) -> list[dict[str, object]]:
         """Active models in pure score order, ignoring rotation state."""
-        params: dict[str, object] = {}
+        params: dict[str, object] = {
+            "cutoff": self._iso(self._now() - NON_TRANSIENT_ERROR_WINDOW_SECONDS),
+        }
         query = f"{_MODEL_SELECT} WHERE p.active = 1 {_ROTATION_ORDER}"
         return [dict(row) for row in conn.execute(query, params)]
 
@@ -1124,6 +1147,7 @@ def _build_snapshot(
     membership: list[dict[str, object]],
     started_at: str,
     current_key: str | None = None,
+    error_cutoff: str | None = None,
 ) -> dict[str, object]:
     """Assemble the stats view from raw rows (used by :meth:`stats_snapshot`).
 
@@ -1152,7 +1176,7 @@ def _build_snapshot(
             for key in keys_by_provider.get(str(provider["key"]), [])
             if key in model_by_key
         ]
-        entries.sort(key=_score_sort_key)
+        entries.sort(key=_score_sort_key(error_cutoff))
         requests, used = _sum_snapshot_entries(entries, totals)
         if used and (last_used_at is None or used > last_used_at):
             last_used_at = used
@@ -1201,7 +1225,7 @@ def _build_snapshot(
         for item in provider_items
         for entry in item["models"]
     ]
-    flat_models.sort(key=_score_sort_key)
+    flat_models.sort(key=_score_sort_key(error_cutoff))
     return {
         "started_at": started_at,
         "last_used_at": last_used_at,
