@@ -156,7 +156,7 @@ class FallbackServer(ThreadingHTTPServer):
         )
 
     def provider_snapshot(self) -> list[ProviderAdapter]:
-        """Candidates in fallback order: blended score first, then the queue.
+        """Candidates in fallback order: score first, then the queue.
 
         Ranking, not a sticky queue head, decides what is tried: a proven
         model and an untested one are compared on the same score. Position

@@ -205,17 +205,16 @@ ties; flagged candidates are walked last. Failures need no cooldown because
 they are reflected in the non-transient error tiebreaker.
 `/stats` sorts both `proxies` and each provider's `models` by `score` descending.
 
-Exemplar — a proven lower-capability model and an untested higher-capability
-model:
+Exemplar — a proven high-usage model and an untested higher-capability model:
 
 | model | capability | attempts | successes | score | available |
 |-------|-----------|----------|-----------|-------|-----------|
-| Solar-Pro-4 | 74 | 0 | 0 | 74.0 | true |
-| upstage/solar-mini-4-5-free | 66 | 5 | 5 | 66.0 | true |
+| Solar-Pro-4 | 74 | 70 | 70 | 74.0 | true |
+| Muse-Spark-1.3 | 73 | 0 | 0 | 73.0 | true |
 
 The untested model is tried first: with no recorded attempts it keeps its full
 capability score (74.0), which beats the proven 5/5 model's 66.0. Its first
-outcome does not change the score (score is rank-based, not reliability-blended).
+outcome does not change the score (score is rank-based).
 
 ### Discovery and state rebuild
 
@@ -252,9 +251,9 @@ After m1 fails (non-transient): m1 0/1, score 70.0, last_non_transient_error_at 
   - Returns `cooled_down` (what was rotated) and `next` (what's now front)
 
 ```sh
-./cli next   # cooled_down Solar-Pro-4 (81.8), next DeepSeek-V4.1-Flash (78.2)
-./cli next   # cooled_down DeepSeek-V4.1-Flash, next glm-4.7-flash (76.9)
-./cli next   # cooled_down glm-4.7-flash, next Solar-Pro-4  # wrapped
+./cli next   # cooled_down Solar-Pro-4 (74.00), next DeepSeek-V4.1-Flash (66.00)
+./cli next   # cooled_down DeepSeek-V4.1-Flash, next Solar-Mini-4.5 (66.00)
+./cli next   # cooled_down Solar-Mini-4.5, next Solar-Pro-4  # wrapped
 ```
 
 ### Stats

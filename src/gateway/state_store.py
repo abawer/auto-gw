@@ -295,7 +295,11 @@ def _snapshot_model(
 
 
 def _score_sort_key(item: Mapping[str, object]) -> tuple[float, str, str]:
-    """Sort key putting higher scored models first, then recent, then name."""
+    """Sort key putting higher-scored models first, then recency, then name.
+
+    This is the score-only ordering used for the flat /stats proxies view and
+    for the per-provider model lists. Score decides order; recency and name
+    only break ties."""
     score = item.get("score")
     # Higher score = higher priority
     score_val = float(score) if isinstance(score, (int, float)) else 0.0
@@ -920,13 +924,13 @@ class StateStore:
         return True
 
     def queue_rows(self, *, include_flagged: bool = True) -> list[dict[str, object]]:
-        """Candidates in serving order: blended score, then the queue position.
+        """Candidates in serving order: score first, then queue position.
 
-        The blended score already carries capability (70%) and observed
-        reliability (30%), so ranking on it is the trial heuristic: an untested
-        high-capability model outranks a proven low-capability one, and a model
-        that keeps failing sinks on its own counters. Position (promote/demote/
-        rotate) breaks score ties only.
+        Ranking uses the stored rank-based capability score from discovery.
+        The score does not change with outcomes, so a higher-capability model
+        outranks a lower-capability one regardless of failure history; a model
+        that keeps failing only loses on the non-transient error tiebreaker.
+        Queue position (promote/demote/rotate) breaks score ties only.
         """
         with self._lock:
             return self._queue_rows(
@@ -998,7 +1002,7 @@ class StateStore:
     ) -> tuple[dict[str, object] | None, dict[str, object] | None]:
         """Intentionally rotate away from the candidate that would serve now.
 
-        The walk follows the blended-score order. A rotation head marker keeps
+        The walk follows the score order. A rotation head marker keeps
         the chosen successor first on the next request even when an older,
         higher-scoring candidate outranks it; earlier flags are cleared so
         fallback can still reach those candidates.
@@ -1105,7 +1109,7 @@ def _build_snapshot(
     """Assemble the stats view from raw rows (used by :meth:`stats_snapshot`).
 
     ``proxies`` is a flat list of model entries (each carrying ``provider`` and
-    the blended ``score``) sorted highest-score first, so callers can rank or
+    the stored ``score``) sorted highest-score first, so callers can rank or
     pick a single model without walking provider groups. ``providers`` keeps
     the grouped view, also sorted by score within each group.
     """
@@ -1171,8 +1175,8 @@ def _build_snapshot(
     provider_items.sort(
         key=lambda item: 0 if any(m.get("last_used_at") for m in item["models"]) else 1
     )
-    # Flatten every model with its provider, ranked by blended score (then
-    # recency, then name) for the ``proxies`` view.
+    # Flatten every model with its provider, ranked by score (then
+# recency, then name) for the ``proxies`` view.
     flat_models = [
         {**entry, "provider": item["key"]}
         for item in provider_items

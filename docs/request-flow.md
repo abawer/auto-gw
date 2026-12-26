@@ -73,7 +73,7 @@ unavailable-model, payment, and unprocessable-entity (422) errors are
 retryable, so the gateway continues to the next candidate/provider. On a
 retryable error the gateway itself rotates: the failing candidate is demoted to
 the back of the queue and the request walks on to the next candidate, whose
-success promotes it there; the next request is ordered by the blended score
+success promotes it there; the next request is ordered by the score
 (see [Model scoring and selection](#model-scoring-and-selection)).
 
 When every candidate fails with a rotation-causing error (401/402/403/408/425/429/502/503/504/507), the gateway suppresses the upstream body and returns its own message with the same status (`All providers are temporarily unavailable`, or `Provider request rejected`), so clients never see provider internals the gateway already rotated past. Non-rotation errors (for example a 400 about the request itself) are relayed verbatim, since the gateway cannot fix those.
@@ -134,9 +134,9 @@ so they show up neither as a candidate nor under `unassigned` in `/stats`.
 
 ## Model scoring and selection
 
-Discovery scores each model's capability from keyless benchmark feeds, then the
-gateway blends it with observed reliability and stores the result in
-`models.score`. Selection and `/stats` ordering both use that score.
+Discovery scores each model's capability from keyless benchmark feeds and stores
+that capability score directly in `models.score`. Selection and `/stats`
+ordering both use that score.
 
 ```text
 discovery (catalog)                request path
@@ -164,8 +164,7 @@ marks its successor as `rotation_head`, so the successor is served next even
 when an older higher-scoring candidate outranks it.
 
 A model with a known capability and no recorded attempts keeps its full
-capability score; outcomes do not change the score (score is rank-based, not
-reliability-blended).
+capability score; outcomes do not change the score (score is rank-based).
 
 Exemplar — `/candidate` and the top of `/stats` after a mix of outcomes:
 

@@ -117,6 +117,5 @@ available.
 ./cli next   # cooled_down glm-4.7-flash, next Solar-Pro-4  # wrapped
 ```
 
-Failures have no cooldown: each outcome updates counters and the blended
-score, so the next request ranks the candidates again and a failing model
+Failures have no cooldown: each outcome updates counters and the score, so the next request ranks the candidates again and a failing model
 falls behind its siblings.
