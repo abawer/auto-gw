@@ -77,7 +77,7 @@ class DiscoveryTests(unittest.TestCase):
         )
         assert summary["ok"]
         row = self.store.active_rows()[0]
-        assert row["capability_score"] == 77.0
+        assert row["score"] == 77.0
 
     def test_run_discovery_records_family_errors_without_wipe(self):
         configs = [{"name": "opencode-a", "model": "a", "baseUrl": "http://x/v1"}]

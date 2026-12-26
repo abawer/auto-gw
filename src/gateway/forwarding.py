@@ -162,11 +162,11 @@ class _ForwardContext:
             self.skipped_budget_logged = True
 
     def _record(
-        self, adapter: object, outcome: str, *, latency_ms: float | None = None
+        self, adapter: object, outcome: str, *, is_non_transient: bool = False
     ) -> None:
         record = getattr(self.server, "record_outcome", None)
         if callable(record):
-            record(adapter, outcome, latency_ms=latency_ms)
+            record(adapter, outcome, is_non_transient=is_non_transient)
 
     def _relay_attempt(
         self, index: int, adapter: object, result: dict[str, object]
@@ -209,9 +209,7 @@ class _ForwardContext:
         attempt_deadline = self.attempt_deadline(index, adapter)
         if attempt_deadline is None:
             return False
-        started = time.monotonic()
         result = self._execute(adapter, attempt_deadline)
-        latency_ms = (time.monotonic() - started) * 1000
         if result is None:
             return False
         if result["kind"] == "retry":
@@ -226,7 +224,7 @@ class _ForwardContext:
         if completed is None:
             return False
         if 200 <= result["status"] < 300:
-            self._record(adapter, "success", latency_ms=latency_ms)
+            self._record(adapter, "success")
             if completed:
                 self._promote(adapter, index)
         else:

@@ -93,9 +93,9 @@ def run_discovery(
     active_ranker = _RANKER if ranker is None else ranker
     try:
         ranked_models = _attach_capability_scores(configs, active_ranker)
-        # Per-model data only: refresh capability_score for the models the
+        # Per-model data only: refresh score for the models the
         # ranker returned data for; every other model keeps its stored score.
-        store.refresh_capability_scores(configs, ranked_models)
+        store.refresh_scores(configs, ranked_models)
     except Exception as error:
         print(f"[discovery:{reason}] model ranking unavailable: {error}", flush=True)
     summary = store.reconcile(

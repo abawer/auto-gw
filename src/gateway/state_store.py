@@ -14,11 +14,6 @@ from pathlib import Path
 
 from src.gateway.provider_names import provider_family, utc_now_iso
 
-SUCCESS_PRIOR = 0.5
-SUCCESS_PRIOR_WEIGHT = 5.0
-LATENCY_MIN_SAMPLES = 3
-LATENCY_EMA_ALPHA = 0.3
-
 # The gateway's default state DB is a file on the gateway's persistent volume
 # (``gateway-db:/data``), so scores, counters and rotations survive
 # restarts/redeploys. ``:memory:`` is the explicit opt-out for ephemeral
@@ -51,14 +46,12 @@ CREATE TABLE IF NOT EXISTS models (
   successes INTEGER NOT NULL DEFAULT 0,
   failures INTEGER NOT NULL DEFAULT 0,
   rotated INTEGER NOT NULL DEFAULT 0,
-  latency_ema_ms REAL,
-  latency_samples INTEGER NOT NULL DEFAULT 0,
   last_used_at TEXT,
   last_success_at TEXT,
   last_failure_at TEXT,
+  last_non_transient_error_at TEXT,
   label TEXT,
   config TEXT,
-  capability_score REAL,
   score REAL
 );
 CREATE INDEX IF NOT EXISTS idx_models_provider ON models(provider_key);
@@ -73,9 +66,9 @@ CREATE INDEX IF NOT EXISTS idx_providers_filter
 _MODEL_SELECT = """
 SELECT m.key, m.name, m.label, m.position, m.intentionally_rotated,
        m.rotation_head, m.attempts, m.successes, m.failures, m.rotated,
-       m.latency_ema_ms, m.latency_samples,
        m.last_used_at, m.last_success_at, m.last_failure_at,
-       m.capability_score, m.score,
+       m.last_non_transient_error_at,
+       m.score,
        p.key AS provider_key, p.position AS provider_position,
        p.active AS provider_active, p.intentionally_rotated AS provider_intentionally_rotated,
        p.last_discovery_at, p.last_discovery_error
@@ -83,22 +76,19 @@ FROM models AS m
 JOIN providers AS p ON p.key = m.provider_key
 """
 
-# Blended score (capability 70% + smoothed reliability 30%) -> queue position.
-# Indexed filters run first; the small candidate set is sorted in memory by
-# these mutable stats columns.
+# Score = rank-based. Higher score = higher priority.
+# Tiebreaker: prefer models with no non-transient errors, or earliest error.
 _SELECTION_ORDER = """
 ORDER BY
   m.rotation_head DESC,
   COALESCE(m.score, -1.0) DESC,
-  (m.successes + ? * ?) / (m.attempts + ?) DESC,
-  CASE WHEN m.latency_samples >= ? AND m.latency_ema_ms IS NOT NULL THEN 0 ELSE 1 END,
-  COALESCE(m.latency_ema_ms, 1.0e12) ASC,
+  CASE WHEN m.last_non_transient_error_at IS NULL THEN 0 ELSE 1 END,
+  m.last_non_transient_error_at ASC,
   p.position ASC, m.position ASC
 """
 
-# Serving order. Same blended score and smoothed ratio as ``_SELECTION_ORDER``
-# (named parameters so the queue filter and the ranking stay one query), but
-# the fallback queue position is only a tiebreaker: score decides what is
+# Serving order. Score = rank-based (higher = better).
+# The fallback queue position is only a tiebreaker: score decides what is
 # tried. A candidate demoted by ``POST /cooldown`` is flagged and stays behind
 # the un-flagged ones until a success clears the flags. The rotation head is
 # served first even when its score is lower, so ``next`` actually steers the
@@ -108,27 +98,19 @@ ORDER BY
   m.rotation_head DESC,
   m.intentionally_rotated ASC,
   COALESCE(m.score, -1.0) DESC,
-  (m.successes + :prior * :prior_weight) / (m.attempts + :prior_weight) DESC,
-  CASE
-    WHEN m.latency_samples >= :latency_samples AND m.latency_ema_ms IS NOT NULL
-    THEN 0 ELSE 1
-  END,
-  COALESCE(m.latency_ema_ms, 1.0e12) ASC,
+  CASE WHEN m.last_non_transient_error_at IS NULL THEN 0 ELSE 1 END,
+  m.last_non_transient_error_at ASC,
   m.position ASC
 """
 
 # Pure ranking for the rotation walk: no rotation flags or head marker, so
 # repeated ``POST /cooldown`` advances through the same score order a request
-# would use. Named parameters keep it shared with the queue query below.
+# would use.
 _ROTATION_ORDER = """
 ORDER BY
   COALESCE(m.score, -1.0) DESC,
-  (m.successes + :prior * :prior_weight) / (m.attempts + :prior_weight) DESC,
-  CASE
-    WHEN m.latency_samples >= :latency_samples AND m.latency_ema_ms IS NOT NULL
-    THEN 0 ELSE 1
-  END,
-  COALESCE(m.latency_ema_ms, 1.0e12) ASC,
+  CASE WHEN m.last_non_transient_error_at IS NULL THEN 0 ELSE 1 END,
+  m.last_non_transient_error_at ASC,
   m.position ASC
 """
 
@@ -145,47 +127,25 @@ def _counter(row: Mapping[str, object]) -> dict[str, int]:
     }
 
 
-def _compute_model_score(
-    capability_score: object,
-    attempts: int,
-    successes: int,
-) -> float:
-    """Blend benchmark capability with observed reliability into a 0..100 score.
+def _compute_model_score(rank: int | None = None) -> float:
+    """Score is purely rank-based.
 
-    Mirrors the example route score: 70% capability, 30% smoothed success
-    ratio (prior 0.5, weight 5). Unscored/legacy models get a neutral
-    capability of 50 so the score is never None. A model with a known
-    capability and no recorded attempts is scored optimistically (rel 1.0)
-    so the best untested model is tried before a lower-capability proven
-    one; the first outcome moves it to the normal smoothed estimate.
+    Higher rank = higher score. Score is derived directly from the rank value.
     """
-    known_capability = isinstance(capability_score, (int, float)) and not isinstance(
-        capability_score, bool
-    )
-    cap = float(capability_score) if known_capability else 50.0
-    if attempts <= 0 and known_capability:
-        rel = 1.0
-    else:
-        rel = (successes + SUCCESS_PRIOR * SUCCESS_PRIOR_WEIGHT) / (
-            attempts + SUCCESS_PRIOR_WEIGHT
-        )
-    return round(0.70 * cap + 0.30 * rel * 100.0, 2)
+    if rank is None:
+        return 0.0
+    return float(rank)
 
 
 def _refresh_model_score(conn: sqlite3.Connection, key: str) -> float | None:
+    """Refresh score from rank. Score is purely rank-based."""
     row = conn.execute(
-        "SELECT capability_score, attempts, successes FROM models WHERE key = ?",
+        "SELECT score FROM models WHERE key = ?",
         (key,),
     ).fetchone()
     if row is None:
         return None
-    score = _compute_model_score(
-        row["capability_score"],
-        int(row["attempts"]),
-        int(row["successes"]),
-    )
-    conn.execute("UPDATE models SET score = ? WHERE key = ?", (score, key))
-    return score
+    return float(row["score"]) if row["score"] is not None else 0.0
 
 
 _SECRET_CONFIG_FIELDS = frozenset({"apiKey"})
@@ -244,14 +204,14 @@ def _reconcile_models(
         if key is None:
             key = _reuse_or_create_model(conn, family, config, name, next_position)
             next_position += 1
-        capability_score = config.get("capabilityScore")
-        if isinstance(capability_score, (int, float)):
-            # Capability is per-model and only refreshed when the ranker
-            # actually reports it, so a partial feed never wipes a stored
-            # score for models it did not list.
+        score = config.get(
+            "capabilityScore"
+        )  # Reusing capabilityScore field as rank/score
+        if isinstance(score, (int, float)):
+            # Score is per-model rank from the ranker
             conn.execute(
-                "UPDATE models SET capability_score = ? WHERE key = ?",
-                (float(capability_score), key),
+                "UPDATE models SET score = ? WHERE key = ?",
+                (float(score), key),
             )
         conn.execute(
             "UPDATE models SET provider_key = ?, config = ?, label = ? WHERE key = ?",
@@ -262,7 +222,6 @@ def _reconcile_models(
                 key,
             ),
         )
-        _refresh_model_score(conn, key)
     # Models that vanished from this provider stay as unassigned rows.
     if existing:
         conn.executemany(
@@ -285,12 +244,12 @@ def _reuse_or_create_model(
         (name,),
     ).fetchone()
     key = row["key"] if row is not None else uuid.uuid4().hex
-    capability_score = config.get("capabilityScore")
+    score = config.get("capabilityScore")  # Reusing capabilityScore field as rank/score
     conn.execute(
         """
         INSERT INTO models
           (key, provider_key, name, label, position, attempts, successes, failures,
-           capability_score)
+           score)
         VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?)
         """,
         (
@@ -299,9 +258,7 @@ def _reuse_or_create_model(
             name,
             str(config.get("name") or ""),
             position,
-            float(capability_score)
-            if isinstance(capability_score, (int, float))
-            else None,
+            float(score) if isinstance(score, (int, float)) else None,
         ),
     )
     return key
@@ -330,26 +287,20 @@ def _snapshot_model(
         "last_used_at": row["last_used_at"],
         "last_success_at": row["last_success_at"],
         "last_failure_at": row["last_failure_at"],
+        "last_non_transient_error_at": row["last_non_transient_error_at"],
         "requests": _counter(row),
         "rotated": row["rotated"],
-        "latency_ema_ms": row["latency_ema_ms"],
-        "latency_samples": row["latency_samples"],
-        "capability_score": row["capability_score"],
-        "score": row["score"]
-        if row["score"] is not None
-        else _compute_model_score(
-            row["capability_score"],
-            int(row["attempts"]),
-            int(row["successes"]),
-        ),
+        "score": row["score"] if row["score"] is not None else 0.0,
     }
 
 
 def _score_sort_key(item: Mapping[str, object]) -> tuple[float, str, str]:
     """Sort key putting higher scored models first, then recent, then name."""
     score = item.get("score")
+    # Higher score = higher priority
+    score_val = float(score) if isinstance(score, (int, float)) else 0.0
     return (
-        -1.0 if not isinstance(score, (int, float)) else -float(score),
+        -score_val,  # Negative so higher score comes first
         str(item.get("last_used_at") or ""),
         str(item.get("name") or ""),
     )
@@ -641,22 +592,23 @@ class StateStore:
             "errors": errors,
         }
 
-    def refresh_capability_scores(
+    def refresh_scores(
         self,
         configs: Iterable[Mapping[str, object]],
         scored_models: Iterable[str],
     ) -> None:
-        """Store capability scores only for models the ranker returned data for.
+        """Store scores only for models the ranker returned data for.
 
-        Other models keep the capability score (and therefore the blended
-        ``score``) they already had, so a partial feed refresh never wipes
+        Other models keep their score, so a partial feed refresh never wipes
         older measurements.
         """
         scored = set(scored_models)
         updates: list[tuple[str, float]] = []
         for config in configs:
             name = str(config.get("model") or "")
-            score = config.get("capabilityScore")
+            score = config.get(
+                "capabilityScore"
+            )  # Reusing capabilityScore as score/rank
             if not name or name not in scored:
                 continue
             if not isinstance(score, (int, float)):
@@ -665,16 +617,16 @@ class StateStore:
         if not updates:
             return
         with self._transaction() as conn:
-            for name, capability_score in updates:
-                # Capability is per-model (same model name in another provider
+            for name, score in updates:
+                # Score is per-model (same model name in another provider
                 # keeps its own score), so only the models named in the configs
                 # that reported data are refreshed.
                 for row in conn.execute(
                     "SELECT key FROM models WHERE name = ?", (name,)
                 ).fetchall():
                     conn.execute(
-                        "UPDATE models SET capability_score = ? WHERE key = ?",
-                        (capability_score, row["key"]),
+                        "UPDATE models SET score = ? WHERE key = ?",
+                        (score, row["key"]),
                     )
                     _refresh_model_score(conn, row["key"])
 
@@ -759,7 +711,7 @@ class StateStore:
         exclude: Iterable[str] = (),
     ) -> list[dict[str, object]]:
         clauses = ["p.active = 1"]
-        params: list[object] = []
+        params: dict[str, object] = {}
         if not include_flagged:
             clauses.append("m.intentionally_rotated = 0")
             clauses.append("p.intentionally_rotated = 0")
@@ -767,15 +719,9 @@ class StateStore:
         if excluded:
             placeholders, excluded_values = self._params(excluded)
             clauses.append(f"m.key NOT IN ({placeholders})")
-            params.extend(excluded_values)
-        params.extend(
-            [
-                SUCCESS_PRIOR_WEIGHT,
-                SUCCESS_PRIOR,
-                SUCCESS_PRIOR_WEIGHT,
-                LATENCY_MIN_SAMPLES,
-            ]
-        )
+            params.update(
+                dict(zip(placeholders.split(", "), excluded_values, strict=False))
+            )
         query = f"{_MODEL_SELECT} WHERE {' AND '.join(clauses)} {_SELECTION_ORDER}"
         return [dict(row) for row in conn.execute(query, params)]
 
@@ -853,52 +799,35 @@ class StateStore:
         key: str,
         outcome: str,
         *,
-        latency_ms: float | None = None,
+        is_non_transient: bool = False,
     ) -> None:
-        """Record one attempt's outcome and successful-response latency."""
+        """Record one attempt's outcome."""
         if outcome not in ("success", "failure"):
             raise ValueError(f"Unknown outcome: {outcome}")
         now = self._iso()
         with self._transaction() as conn:
-            row = conn.execute(
-                "SELECT latency_ema_ms, latency_samples FROM models WHERE key = ?",
-                (key,),
-            ).fetchone()
-            if row is None:
-                return
             if outcome == "success":
-                ema = row["latency_ema_ms"]
-                samples = int(row["latency_samples"])
-                if latency_ms is not None:
-                    ema = (
-                        latency_ms
-                        if samples == 0 or ema is None
-                        else ema + LATENCY_EMA_ALPHA * (latency_ms - ema)
-                    )
-                    samples += 1
                 conn.execute(
                     """
                     UPDATE models SET attempts = attempts + 1,
                       successes = successes + 1,
-                      latency_ema_ms = ?, latency_samples = ?,
-                      last_used_at = ?, last_success_at = ?
+                      last_used_at = ?, last_success_at = ?,
+                      last_non_transient_error_at = NULL
                     WHERE key = ?
                     """,
-                    (ema, samples, now, now, key),
+                    (now, now, key),
                 )
                 _refresh_model_score(conn, key)
             else:
                 conn.execute(
                     """
                     UPDATE models SET attempts = attempts + 1,
-                      failures = failures + 1, last_failure_at = ?
+                      failures = failures + 1, last_failure_at = ?,
+                      last_non_transient_error_at = CASE WHEN ? THEN ? ELSE last_non_transient_error_at END
                     WHERE key = ?
                     """,
-                    (now, key),
+                    (now, is_non_transient, now, key),
                 )
-                # Failures lower the smoothed success ratio, so they must move
-                # the blended score too; otherwise a model that keeps failing
-                # would keep the optimistic untested score and be retried.
                 _refresh_model_score(conn, key)
 
     def _reorder(
@@ -1011,11 +940,7 @@ class StateStore:
         include_flagged: bool,
     ) -> list[dict[str, object]]:
         clauses = ["p.active = 1"]
-        params: dict[str, object] = {
-            "prior": SUCCESS_PRIOR,
-            "prior_weight": SUCCESS_PRIOR_WEIGHT,
-            "latency_samples": LATENCY_MIN_SAMPLES,
-        }
+        params: dict[str, object] = {}
         if not include_flagged:
             clauses.append("m.intentionally_rotated = 0")
             clauses.append("p.intentionally_rotated = 0")
@@ -1024,11 +949,7 @@ class StateStore:
 
     def _rotation_rows(self, conn: sqlite3.Connection) -> list[dict[str, object]]:
         """Active models in pure score order, ignoring rotation state."""
-        params: dict[str, object] = {
-            "prior": SUCCESS_PRIOR,
-            "prior_weight": SUCCESS_PRIOR_WEIGHT,
-            "latency_samples": LATENCY_MIN_SAMPLES,
-        }
+        params: dict[str, object] = {}
         query = f"{_MODEL_SELECT} WHERE p.active = 1 {_ROTATION_ORDER}"
         return [dict(row) for row in conn.execute(query, params)]
 

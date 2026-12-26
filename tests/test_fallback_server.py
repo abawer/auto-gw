@@ -549,12 +549,14 @@ class FallbackServerTests(GatewayTestCase):
         ]
         server = FallbackServer(("127.0.0.1", 0), providers, ["auto"])
         try:
+            # Higher score (rank) = higher priority, regardless of failures
             assert [p.model for p in server.provider_snapshot()] == ["bad", "good"]
             bad = server.provider_snapshot()[0]
             for _ in range(20):
                 server.record_outcome(bad, "failure")
-            # The failing model sinks below the proven one on its own counters.
-            assert [p.model for p in server.provider_snapshot()] == ["good", "bad"]
+            # Score is rank-based: failures don't change the score
+            # bad still has higher score (70.0) than good (60.0)
+            assert [p.model for p in server.provider_snapshot()] == ["bad", "good"]
         finally:
             server.server_close()
 

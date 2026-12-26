@@ -73,12 +73,25 @@ def _header(headers: object, name: str) -> object:
     return headers.get(name) if hasattr(headers, "get") else None
 
 
+# Transient errors that can be retried with backoff
+# 429 is NOT transient - it means "model has reached cap for today"
+TRANSIENT_STATUSES = frozenset({408, 404, 502, 503, 504, 507, 425})
+# Backoff sequence for transient errors: 1s, 2s, 4s
+TRANSIENT_BACKOFF_SECONDS = [1.0, 2.0, 4.0]
+
+
+def _is_transient_error(status: int) -> bool:
+    """Check if an error status is transient (retryable with backoff)."""
+    return status in TRANSIENT_STATUSES
+
+
 def _retry_response(
     provider: str,
     status: int,
     body: bytes = b'{"error":"Provider unavailable"}',
     headers: Mapping[str, object] | None = None,
     network_error: bool = False,
+    is_transient: bool = False,
 ) -> dict[str, object]:
     return {
         "kind": "retry",
@@ -87,6 +100,7 @@ def _retry_response(
         "headers": headers or {},
         "body": body,
         "network_error": network_error,
+        "is_transient": is_transient,
     }
 
 

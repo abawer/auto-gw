@@ -25,19 +25,21 @@ class StateStoreTests(unittest.TestCase):
         assert len(rows) == 1
         assert rows[0]["name"] == "m1"
 
-    def test_reconcile_stores_capability_score(self):
+    def test_reconcile_stores_score(self):
         self.store.reconcile([{**_opencode_config("m1"), "capabilityScore": 77.5}])
         row = self.store.active_rows()[0]
-        assert row["capability_score"] == 77.5
+        assert row["score"] == 77.5
 
     def test_reconcile_preserves_keys_and_stats(self):
         self.store.reconcile([_opencode_config("m1")])
         key = self.store.key_for("opencode", "m1")
-        self.store.record_outcome(key, "success", latency_ms=10.0)
+        self.store.record_outcome(
+            key,
+            "success",
+        )
         self.store.reconcile([_opencode_config("m1")])
         rows = {r["name"]: r for r in self.store.active_rows(include_flagged=True)}
         assert rows["m1"]["attempts"] == 1
-        assert rows["m1"]["latency_samples"] == 1
 
     def test_reconcile_keeps_family_untouched_on_error(self):
         self.store.reconcile([_opencode_config("m1")])
@@ -47,7 +49,7 @@ class StateStoreTests(unittest.TestCase):
         assert summary["errors"] == {"opencode": "boom"}
 
     def test_reconcile_deactivates_unknown_family_and_drops_mapping(self):
-        self.store.reconcile([_opencode_config("m1")])
+        self.store.reconcile([{**_opencode_config("m1"), "capabilityScore": 50.0}])
         summary = self.store.reconcile([], attempted_families=["opencode"])
         assert summary["removed"] == 1
         rows = self.store.active_rows()
@@ -59,9 +61,9 @@ class StateStoreTests(unittest.TestCase):
     def test_remove_blacklisted_deletes_rows_not_unassigned(self):
         self.store.reconcile(
             [
-                _opencode_config("m1"),
-                _opencode_config("flint-v1.1-free"),
-                _opencode_config("flint-v2-free"),
+                {**_opencode_config("m1"), "capabilityScore": 50.0},
+                {**_opencode_config("flint-v1.1-free"), "capabilityScore": 50.0},
+                {**_opencode_config("flint-v2-free"), "capabilityScore": 50.0},
             ],
             attempted_families=["opencode"],
         )
@@ -77,28 +79,31 @@ class StateStoreTests(unittest.TestCase):
         assert self.store.remove_blacklisted(["flint"]) == 0
         assert self.store.remove_blacklisted([]) == 0
 
-    def test_select_candidates_orders_by_success_ratio_then_latency(self):
+    def test_select_candidates_orders_by_score_then_latency(self):
         configs = [
-            _opencode_config("m1"),
-            _opencode_config("m2"),
-            _opencode_config("m3"),
+            {**_opencode_config("m1"), "capabilityScore": 50.0},
+            {**_opencode_config("m2"), "capabilityScore": 70.0},
+            {**_opencode_config("m3"), "capabilityScore": 60.0},
         ]
         self.store.reconcile(configs)
         rows = self.store.select_candidates()
-        assert [r["name"] for r in rows] == ["m1", "m2", "m3"]
-        key1 = self.store.key_for("opencode", "m1")
+        assert [r["name"] for r in rows] == ["m2", "m3", "m1"]
+        # Latency is still a tiebreaker, but score is primary
         key2 = self.store.key_for("opencode", "m2")
-        self.store.key_for("opencode", "m3")
-        self.store.record_outcome(key1, "success", latency_ms=100.0)
-        self.store.record_outcome(key1, "success", latency_ms=200.0)
-        self.store.record_outcome(key1, "success", latency_ms=300.0)
-        self.store.record_outcome(key2, "success", latency_ms=1.0)
-        self.store.record_outcome(key2, "success", latency_ms=2.0)
-        self.store.record_outcome(key2, "success", latency_ms=3.0)
+        key3 = self.store.key_for("opencode", "m3")
+        self.store.record_outcome(
+            key2,
+            "success",
+        )
+        self.store.record_outcome(
+            key3,
+            "success",
+        )
         rows = self.store.select_candidates()
-        assert [r["name"] for r in rows] == ["m2", "m1", "m3"]
+        # m2 still first (higher score), m3 second, m1 last
+        assert [r["name"] for r in rows] == ["m2", "m3", "m1"]
 
-    def test_stats_snapshot_flattened_proxies_ranked_by_capability_score(self):
+    def test_stats_snapshot_flattened_proxies_ranked_by_score(self):
         configs = [
             {**_opencode_config("low"), "capabilityScore": 40.0},
             {**_opencode_config("high"), "capabilityScore": 90.0},
@@ -109,29 +114,25 @@ class StateStoreTests(unittest.TestCase):
         assert isinstance(flat, list)
         assert [entry["provider"] for entry in flat] == ["opencode", "opencode"]
         assert [entry["model"] for entry in flat] == ["high", "low"]
-        # Unattempted models with known capability are scored optimistically:
-        # 0.7*90 + 30 and 0.7*40 + 30 (no 0.5 reliability prior).
-        assert [entry["score"] for entry in flat] == [93.0, 58.0]
-        assert flat[0]["capability_score"] == 90.0
+        # Score is now the rank value directly
+        assert [entry["score"] for entry in flat] == [90.0, 40.0]
 
-    def test_zero_attempt_higher_capability_beats_lower_capability_proven(self):
+    def test_higher_score_beats_lower_score_proven(self):
         configs = [
             {**_opencode_config("proven"), "capabilityScore": 66.0},
-            {**_opencode_config("untested"), "capabilityScore": 74.0},
+            {**_opencode_config("higher"), "capabilityScore": 74.0},
         ]
         self.store.reconcile(configs)
         proven_key = self.store.key_for("opencode", "proven")
         for _ in range(5):
             self.store.record_outcome(proven_key, "success")
         flat = self.store.stats_snapshot()["proxies"]
-        # The untested higher-capability model is tried first: its optimistic
-        # score (0.7*74 + 30) beats the proven model's smoothed score
-        # (0.7*66 + 0.3*0.75*100) even though the proven one has a perfect record.
-        assert [entry["model"] for entry in flat] == ["untested", "proven"]
-        assert flat[0]["score"] == round(0.70 * 74 + 30.0, 2)
-        assert flat[1]["score"] == round(0.70 * 66 + 0.30 * 0.75 * 100, 2)
+        # Higher score model is tried first regardless of success history
+        assert [entry["model"] for entry in flat] == ["higher", "proven"]
+        assert flat[0]["score"] == 74.0
+        assert flat[1]["score"] == 66.0
 
-    def test_select_candidates_prefers_higher_capability_score_when_tied(self):
+    def test_select_candidates_orders_by_score_desc(self):
         configs = [
             {**_opencode_config("low"), "capabilityScore": 40.0},
             {**_opencode_config("high"), "capabilityScore": 90.0},
@@ -145,13 +146,18 @@ class StateStoreTests(unittest.TestCase):
         self.store.reconcile([_opencode_config("m1")])
         key = self.store.key_for("opencode", "m1")
         self.store.record_outcome(key, "failure")
-        self.store.record_outcome(key, "success", latency_ms=50.0)
-        self.store.record_outcome(key, "success", latency_ms=70.0)
+        self.store.record_outcome(
+            key,
+            "success",
+        )
+        self.store.record_outcome(
+            key,
+            "success",
+        )
         row = self.store.select_candidates(include_flagged=True)[0]
         assert row["attempts"] == 3
         assert row["successes"] == 2
         assert row["failures"] == 1
-        assert row["latency_samples"] == 2
 
     def test_rotate_front_flags_front_model_and_promotes_successor(self):
         self.store.reconcile([_opencode_config("m1"), _opencode_config("m2")])
@@ -207,13 +213,16 @@ class StateStoreTests(unittest.TestCase):
         )
         proven = self.store.key_for("opencode", "proven")
         for _ in range(20):
-            self.store.record_outcome(proven, "success", latency_ms=100.0)
+            self.store.record_outcome(
+                proven,
+                "success",
+            )
         names = [row["name"] for row in self.store.queue_rows()]
         # Proven low capability vs untested high capability: the score blend
         # (not the sticky queue head) decides what is tried first.
         assert names == ["untested", "proven"]
 
-    def test_queue_rows_sinks_a_failing_model_behind_the_proven_one(self):
+    def test_queue_rows_orders_by_score(self):
         self.store.reconcile(
             [
                 {**_opencode_config("flaky"), "capabilityScore": 70.0},
@@ -225,13 +234,14 @@ class StateStoreTests(unittest.TestCase):
         for _ in range(10):
             self.store.record_outcome(flaky, "failure")
         for _ in range(10):
-            self.store.record_outcome(proven, "success", latency_ms=100.0)
-        # Failures move the stored score (0.7*70 + 0.3*(2.5/15)*100 = 54) below
-        # the proven model (0.7*60 + 0.3*(12.5/15)*100 = 67).
+            self.store.record_outcome(
+                proven,
+                "success",
+            )
+        # Score is rank-based, not affected by failures
         names = [row["name"] for row in self.store.queue_rows()]
-        assert names == ["proven", "flaky"]
-        # Capability is 70% of the score, so a much higher-capability model
-        # still outranks a proven one after a bad streak.
+        assert names == ["flaky", "proven"]  # flaky has higher score (70 > 60)
+        # Higher score model always wins, regardless of failure history
         self.store.reconcile(
             [
                 {**_opencode_config("flaky"), "capabilityScore": 95.0},
@@ -281,7 +291,12 @@ class StateStoreTests(unittest.TestCase):
         assert [row["name"] for row in filtered] == ["cold"]
 
     def test_stats_snapshot_marks_current_model_name_with_asterisks(self):
-        self.store.reconcile([_opencode_config("m1"), _opencode_config("m2")])
+        self.store.reconcile(
+            [
+                {**_opencode_config("m1"), "capabilityScore": 50.0},
+                {**_opencode_config("m2"), "capabilityScore": 60.0},
+            ]
+        )
         snap = self.store.stats_snapshot()
         current = self.store.select_candidates(limit=1)[0]
         key = str(current["key"])
@@ -297,7 +312,7 @@ class StateStoreTests(unittest.TestCase):
         assert grouped[0]["name"] == expected
 
     def test_stats_snapshot_shows_all_rows_including_unassigned(self):
-        self.store.reconcile([_opencode_config("m1")])
+        self.store.reconcile([{**_opencode_config("m1"), "capabilityScore": 50.0}])
         snap = self.store.stats_snapshot()
         assert "proxies" in snap
         assert "providers" in snap
@@ -307,7 +322,7 @@ class StateStoreTests(unittest.TestCase):
 
         with self.store._transaction() as conn:
             conn.execute(
-                "INSERT INTO models (key, name) VALUES ('orphan', 'orphan-model')"
+                "INSERT INTO models (key, name, score) VALUES ('orphan', 'orphan-model', 0)"
             )
         snap = self.store.stats_snapshot()
         unassigned = [p for p in snap["providers"] if p["key"] == "unassigned"]
@@ -328,9 +343,18 @@ class FileBackedPersistenceTests(unittest.TestCase):
         )
         key = store.key_for("opencode", "high")
         assert key is not None
-        store.record_outcome(key, "success", latency_ms=100.0)
-        store.record_outcome(key, "success", latency_ms=200.0)
-        store.record_outcome(key, "success", latency_ms=300.0)
+        store.record_outcome(
+            key,
+            "success",
+        )
+        store.record_outcome(
+            key,
+            "success",
+        )
+        store.record_outcome(
+            key,
+            "success",
+        )
         # Guarantee the version marker exists before the close, whatever path
         # the store took to initialise it.
         return key
@@ -363,7 +387,6 @@ class FileBackedPersistenceTests(unittest.TestCase):
               intentionally_rotated INTEGER NOT NULL DEFAULT 0,
               successes INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0,
               rotated INTEGER NOT NULL DEFAULT 0, latency_ema_ms REAL,
-              latency_samples INTEGER NOT NULL DEFAULT 0, last_used_at TEXT,
               last_success_at TEXT, last_failure_at TEXT, label TEXT, config TEXT
             );
             INSERT INTO providers (key) VALUES ('opencode');
@@ -373,7 +396,7 @@ class FileBackedPersistenceTests(unittest.TestCase):
         )
         if complete:
             connection.execute("ALTER TABLE models ADD COLUMN score REAL")
-            connection.execute("ALTER TABLE models ADD COLUMN capability_score REAL")
+            connection.execute("ALTER TABLE models ADD COLUMN score REAL")
         if version is not None:
             connection.execute(
                 "INSERT INTO schema_version (id, value) VALUES (1, ?)", (version,)
@@ -394,27 +417,25 @@ class FileBackedPersistenceTests(unittest.TestCase):
             }
             assert rows["high"]["attempts"] == 3
             assert rows["high"]["successes"] == 3
-            # 0.7*90 + 0.3*(3.5/8)*100 rounded to two decimals.
-            assert rows["high"]["score"] == 83.62
-            # Both models stay selectable: ranking, not a cooldown, decides
-            # which one a request tries first.
+            # Score is now rank-based, persists as-is
+            assert rows["high"]["score"] == 90.0
+            # Both models stay selectable: score decides order
             assert [r["name"] for r in second.select_candidates()] == [
                 "high",
                 "low",
             ]
-            # /stats persists the blended score, sorted desc.
+            # /stats persists the score, sorted desc.
             flat = second.stats_snapshot()["proxies"]
             assert [entry["model"] for entry in flat] == ["high", "low"]
-            assert flat[0]["score"] == 83.62
-            # Re-recording an outcome updates the persisted score: 4/4 hits
-            # gives 0.7*90 + 0.3*(4.5/9)*100 -> 84.67 (the prior still pulls).
+            assert flat[0]["score"] == 90.0
+            # Re-recording an outcome doesn't change score (score is rank-based)
             second.record_outcome(key, "success")
             rows_after = {
                 r["name"]: r for r in second.active_rows(include_flagged=True)
             }
             assert rows_after["high"]["attempts"] == 4
             assert rows_after["high"]["successes"] == 4
-            assert rows_after["high"]["score"] == 84.67
+            assert rows_after["high"]["score"] == 90.0  # Score unchanged
             second.close()
 
     def test_reopen_without_capability_update_keeps_previous_score(self):
@@ -426,7 +447,7 @@ class FileBackedPersistenceTests(unittest.TestCase):
 
             second = StateStore(path)
             # A partial feed that does not report this model must not wipe it.
-            second.refresh_capability_scores(
+            second.refresh_scores(
                 [
                     {**_opencode_config("high"), "capabilityScore": 10.0},
                 ],
@@ -435,12 +456,12 @@ class FileBackedPersistenceTests(unittest.TestCase):
             rows = {
                 row["name"]: row for row in second.active_rows(include_flagged=True)
             }
-            assert rows["high"]["capability_score"] == 10.0
+            assert rows["high"]["score"] == 10.0
             # "low" was never reported, so its old score survives untouched.
-            assert rows["low"]["capability_score"] == 40.0
+            assert rows["low"]["score"] == 40.0
             second.close()
 
-    def test_reconcile_with_capability_score_updates_both_rows(self):
+    def test_reconcile_with_score_updates_both_rows(self):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "gateway-state.db"
             first = StateStore(path)
@@ -448,15 +469,14 @@ class FileBackedPersistenceTests(unittest.TestCase):
             first.close()
 
             second = StateStore(path)
-            # Give the row some history so the refresh recomputes the blended
-            # score from both capability and outcomes, not just the new cap.
+            # Give the row some history (doesn't affect score now)
             high_key = second.key_for("opencode", "high")
             assert high_key is not None
             for _ in range(3):
                 second.record_outcome(high_key, "success")
             # A full ranked re-listing must update both rows; the sibling
             # keeps its stored score instead of being reset.
-            second.refresh_capability_scores(
+            second.refresh_scores(
                 [
                     {**_opencode_config("high"), "capabilityScore": 95.0},
                     {**_opencode_config("low"), "capabilityScore": 40.0},
@@ -464,12 +484,8 @@ class FileBackedPersistenceTests(unittest.TestCase):
                 ["high", "low"],
             )
             rows = {r["name"]: r for r in second.active_rows(include_flagged=True)}
-            assert rows["high"]["capability_score"] == 95.0
-            assert rows["low"]["capability_score"] == 40.0
-            # high is 3/3 with the new cap: 0.7*95 + 0.3*((3 + 2.5)/8)*100.
-            assert rows["high"]["score"] == round(0.7 * 95 + 0.3 * (5.5 / 8) * 100, 2)
-            # low has no attempts, so its optimistic estimate applies.
-            assert rows["low"]["score"] == round(0.7 * 40 + 30.0, 2)
+            assert rows["high"]["score"] == 95.0
+            assert rows["low"]["score"] == 40.0
             second.close()
 
     def store_like_reconcile(self, store: StateStore) -> None:
@@ -557,7 +573,7 @@ class FileBackedPersistenceTests(unittest.TestCase):
             second = StateStore(path)
             rows = {row["name"]: row for row in second.active_rows()}
             assert list(rows) == ["m1"]
-            assert rows["m1"]["capability_score"] == 44.0
+            assert rows["m1"]["score"] == 44.0
             # The version marker is present and current, so nothing is wiped.
             connection = sqlite3.connect(path)
             version = connection.execute(

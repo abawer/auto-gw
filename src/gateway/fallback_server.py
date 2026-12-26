@@ -193,11 +193,13 @@ class FallbackServer(ThreadingHTTPServer):
         adapter: ProviderAdapter,
         outcome: str,
         *,
-        latency_ms: float | None = None,
+        is_non_transient: bool = False,
     ) -> None:
         if adapter.key is None:
             return
-        self.store.record_outcome(adapter.key, outcome, latency_ms=latency_ms)
+        self.store.record_outcome(
+            adapter.key, outcome, is_non_transient=is_non_transient
+        )
 
     def promote_adapter(self, adapter: ProviderAdapter) -> None:
         """Record a success in the queue (scores already rank the next request)."""
