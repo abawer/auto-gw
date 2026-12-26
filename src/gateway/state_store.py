@@ -743,7 +743,10 @@ class StateStore:
         include_flagged: bool,
         exclude: Iterable[str] = (),
     ) -> list[dict[str, object]]:
-        clauses = ["p.active = 1"]
+        clauses = [
+            "p.active = 1",
+            "(m.last_non_transient_error_at IS NULL OR m.last_non_transient_error_at < :cutoff)",
+        ]
         params: dict[str, object] = {
             "cutoff": self._iso(self._now() - NON_TRANSIENT_ERROR_WINDOW_SECONDS),
         }
